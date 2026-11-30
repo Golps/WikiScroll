@@ -612,8 +612,19 @@ export async function averageDailyViews(fetchJSON = request, now = Date.now(), l
   const end = new Date(now - 2 * 86400000), start = new Date(end - 6 * 86400000);
   const data = await fetchJSON(`https://wikimedia.org/api/rest_v1/metrics/pageviews/aggregate/${lang}.wikipedia/all-access/user/daily/${day(start)}00/${day(end)}00`);
   const views = (data?.items || []).map(item => item.views).filter(v => Number.isFinite(v) && v > 0);
-  return views.length >= 5 ? views.reduce((a, b) => a + b, 0) / views.length : null;
+  if (views.length < 5) return null;
+  // A single day of unfiltered automated traffic can multiply a wiki's total
+  // (Dutch Wikipedia logged 16 million views on 2026-11-25 against about 2.5
+  // million on the days around it). page popularity scores don't carry that
+  // spike, so averaging it in would push every page into a busier depth. Days
+  // far from the week's median are left out; an ordinary week keeps all seven.
+  const sorted = [...views].sort((a, b) => a - b), mid = sorted.length >> 1;
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const usual = views.filter(v => v <= median * DAY_SPREAD && v >= median / DAY_SPREAD);
+  return usual.reduce((a, b) => a + b, 0) / usual.length;
 }
+// How far a day's total may sit from the week's median and still count.
+export const DAY_SPREAD = 1.5;
 // Polite, one request at a time: these lists are a dozen requests a week.
 async function vitalLists() {
   let queue = Promise.resolve();

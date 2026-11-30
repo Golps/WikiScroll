@@ -227,9 +227,19 @@ test('upload guards leave room for five weekly builds and the weekly swap',()=>{
 
 test('daily views average the last week of English Wikipedia totals',async()=>{
  let asked;
- const avg=await averageDailyViews(async url=>{asked=url;return {items:[1,2,3,4,5,6,7].map(n=>({views:n*1e6}))};},Date.UTC(2026,9,28));
+ const avg=await averageDailyViews(async url=>{asked=url;return {items:[3,4,4,4,4,4,5].map(n=>({views:n*1e6}))};},Date.UTC(2026,9,28));
  assert.equal(avg,4e6);assert.match(asked,/aggregate\/en\.wikipedia\/all-access\/user\/daily\/2026102000\/2026102600$/);
  assert.equal(await averageDailyViews(async()=>null),null);
+});
+
+test('a one-day spike in total views does not inflate the daily average',async()=>{
+ // Dutch Wikipedia, 2026-11-22 to 2026-11-28: one day of automated traffic.
+ const week=[2883151,2521166,2350367,16156291,2399582,2473325,2760686];
+ const avg=await averageDailyViews(async()=>({items:week.map(views=>({views}))}),Date.UTC(2026,10,30),'nl');
+ assert.equal(Math.round(avg),Math.round((week.reduce((a,b)=>a+b,0)-16156291)/6));
+ // A week with a busy weekend keeps every day.
+ const busy=[2988295,2626136,2519834,2564352,2514283,2573904,3648749];
+ assert.equal(await averageDailyViews(async()=>({items:busy.map(views=>({views}))}),Date.UTC(2026,10,30),'nl'),busy.reduce((a,b)=>a+b,0)/7);
 });
 
 test('the image table names real local uploads, not File: pages that describe Commons files',async()=>{

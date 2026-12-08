@@ -6,6 +6,7 @@ import {runInNewContext} from 'node:vm';
 const app=readFileSync(process.env.WS_TEST_APP||'public/app.js','utf8');
 const between=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end));
 const library=between('const LIBRARY_ROOT=', '// Trip styles come from');
+const renew=between('async function libraryRenewed(', 'async function fetchLibraryTravel(');
 const accept=between('function acceptSupply(', '// The starter pool');
 const fill=between('function fillQueue()', 'let refillTimer=');
 
@@ -19,14 +20,14 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
   const ctx={
     Math:math, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, requests, rendered, workers,
     curMode:mode, curLang:lang, curTopics:new Set(topics), travelFilters:{}, depthLevel:3,
-    fillGeneration:1, fillBudget:null, supplyTask:null, filling:false, QUEUE_MIN:60, QUEUE_TARGET:100,
+    fillGeneration:1, fillBudget:null, supplyTask:null, filling:false, QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
     queue:q, articles:rendered, feedSeen:new Set(), refillAttempts:0,
     workerCooldownUntil:0, apiCooldownUntil:0, pendingWorkerBatch:null,
     window:{}, voyageLang:()=>lang, helpOnly:()=>Boolean(types.length),activeHelpTypes:()=>types,
     shuffled:xs=>[...xs], validReserveArticle:a=>Boolean(a?.id), hiddenMature:a=>a.mature,
     hiddenImageless:a=>a.imageless, matchesHelpTypes:a=>Boolean(a.help),
     preloadQueueImages(){},persistFeedReserve(){},scheduleRefill(){},syncTravelEnd(){},
-    ensureFeedAhead(){if(!rendered.length)rendered.push(...q.splice(0,16));},
+    ensureFeedAhead(){if(rendered.length<16)rendered.push(...q.splice(0,16-rendered.length));},
     fetchWorkerBatch:async()=>{workers.push(1);return [];},fetchWiki:async()=>[],fetchVoyage:async()=>[],
     async fetch(url, options){
       requests.push({url,cache:options.cache});
@@ -40,8 +41,7 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
       return result===404||result===503?{ok:false,status:result}:{ok:true,json:async()=>result};
     },
   };
-  runInNewContext(library+accept+fill+`
-    async function libraryRenewed(entry,gen){entry.manifest=null;await libraryManifest(entry,true);return gen===fillGeneration;}
+  runInNewContext(library+renew+accept+fill+`
     globalThis.runFill=fillQueue;
     globalThis.draw=fetchLibraryBatch;
   `,ctx);
@@ -125,4 +125,51 @@ test('an old-language draw is discarded if the feed changes while shards load',a
   await filling;
   assert.equal(rendered.length,0);
   assert.equal(ctx.queue.length,0);
+});
+
+test('all 12 selected topics can appear during the initial 16 rendered cards',async()=>{
+  const topics=['arts','history','food','sports','geo','science','architecture','music','biology','space','tech','people'];
+  const {ctx,rendered,requests}=harness({topics});
+  await ctx.runFill();
+  assert.deepEqual(new Set(topicsOf(rendered)),new Set(topics));
+  assert.equal(new Set(shardRequests(requests).map(r=>r.url)).size,12);
+});
+
+test('remaining cards from a mixed draw are reused rather than fetched twice',async()=>{
+  const {ctx,requests}=harness();
+  await ctx.draw(1);await ctx.draw(1);
+  assert.equal(shardRequests(requests).length,3);
+});
+
+test('switching topics midload does not consume the only shard from an overlapping topic',async()=>{
+  let ready,resume;
+  const waiting=new Promise(resolve=>ready=resolve), pause=new Promise(resolve=>resume=resolve);
+  let delays=3;
+  const {ctx,rendered}=harness({
+    sets:Object.fromEntries(['arts','history','food','sports'].map(t=>['topic-es-'+t+'-3',1])),
+    respond:async({placeholder})=>{if(delays-- > 0){if(!delays)ready();await pause;}return placeholder();}
+  });
+  const old=ctx.runFill();
+  await waiting;
+  ctx.fillGeneration++;ctx.curTopics.add('sports');
+  await ctx.runFill();
+  assert.deepEqual(new Set(topicsOf(rendered)),new Set(['arts','history','food','sports']));
+  const before=rendered.length;resume();await old;
+  assert.equal(rendered.length,before);
+});
+
+test('same-build 404 does not re-read exhausted healthy shards indefinitely',async()=>{
+  const {ctx,requests}=harness({
+    sets:Object.fromEntries(['arts','history','food'].map(t=>['topic-es-'+t+'-3',1])),
+    respond:({key,placeholder})=>key.includes('-arts-')?404:placeholder()
+  });
+  const ids=[];
+  for(let i=0;i<5;i++){
+    const cards=await ctx.draw(1);
+    assert.ok(Array.isArray(cards));
+    ids.push(...cards.map(a=>a.id));
+  }
+  assert.equal(ids.length,200);
+  assert.equal(new Set(ids).size,200);
+  for(const t of ['arts','history','food'])assert.equal(shardRequests(requests).filter(r=>r.url.includes('-'+t+'-')).length,2);
 });

@@ -12,7 +12,6 @@ const chrome=[process.env.CHROME_BIN,'google-chrome','chrome','chromium'].filter
   .find(exe=>spawnSync(exe,['--version'],{timeout:3000,stdio:'ignore'}).status===0);
 const editions=['en','es','ar','de','fr','he','hi','it','ja','ko','nl','pl','pt','ru','zh'];
 const topics=['arts','history','food'];
-const img='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 async function eventually(get,accept,label,limit=4500){
   const deadline=Date.now()+limit;let value,error;
@@ -74,7 +73,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await send('Network.setBypassServiceWorker',{bypass:true});
   // Serve fixture shards inside a clean browser. No live API calls or writes.
   await send('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
-    const topics=${JSON.stringify(topics)},editions=${JSON.stringify(editions)},img=${JSON.stringify(img)};
+    const topics=${JSON.stringify(topics)},editions=${JSON.stringify(editions)};
     const fetchReal=window.fetch.bind(window);
     const seen=[];
     window.wikiTestRequests=seen;
@@ -91,7 +90,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
         const slot=topics.includes(topic)?topics.indexOf(topic)+1:5;
         const offset=editions.indexOf(lang)*100000+slot*1000+(url.pathname.endsWith('/1.json')?100:0);
         return Response.json(Array.from({length:100},(_,i)=>({
-          id:(travel?'v':'w')+(offset+i+1),src:travel?'how':'wiki',topic,img,
+          id:(travel?'v':'w')+(offset+i+1),src:travel?'how':'wiki',topic,
           title:lang+'/'+topic+'/'+(i+1),body:'Fixture introduction with enough text for a WikiScroll article.',
           url:'https://'+lang+'.'+(travel?'wikivoyage':'wikipedia')+'.org/wiki/Fixture_'+(offset+i+1)
         })));

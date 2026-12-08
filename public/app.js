@@ -917,16 +917,17 @@ async function fetchLibraryBatch(gen,retried=false){
   const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
   const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
   if(groups.length===1){
-    let choice=pick(families);
-    if(!choice&&!libraryDraw.draws){resetDrawn();choice=pick(families);}
+    let choice=pick(families,false);
+    if(!choice&&!libraryDraw.draws){resetDrawn();choice=pick(families,false);}
     if(!choice)return end();
     const [set,shard]=choice,cards=await fetchShard(choice);
     if(gen!==fillGeneration)return [];
     if(!Array.isArray(cards)){
-      library.drawn.get(set)?.delete(shard);
       if(cards?.missing&&!retried)return renew();
       return unavailable();
     }
+    const drawn=library.drawn.get(set)||new Set();
+    drawn.add(shard);library.drawn.set(set,drawn);
     libraryDraw.draws++;
     return cards.filter(a=>a?.src===curMode);
   }

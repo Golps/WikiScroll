@@ -173,3 +173,20 @@ test('same-build 404 does not re-read exhausted healthy shards indefinitely',asy
   assert.equal(new Set(ids).size,200);
   for(const t of ['arts','history','food'])assert.equal(shardRequests(requests).filter(r=>r.url.includes('-'+t+'-')).length,2);
 });
+
+
+test('a pending single-topic read leaves its shard available after switching to mixed',async()=>{
+  let ready,resume;
+  const waiting=new Promise(resolve=>ready=resolve),pause=new Promise(resolve=>resume=resolve);
+  let first=true;
+  const {ctx,rendered}=harness({
+    topics:['arts'],sets:{'topic-es-arts-3':1,'topic-es-food-3':1},
+    respond:async({placeholder})=>{if(first){first=false;ready();await pause;}return placeholder();}
+  });
+  const old=ctx.runFill();await waiting;
+  ctx.fillGeneration++;ctx.curTopics.add('food');
+  await ctx.runFill();
+  assert.deepEqual(new Set(topicsOf(rendered)),new Set(['arts','food']));
+  const before=rendered.length;resume();await old;
+  assert.equal(rendered.length,before);
+});

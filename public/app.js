@@ -861,6 +861,7 @@ function libraryManifest(library,refresh=false){
   });
   return library.task;
 }
+// Each family is one feed choice across depths: a topic, a Help type, or both.
 // A group represents one selected topic, with its eligible Help types, if any.
 function libraryFamilyGroups(){
   const lang=libraryLang();
@@ -872,7 +873,7 @@ function libraryFamilyGroups(){
   if(types.length)return [types.map(type=>d=>`help-${lang}-${type}-${d}`)];
   return [[d=>`wiki-${lang}-${d}`]];
 }
-function mixedLibraryTopics(){return curMode==='wiki'&&curTopics.size>1;}
+function libraryFamilies(){return libraryFamilyGroups()?.flat()??null;}
 function libraryShard(library,set,count){
   let drawn=library.drawn.get(set);if(!drawn)library.drawn.set(set,drawn=new Set());
   if(drawn.size>=count)return -1;
@@ -1221,10 +1222,10 @@ function fillQueue() {
     try {
       while(gen===fillGeneration&&queue.length<QUEUE_TARGET&&requests++<5){
         let added=0;
-        const shelf=libraryExhausted?[]:await fetchLibraryBatch(gen);
+        const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen):null;
         if(gen!==fillGeneration)return;
         if(shelf){
-          added=acceptSupply(shelf,gen,!mixedLibraryTopics());ensureFeedAhead();
+          added=acceptSupply(shelf,gen,!(topical&&curTopics.size>1));ensureFeedAhead();
           if(libraryExhausted)break;
           continue;
         }

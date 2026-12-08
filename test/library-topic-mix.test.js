@@ -9,7 +9,7 @@ const library=between('const LIBRARY_ROOT=', '// Trip styles come from');
 const accept=between('function acceptSupply(', '// The starter pool');
 const fill=between('function fillQueue()', 'let refillTimer=');
 
-function harness({lang='es',topics=['art','history','food'],mode='wiki',types=[],sets,respond}={}){
+function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[],sets,respond}={}){
   const math=Object.create(Math);math.random=()=>0;
   const requests=[],rendered=[],workers=[],q=[],shards=new Map();
   let nextId=1;
@@ -50,10 +50,10 @@ function harness({lang='es',topics=['art','history','food'],mode='wiki',types=[]
 const topicsOf=cards=>Array.from(cards,a=>a.topic);
 const shardRequests=requests=>requests.filter(r=>!r.url.endsWith('/current.json'));
 
-test('Spanish art, history and food mix on the initial rendered feed',async()=>{
+test('Spanish arts, history and food mix on the initial rendered feed',async()=>{
   const {ctx,requests,rendered,workers}=harness();
   await ctx.runFill();
-  assert.deepEqual(topicsOf(rendered.slice(0,9)),['art','history','food','art','history','food','art','history','food']);
+  assert.deepEqual(topicsOf(rendered.slice(0,9)),['arts','history','food','arts','history','food','arts','history','food']);
   assert.equal(shardRequests(requests).length,3);
   assert.equal(workers.length,0);
 });
@@ -73,12 +73,12 @@ test('English multi-topic feed works too; duplicate cards and ineligible cards a
 });
 
 test('selecting more topics caps first reads at three and rotates across batches',async()=>{
-  const {ctx,requests}=harness({topics:['art','history','food','sport','geo']});
+  const {ctx,requests}=harness({topics:['arts','history','food','sports','geo']});
   const first=await ctx.draw(1);
-  assert.deepEqual(topicsOf(first.slice(0,3)),['art','history','food']);
+  assert.deepEqual(topicsOf(first.slice(0,3)),['arts','history','food']);
   assert.equal(shardRequests(requests).length,3);
   const next=await ctx.draw(1);
-  assert.deepEqual(topicsOf(next.slice(0,3)),['sport','geo','art']);
+  assert.deepEqual(topicsOf(next.slice(0,3)),['sports','geo','arts']);
 });
 
 test('single-topic, unfiltered Wiki and unfiltered Travel each keep a single-shard draw',async()=>{
@@ -91,20 +91,20 @@ test('single-topic, unfiltered Wiki and unfiltered Travel each keep a single-sha
 
 test('mixed Help types still draw by topic rather than treating each type as a separate topic',async()=>{
   const types=['sources','outdated'];
-  const sets=Object.fromEntries(['art','history','food'].flatMap(t=>types.map(h=>[`topic-es-${t}-help-${h}-3`,1])));
+  const sets=Object.fromEntries(['arts','history','food'].flatMap(t=>types.map(h=>[`topic-es-${t}-help-${h}-3`,1])));
   const {ctx,requests}=harness({types,sets});
-  assert.deepEqual(topicsOf((await ctx.draw(1)).slice(0,3)),['art','history','food']);
+  assert.deepEqual(topicsOf((await ctx.draw(1)).slice(0,3)),['arts','history','food']);
   assert.equal(shardRequests(requests).length,3);
 });
 
 test('a thin topic can borrow from its nearest available depth without blocking others',async()=>{
-  const {ctx,requests}=harness({sets:{'topic-es-art-3':1,'topic-es-history-3':0,'topic-es-history-4':1,'topic-es-food-3':1}});
-  assert.deepEqual(topicsOf((await ctx.draw(1)).slice(0,3)),['art','history','food']);
+  const {ctx,requests}=harness({sets:{'topic-es-arts-3':1,'topic-es-history-3':0,'topic-es-history-4':1,'topic-es-food-3':1}});
+  assert.deepEqual(topicsOf((await ctx.draw(1)).slice(0,3)),['arts','history','food']);
   assert.ok(requests.some(r=>r.url.includes('topic-es-history-4')));
 });
 
 test('a 404 reloads the manifest once; a persistent error retains available selected topics',async()=>{
-  const {ctx,requests}=harness({respond:({url,placeholder})=>url.includes('topic-es-art-')?404:placeholder()});
+  const {ctx,requests}=harness({respond:({url,placeholder})=>url.includes('topic-es-arts-')?404:placeholder()});
   assert.deepEqual(topicsOf((await ctx.draw(1)).slice(0,4)),['history','food','history','food']);
   assert.equal(requests.filter(r=>r.url.endsWith('current.json')).length,2);
   assert.ok(requests.some(r=>r.cache==='reload'));

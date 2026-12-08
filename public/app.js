@@ -833,7 +833,7 @@ function loadStarterLibrary(gen,outage=false) {
 const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
-const libraries=new Map(),libraryDraw={gen:-1,draws:0};
+const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0};
 let libraryExhausted=false;
 function libraryLang(){return curMode==='how'?voyageLang():curLang;}
 function libraryFor(lang=libraryLang()){
@@ -861,17 +861,18 @@ function libraryManifest(library,refresh=false){
   });
   return library.task;
 }
-// Each family is one feed choice across depths: a topic, a Help type, or both.
-function libraryFamilies(){
+// A group represents one selected topic, with its eligible Help types, if any.
+function libraryFamilyGroups(){
   const lang=libraryLang();
   if(!LIBRARY_LANGS.has(lang))return null;
-  if(curMode==='how')return !travelFilters.place&&!travelFilters.style?[()=>'how-'+lang]:null;
+  if(curMode==='how')return !travelFilters.place&&!travelFilters.style?[[()=>'how-'+lang]]:null;
   const topics=[...curTopics],types=helpOnly()?activeHelpTypes():[];
-  if(topics.length&&types.length)return topics.flatMap(t=>types.map(type=>d=>`topic-${lang}-${t}-help-${type}-${d}`));
-  if(topics.length)return topics.map(t=>d=>`topic-${lang}-${t}-${d}`);
-  if(types.length)return types.map(type=>d=>`help-${lang}-${type}-${d}`);
-  return [d=>`wiki-${lang}-${d}`];
+  if(topics.length&&types.length)return topics.map(t=>types.map(type=>d=>`topic-${lang}-${t}-help-${type}-${d}`));
+  if(topics.length)return topics.map(t=>[d=>`topic-${lang}-${t}-${d}`]);
+  if(types.length)return [types.map(type=>d=>`help-${lang}-${type}-${d}`)];
+  return [[d=>`wiki-${lang}-${d}`]];
 }
+function mixedLibraryTopics(){return curMode==='wiki'&&curTopics.size>1;}
 function libraryShard(library,set,count){
   let drawn=library.drawn.get(set);if(!drawn)library.drawn.set(set,drawn=new Set());
   if(drawn.size>=count)return -1;
@@ -883,39 +884,69 @@ function libraryShard(library,set,count){
 // Returns cards, [] when this setting has no undrawn shard left, or null when
 // the library can't serve and the Worker should.
 async function fetchLibraryBatch(gen,retried=false){
-  const families=libraryFamilies(),library=libraryFor();
-  if(!families||Date.now()<library.failedUntil)return null;
+  const groups=libraryFamilyGroups();
+  if(!groups)return null;
+  const library=libraryFor();
+  if(Date.now()<library.failedUntil)return null;
+  const families=groups.flat();
   const manifest=await libraryManifest(library);
   if(gen!==fillGeneration)return [];
   if(!manifest){library.failedUntil=Math.max(library.failedUntil,Date.now()+6e4);return null;}
   // A build without this feed's sets (an older library) leaves it to the Worker.
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
-  if(libraryDraw.gen!==gen){libraryDraw.gen=gen;libraryDraw.draws=0;}
+  if(libraryDraw.gen!==gen){libraryDraw.gen=gen;libraryDraw.draws=0;libraryDraw.topicCursor=0;}
   const depths=curMode==='how'?[3]:[1,2,3,4,5].sort((a,b)=>Math.abs(a-depthLevel)-Math.abs(b-depthLevel)||b-a);
-  const pick=()=>{
+  const pick=choices=>{
     for(const d of depths){
-      const open=families.map(f=>f(d)).filter(set=>(manifest.sets[set]||0)>(library.drawn.get(set)?.size||0));
+      const open=choices.map(f=>f(d)).filter(set=>(manifest.sets[set]||0)>(library.drawn.get(set)?.size||0));
       if(open.length){const set=open[Math.floor(Math.random()*open.length)];return [set,libraryShard(library,set,manifest.sets[set])];}
     }
     return null;
   };
-  let choice=pick();
+  const drawChoices=()=>{
+    if(groups.length===1){const choice=pick(families);return choice?[choice]:[];}
+    // Rotate wider selections over successive batches; cap parallel reads
+    // instead of fetching a shard for every selected topic on every opening.
+    const choices=[];
+    for(let i=0;i<groups.length&&choices.length<3;i++){
+      const index=(libraryDraw.topicCursor+i)%groups.length;
+      const choice=pick(groups[index]);
+      if(choice)choices.push(choice);
+    }
+    return choices;
+  };
+  let choices=drawChoices();
   // A reader returning to a setting this visit already used up starts it again.
-  if(!choice&&!libraryDraw.draws){for(const f of families)for(const d of depths)library.drawn.delete(f(d));choice=pick();}
-  if(!choice){if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;}
-  const [set,shard]=choice;
-  const cards=await libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
+  if(!choices.length&&!libraryDraw.draws){for(const f of families)for(const d of depths)library.drawn.delete(f(d));choices=drawChoices();}
+  if(!choices.length){if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;}
+  const fetchShard=([set,shard])=>libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
+  const results=choices.length===1?[await fetchShard(choices[0])]:await Promise.all(choices.map(fetchShard));
   if(gen!==fillGeneration)return [];
-  if(!Array.isArray(cards)){
-    library.drawn.get(set)?.delete(shard);
-    // A missing shard means the build changed: read the manifest again, past
-    // the browser cache, and retry once before leaving this draw to the Worker.
-    if(cards?.missing&&!retried)return await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
+  // A missing shard may mean the build changed. Release these reservations and
+  // retry once against a fresh manifest before enqueuing cards from this draw.
+  if(!retried&&results.some(cards=>cards?.missing)){
+    for(const [set,shard] of choices)library.drawn.get(set)?.delete(shard);
+    return await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
+  }
+  results.forEach((cards,i)=>{
+    if(!Array.isArray(cards)){const [set,shard]=choices[i];library.drawn.get(set)?.delete(shard);}
+  });
+  const found=results.filter(Array.isArray);
+  if(!found.length){
     library.failedUntil=Date.now()+6e4;return null;
   }
   libraryDraw.draws++;
   const src=curMode;
-  return cards.filter(a=>a?.src===src);
+  const pools=found.map(cards=>cards.filter(a=>a?.src===src));
+  if(groups.length===1)return pools[0];
+  // Shuffle within each topic, then alternate cards rather than alternating
+  // whole shards. Keep this order when the feed accepts the batch.
+  libraryDraw.topicCursor=(libraryDraw.topicCursor+choices.length)%groups.length;
+  const shuffledPools=pools.map(shuffled),mixed=[];
+  for(let i=0;shuffledPools.some(pool=>i<pool.length);i++){
+    for(const pool of shuffledPools)if(i<pool.length)mixed.push(pool[i]);
+  }
+  return mixed;
 }
 // Trip styles come from the card library first: each style has its own set,
 // and the place index lists the guides inside each place by Wikivoyage's
@@ -1190,10 +1221,10 @@ function fillQueue() {
     try {
       while(gen===fillGeneration&&queue.length<QUEUE_TARGET&&requests++<5){
         let added=0;
-        const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen):null;
+        const shelf=libraryExhausted?[]:await fetchLibraryBatch(gen);
         if(gen!==fillGeneration)return;
         if(shelf){
-          added=acceptSupply(shelf,gen);ensureFeedAhead();
+          added=acceptSupply(shelf,gen,!mixedLibraryTopics());ensureFeedAhead();
           if(libraryExhausted)break;
           continue;
         }

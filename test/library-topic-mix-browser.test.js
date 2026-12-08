@@ -103,7 +103,10 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   const titles=()=>run("[...document.querySelectorAll('#feed .card[data-id] .art-title')].map(e=>e.textContent)");
   const mix=async lang=>eventually(titles,x=>x?.length>=9&&x.slice(0,9).every(s=>s.startsWith(lang+'/'))&&new Set(x.slice(0,9).map(s=>s.split('/')[1])).size===3,'Mixed topics in '+lang);
   await send('Page.navigate',{url:origin+'/?lang=es'});
-  await eventually(titles,x=>x?.some(s=>s.startsWith('es/default/')),'Unfiltered Spanish feed');
+  try{await eventually(titles,x=>x?.some(s=>s.startsWith('es/default/')),'Unfiltered Spanish feed',12000);}
+  catch(error){
+    throw Error(error.message+'; '+JSON.stringify({exceptions, page:await run("({href:location.href,title:document.title,feed:document.querySelector('#feed')?.innerText?.slice(0,300),scripts:[...document.scripts].map(s=>s.getAttribute('src')).filter(Boolean),shards:window.wikiTestRequests,lang:document.querySelector('#langTxt')?.innerText})")}));
+  }
   await run("document.querySelector('#topicsBtn').click(); for(const key of ['arts','history','food'])document.querySelector('#topicSheet [data-tid='+key+']').click();document.querySelector('#topicClose').click();");
   await mix('es');
   await send('Page.reload');

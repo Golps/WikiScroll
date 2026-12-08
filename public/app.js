@@ -833,7 +833,7 @@ function loadStarterLibrary(gen,outage=false) {
 const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
-const libraries=new Map(),libraryDraw={gen:-1,draws:0};
+const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,topicPools:new Map(),manifest:null};
 let libraryExhausted=false;
 function libraryLang(){return curMode==='how'?voyageLang():curLang;}
 function libraryFor(lang=libraryLang()){
@@ -862,60 +862,122 @@ function libraryManifest(library,refresh=false){
   return library.task;
 }
 // Each family is one feed choice across depths: a topic, a Help type, or both.
-function libraryFamilies(){
+// A group represents one selected topic, with its eligible Help types, if any.
+function libraryFamilyGroups(){
   const lang=libraryLang();
   if(!LIBRARY_LANGS.has(lang))return null;
-  if(curMode==='how')return !travelFilters.place&&!travelFilters.style?[()=>'how-'+lang]:null;
+  if(curMode==='how')return !travelFilters.place&&!travelFilters.style?[[()=>'how-'+lang]]:null;
   const topics=[...curTopics],types=helpOnly()?activeHelpTypes():[];
-  if(topics.length&&types.length)return topics.flatMap(t=>types.map(type=>d=>`topic-${lang}-${t}-help-${type}-${d}`));
-  if(topics.length)return topics.map(t=>d=>`topic-${lang}-${t}-${d}`);
-  if(types.length)return types.map(type=>d=>`help-${lang}-${type}-${d}`);
-  return [d=>`wiki-${lang}-${d}`];
+  if(topics.length&&types.length)return topics.map(t=>types.map(type=>d=>`topic-${lang}-${t}-help-${type}-${d}`));
+  if(topics.length)return topics.map(t=>[d=>`topic-${lang}-${t}-${d}`]);
+  if(types.length)return [types.map(type=>d=>`help-${lang}-${type}-${d}`)];
+  return [[d=>`wiki-${lang}-${d}`]];
 }
-function libraryShard(library,set,count){
-  let drawn=library.drawn.get(set);if(!drawn)library.drawn.set(set,drawn=new Set());
+function libraryFamilies(){return libraryFamilyGroups()?.flat()??null;}
+function libraryShard(library,set,count,reserve=true){
+  const drawn=library.drawn.get(set)||new Set();
   if(drawn.size>=count)return -1;
   let shard=Math.floor(Math.random()*count);
   for(let tries=0;drawn.has(shard)&&tries<20;tries++)shard=Math.floor(Math.random()*count);
   while(drawn.has(shard))shard=(shard+1)%count;
-  drawn.add(shard);return shard;
+  if(reserve){drawn.add(shard);library.drawn.set(set,drawn);}return shard;
 }
 // Returns cards, [] when this setting has no undrawn shard left, or null when
 // the library can't serve and the Worker should.
 async function fetchLibraryBatch(gen,retried=false){
-  const families=libraryFamilies(),library=libraryFor();
-  if(!families||Date.now()<library.failedUntil)return null;
+  const groups=libraryFamilyGroups();
+  if(!groups)return null;
+  const library=libraryFor();
+  if(Date.now()<library.failedUntil)return null;
+  const families=groups.flat();
   const manifest=await libraryManifest(library);
   if(gen!==fillGeneration)return [];
   if(!manifest){library.failedUntil=Math.max(library.failedUntil,Date.now()+6e4);return null;}
   // A build without this feed's sets (an older library) leaves it to the Worker.
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
-  if(libraryDraw.gen!==gen){libraryDraw.gen=gen;libraryDraw.draws=0;}
+  if(libraryDraw.gen!==gen){
+    Object.assign(libraryDraw,{gen,draws:0,topicCursor:0,topicVisits:0,manifest:null});
+    libraryDraw.topicPools.clear();
+  }
+  if(libraryDraw.manifest!==manifest.build){
+    libraryDraw.manifest=manifest.build;
+    libraryDraw.topicPools.clear();
+  }
   const depths=curMode==='how'?[3]:[1,2,3,4,5].sort((a,b)=>Math.abs(a-depthLevel)-Math.abs(b-depthLevel)||b-a);
-  const pick=()=>{
+  const pick=(choices,reserve=true)=>{
     for(const d of depths){
-      const open=families.map(f=>f(d)).filter(set=>(manifest.sets[set]||0)>(library.drawn.get(set)?.size||0));
-      if(open.length){const set=open[Math.floor(Math.random()*open.length)];return [set,libraryShard(library,set,manifest.sets[set])];}
+      const open=choices.map(f=>f(d)).filter(set=>(manifest.sets[set]||0)>(library.drawn.get(set)?.size||0));
+      if(open.length){const set=open[Math.floor(Math.random()*open.length)];return [set,libraryShard(library,set,manifest.sets[set],reserve)];}
     }
     return null;
   };
-  let choice=pick();
-  // A reader returning to a setting this visit already used up starts it again.
-  if(!choice&&!libraryDraw.draws){for(const f of families)for(const d of depths)library.drawn.delete(f(d));choice=pick();}
-  if(!choice){if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;}
-  const [set,shard]=choice;
-  const cards=await libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
-  if(gen!==fillGeneration)return [];
-  if(!Array.isArray(cards)){
-    library.drawn.get(set)?.delete(shard);
-    // A missing shard means the build changed: read the manifest again, past
-    // the browser cache, and retry once before leaving this draw to the Worker.
-    if(cards?.missing&&!retried)return await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
-    library.failedUntil=Date.now()+6e4;return null;
+  const fetchShard=([set,shard])=>libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
+  const resetDrawn=()=>{for(const f of families)for(const d of depths)library.drawn.delete(f(d));};
+  const end=()=>{if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;};
+  const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
+  const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
+  if(groups.length===1){
+    let choice=pick(families,false);
+    if(!choice&&!libraryDraw.draws){resetDrawn();choice=pick(families,false);}
+    if(!choice)return end();
+    const [set,shard]=choice,cards=await fetchShard(choice);
+    if(gen!==fillGeneration)return [];
+    if(!Array.isArray(cards)){
+      if(cards?.missing&&!retried)return renew();
+      return unavailable();
+    }
+    const drawn=library.drawn.get(set)||new Set();
+    drawn.add(shard);library.drawn.set(set,drawn);
+    libraryDraw.draws++;
+    return cards.filter(a=>a?.src===curMode);
   }
-  libraryDraw.draws++;
-  const src=curMode;
-  return cards.filter(a=>a?.src===src);
+
+  // Rotate through the selected topics in groups of at most three. Keep only
+  // one shard per topic in memory, and do not mark a stale request as consumed.
+  const buffers=libraryDraw.topicPools;
+  const choose=()=>{
+    const next=[];
+    for(let i=0;i<groups.length&&next.length<3;i++){
+      const index=(libraryDraw.topicCursor+i)%groups.length;
+      const pool=buffers.get(index);
+      const choice=pool?.length?null:pick(groups[index],false);
+      if(pool?.length||choice)next.push({index,pool,choice});
+    }
+    return next;
+  };
+  let plans=choose();
+  if(!plans.length&&!libraryDraw.draws){resetDrawn();plans=choose();}
+  if(!plans.length)return end();
+  if(plans.some(plan=>plan.choice)){
+    const results=await Promise.all(plans.map(({choice})=>choice?fetchShard(choice):null));
+    if(gen!==fillGeneration)return [];
+    if(!retried&&results.some(cards=>cards?.missing))return renew();
+    for(let i=0;i<plans.length;i++){
+      const cards=results[i],plan=plans[i];
+      // A second 404 from the refreshed immutable build is not retryable.
+      // Other errors remain eligible for a later draw.
+      if(!Array.isArray(cards)&&!cards?.missing)continue;
+      const [set,shard]=plan.choice;
+      const drawn=library.drawn.get(set)||new Set();
+      drawn.add(shard);library.drawn.set(set,drawn);
+      if(!Array.isArray(cards))continue;
+      libraryDraw.draws++;
+      plan.pool=shuffled(cards.filter(a=>a?.src==='wiki'));
+      buffers.set(plan.index,plan.pool);
+    }
+    if(!plans.some(p=>p.pool))return unavailable();
+  }
+  const opening=libraryDraw.topicVisits<groups.length;
+  libraryDraw.topicVisits+=plans.length;
+  libraryDraw.topicCursor=(plans.at(-1).index+1)%groups.length;
+  // On wide selections, leave room in the opening cards for later topics.
+  // Thereafter draw balanced slices, taking the rest on future refills.
+  const perTopic=opening&&groups.length>3?Math.max(1,Math.floor(CARDS_AHEAD/groups.length)):Math.ceil(QUEUE_TARGET/plans.length);
+  const pools=plans.filter(p=>p.pool?.length).map(p=>p.pool.splice(0,perTopic)),mixed=[];
+  for(let i=0;pools.some(pool=>i<pool.length);i++){
+    for(const pool of pools)if(i<pool.length)mixed.push(pool[i]);
+  }
+  return mixed;
 }
 // Trip styles come from the card library first: each style has its own set,
 // and the place index lists the guides inside each place by Wikivoyage's
@@ -946,8 +1008,9 @@ function placeHash(key,files){
 // and the old one was removed: read the manifest again, past the browser
 // cache, so the next request uses the new build. False when the feed changed.
 async function libraryRenewed(library,gen){
-  library.manifest=null;
-  await libraryManifest(library,true);
+  const previous=library.manifest;
+  const refreshed=await libraryManifest(library,true);
+  if(!refreshed&&library.manifest===previous)library.manifest=null;
   return gen===fillGeneration;
 }
 async function fetchLibraryTravel(gen,retried=false){
@@ -1193,7 +1256,7 @@ function fillQueue() {
         const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen):null;
         if(gen!==fillGeneration)return;
         if(shelf){
-          added=acceptSupply(shelf,gen);ensureFeedAhead();
+          added=acceptSupply(shelf,gen,!(topical&&curTopics.size>1));ensureFeedAhead();
           if(libraryExhausted)break;
           continue;
         }

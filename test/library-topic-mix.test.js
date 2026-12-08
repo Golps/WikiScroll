@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+
+const app=readFileSync(process.env.WS_TEST_APP||'public/app.js','utf8');
+const between=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end));
+const library=between('const LIBRARY_ROOT=', '// Trip styles come from');
+const renew=between('async function libraryRenewed(', 'async function fetchLibraryTravel(');
+const accept=between('function acceptSupply(', '// The starter pool');
+const fill=between('function fillQueue()', 'let refillTimer=');
+
+function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[],sets,respond}={}){
+  const math=Object.create(Math);math.random=()=>0;
+  const requests=[],rendered=[],workers=[],q=[],shards=new Map();
+  let nextId=1;
+  const source=mode==='wiki'?'wiki':'how';
+  const catalog=sets||Object.fromEntries((topics.length?topics.map(t=>`topic-${lang}-${t}-3`):[mode==='wiki'?`wiki-${lang}-3`:`how-${lang}`]).map(set=>[set,3]));
+  const manifest={v:1,base:'20261206/',build:'20261206',sets:catalog};
+  const ctx={
+    Math:math, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, requests, rendered, workers,
+    curMode:mode, curLang:lang, curTopics:new Set(topics), travelFilters:{}, depthLevel:3,
+    fillGeneration:1, fillBudget:null, supplyTask:null, filling:false, QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
+    queue:q, articles:rendered, feedSeen:new Set(), refillAttempts:0,
+    workerCooldownUntil:0, apiCooldownUntil:0, pendingWorkerBatch:null,
+    window:{}, voyageLang:()=>lang, helpOnly:()=>Boolean(types.length),activeHelpTypes:()=>types,
+    shuffled:xs=>[...xs], validReserveArticle:a=>Boolean(a?.id), hiddenMature:a=>a.mature,
+    hiddenImageless:a=>a.imageless, matchesHelpTypes:a=>Boolean(a.help),
+    preloadQueueImages(){},persistFeedReserve(){},scheduleRefill(){},syncTravelEnd(){},
+    ensureFeedAhead(){if(rendered.length<16)rendered.push(...q.splice(0,16-rendered.length));},
+    fetchWorkerBatch:async()=>{workers.push(1);return [];},fetchWiki:async()=>[],fetchVoyage:async()=>[],
+    async fetch(url, options){
+      requests.push({url,cache:options.cache});
+      const key=url.split('/').slice(6,-1).join('/');
+      const placeholder=()=> {
+        if(!shards.has(url))shards.set(url,Array.from({length:100},()=>({id:'w'+nextId++,src:source,topic:key.split('-')[2],help:true})));
+        return shards.get(url);
+      };
+      if(url.endsWith('/current.json'))return {ok:true,json:async()=>manifest};
+      const result=respond?await respond({url,key,requests,placeholder}):placeholder();
+      return result===404||result===503?{ok:false,status:result}:{ok:true,json:async()=>result};
+    },
+  };
+  runInNewContext(library+renew+accept+fill+`
+    globalThis.runFill=fillQueue;
+    globalThis.draw=fetchLibraryBatch;
+  `,ctx);
+  return {ctx,requests,rendered,workers};
+}
+const topicsOf=cards=>Array.from(cards,a=>a.topic);
+const shardRequests=requests=>requests.filter(r=>!r.url.endsWith('/current.json'));
+
+test('Spanish arts, history and food mix on the initial rendered feed',async()=>{
+  const {ctx,requests,rendered,workers}=harness();
+  await ctx.runFill();
+  assert.deepEqual(topicsOf(rendered.slice(0,9)),['arts','history','food','arts','history','food','arts','history','food']);
+  assert.equal(shardRequests(requests).length,3);
+  assert.equal(workers.length,0);
+});
+
+test('English multi-topic feed works too; duplicate cards and ineligible cards are rejected',async()=>{
+  const {ctx,rendered}=harness({lang:'en',respond:({placeholder})=>{
+    const cards=placeholder();
+    cards[0].id='w999';
+    cards[1].mature=true;
+    cards[2].imageless=true;
+    return cards;
+  }});
+  await ctx.runFill();
+  assert.equal(new Set(rendered.map(a=>a.id)).size,rendered.length);
+  assert.ok(rendered.every(a=>!a.mature&&!a.imageless));
+  assert.equal(new Set(topicsOf(rendered)).size,3);
+});
+
+test('selecting more topics caps first reads at three and rotates across batches',async()=>{
+  const {ctx,requests}=harness({topics:['arts','history','food','sports','geo']});
+  const first=await ctx.draw(1);
+  assert.deepEqual(topicsOf(first.slice(0,3)),['arts','history','food']);
+  assert.equal(shardRequests(requests).length,3);
+  const next=await ctx.draw(1);
+  assert.deepEqual(topicsOf(next.slice(0,3)),['sports','geo','arts']);
+});
+
+test('single-topic, unfiltered Wiki and unfiltered Travel each keep a single-shard draw',async()=>{
+  for(const options of [{topics:['food']},{topics:[]},{topics:[],mode:'how'}]){
+    const {ctx,requests}=harness(options);
+    assert.equal((await ctx.draw(1)).length,100);
+    assert.equal(shardRequests(requests).length,1);
+  }
+});
+
+test('mixed Help types still draw by topic rather than treating each type as a separate topic',async()=>{
+  const types=['sources','outdated'];
+  const sets=Object.fromEntries(['arts','history','food'].flatMap(t=>types.map(h=>[`topic-es-${t}-help-${h}-3`,1])));
+  const {ctx,requests}=harness({types,sets});
+  assert.deepEqual(topicsOf((await ctx.draw(1)).slice(0,3)),['arts','history','food']);
+  assert.equal(shardRequests(requests).length,3);
+});
+
+test('a thin topic can borrow from its nearest available depth without blocking others',async()=>{
+  const {ctx,requests}=harness({sets:{'topic-es-arts-3':1,'topic-es-history-3':0,'topic-es-history-4':1,'topic-es-food-3':1}});
+  assert.deepEqual(topicsOf((await ctx.draw(1)).slice(0,3)),['arts','history','food']);
+  assert.ok(requests.some(r=>r.url.includes('topic-es-history-4')));
+});
+
+test('a 404 reloads the manifest once; a persistent error retains available selected topics',async()=>{
+  const {ctx,requests}=harness({respond:({url,placeholder})=>url.includes('topic-es-arts-')?404:placeholder()});
+  assert.deepEqual(topicsOf((await ctx.draw(1)).slice(0,4)),['history','food','history','food']);
+  assert.equal(requests.filter(r=>r.url.endsWith('current.json')).length,2);
+  assert.ok(requests.some(r=>r.cache==='reload'));
+});
+
+test('when the library is unavailable, the Worker fallback remains enabled',async()=>{
+  const {ctx,workers}=harness({respond:()=>503});
+  await ctx.runFill();
+  assert.equal(workers.length,1);
+});
+
+test('an old-language draw is discarded if the feed changes while shards load',async()=>{
+  let ready, resume;
+  const waiting=new Promise(resolve=>ready=resolve), pause=new Promise(resolve=>resume=resolve);
+  const {ctx,rendered}=harness({respond:async({placeholder})=>{ready();await pause;return placeholder();}});
+  const filling=ctx.runFill();
+  await waiting;ctx.fillGeneration++;resume();
+  await filling;
+  assert.equal(rendered.length,0);
+  assert.equal(ctx.queue.length,0);
+});
+
+test('all 12 selected topics can appear during the initial 16 rendered cards',async()=>{
+  const topics=['arts','history','food','sports','geo','science','architecture','music','biology','space','tech','people'];
+  const {ctx,rendered,requests}=harness({topics});
+  await ctx.runFill();
+  assert.deepEqual(new Set(topicsOf(rendered)),new Set(topics));
+  assert.equal(new Set(shardRequests(requests).map(r=>r.url)).size,12);
+});
+
+test('remaining cards from a mixed draw are reused rather than fetched twice',async()=>{
+  const {ctx,requests}=harness();
+  await ctx.draw(1);await ctx.draw(1);
+  assert.equal(shardRequests(requests).length,3);
+});
+
+test('switching topics midload does not consume the only shard from an overlapping topic',async()=>{
+  let ready,resume;
+  const waiting=new Promise(resolve=>ready=resolve), pause=new Promise(resolve=>resume=resolve);
+  let delays=3;
+  const {ctx,rendered}=harness({
+    sets:Object.fromEntries(['arts','history','food','sports'].map(t=>['topic-es-'+t+'-3',1])),
+    respond:async({placeholder})=>{if(delays-- > 0){if(!delays)ready();await pause;}return placeholder();}
+  });
+  const old=ctx.runFill();
+  await waiting;
+  ctx.fillGeneration++;ctx.curTopics.add('sports');
+  await ctx.runFill();
+  assert.deepEqual(new Set(topicsOf(rendered)),new Set(['arts','history','food','sports']));
+  const before=rendered.length;resume();await old;
+  assert.equal(rendered.length,before);
+});
+
+test('same-build 404 does not re-read exhausted healthy shards indefinitely',async()=>{
+  const {ctx,requests}=harness({
+    sets:Object.fromEntries(['arts','history','food'].map(t=>['topic-es-'+t+'-3',1])),
+    respond:({key,placeholder})=>key.includes('-arts-')?404:placeholder()
+  });
+  const ids=[];
+  for(let i=0;i<5;i++){
+    const cards=await ctx.draw(1);
+    assert.ok(Array.isArray(cards));
+    ids.push(...cards.map(a=>a.id));
+  }
+  assert.equal(ids.length,200);
+  assert.equal(new Set(ids).size,200);
+  for(const t of ['arts','history','food'])assert.equal(shardRequests(requests).filter(r=>r.url.includes('-'+t+'-')).length,2);
+});
+
+
+test('a pending single-topic read leaves its shard available after switching to mixed',async()=>{
+  let ready,resume;
+  const waiting=new Promise(resolve=>ready=resolve),pause=new Promise(resolve=>resume=resolve);
+  let first=true;
+  const {ctx,rendered}=harness({
+    topics:['arts'],sets:{'topic-es-arts-3':1,'topic-es-food-3':1},
+    respond:async({placeholder})=>{if(first){first=false;ready();await pause;}return placeholder();}
+  });
+  const old=ctx.runFill();await waiting;
+  ctx.fillGeneration++;ctx.curTopics.add('food');
+  await ctx.runFill();
+  assert.deepEqual(new Set(topicsOf(rendered)),new Set(['arts','food']));
+  const before=rendered.length;resume();await old;
+  assert.equal(rendered.length,before);
+});

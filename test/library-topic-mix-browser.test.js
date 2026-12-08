@@ -92,7 +92,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
         const slot=topics.includes(topic)?topics.indexOf(topic)+1:5;
         const offset=editions.indexOf(lang)*100000+slot*1000+(url.pathname.endsWith('/1.json')?100:0);
         return Response.json(Array.from({length:100},(_,i)=>({
-          id:(travel?'v':'w')+(offset+i+1),src:travel?'how':'wiki',topic,
+          id:(travel?'v':'w')+(offset+i+1),src:travel?'how':'wiki',topic,...(travel?{img:'https://example.invalid/wiki-fixture.gif'}:{}),
           title:lang+'/'+topic+'/'+(i+1),body:'Fixture introduction with enough text for a WikiScroll article.',
           url:'https://'+lang+'.'+(travel?'wikivoyage':'wikipedia')+'.org/wiki/Fixture_'+(offset+i+1)
         })));

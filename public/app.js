@@ -833,7 +833,7 @@ function loadStarterLibrary(gen,outage=false) {
 const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
-const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0};
+const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,topicPools:new Map(),manifest:null};
 let libraryExhausted=false;
 function libraryLang(){return curMode==='how'?voyageLang():curLang;}
 function libraryFor(lang=libraryLang()){
@@ -874,13 +874,13 @@ function libraryFamilyGroups(){
   return [[d=>`wiki-${lang}-${d}`]];
 }
 function libraryFamilies(){return libraryFamilyGroups()?.flat()??null;}
-function libraryShard(library,set,count){
-  let drawn=library.drawn.get(set);if(!drawn)library.drawn.set(set,drawn=new Set());
+function libraryShard(library,set,count,reserve=true){
+  const drawn=library.drawn.get(set)||new Set();
   if(drawn.size>=count)return -1;
   let shard=Math.floor(Math.random()*count);
   for(let tries=0;drawn.has(shard)&&tries<20;tries++)shard=Math.floor(Math.random()*count);
   while(drawn.has(shard))shard=(shard+1)%count;
-  drawn.add(shard);return shard;
+  if(reserve){drawn.add(shard);library.drawn.set(set,drawn);}return shard;
 }
 // Returns cards, [] when this setting has no undrawn shard left, or null when
 // the library can't serve and the Worker should.
@@ -895,57 +895,86 @@ async function fetchLibraryBatch(gen,retried=false){
   if(!manifest){library.failedUntil=Math.max(library.failedUntil,Date.now()+6e4);return null;}
   // A build without this feed's sets (an older library) leaves it to the Worker.
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
-  if(libraryDraw.gen!==gen){libraryDraw.gen=gen;libraryDraw.draws=0;libraryDraw.topicCursor=0;}
+  if(libraryDraw.gen!==gen){
+    Object.assign(libraryDraw,{gen,draws:0,topicCursor:0,topicVisits:0,manifest:null});
+    libraryDraw.topicPools.clear();
+  }
+  if(libraryDraw.manifest!==manifest.build){
+    libraryDraw.manifest=manifest.build;
+    libraryDraw.topicPools.clear();
+  }
   const depths=curMode==='how'?[3]:[1,2,3,4,5].sort((a,b)=>Math.abs(a-depthLevel)-Math.abs(b-depthLevel)||b-a);
-  const pick=choices=>{
+  const pick=(choices,reserve=true)=>{
     for(const d of depths){
       const open=choices.map(f=>f(d)).filter(set=>(manifest.sets[set]||0)>(library.drawn.get(set)?.size||0));
-      if(open.length){const set=open[Math.floor(Math.random()*open.length)];return [set,libraryShard(library,set,manifest.sets[set])];}
+      if(open.length){const set=open[Math.floor(Math.random()*open.length)];return [set,libraryShard(library,set,manifest.sets[set],reserve)];}
     }
     return null;
   };
-  const drawChoices=()=>{
-    if(groups.length===1){const choice=pick(families);return choice?[choice]:[];}
-    // Rotate wider selections over successive batches; cap parallel reads
-    // instead of fetching a shard for every selected topic on every opening.
-    const choices=[];
-    for(let i=0;i<groups.length&&choices.length<3;i++){
-      const index=(libraryDraw.topicCursor+i)%groups.length;
-      const choice=pick(groups[index]);
-      if(choice)choices.push(choice);
-    }
-    return choices;
-  };
-  let choices=drawChoices();
-  // A reader returning to a setting this visit already used up starts it again.
-  if(!choices.length&&!libraryDraw.draws){for(const f of families)for(const d of depths)library.drawn.delete(f(d));choices=drawChoices();}
-  if(!choices.length){if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;}
   const fetchShard=([set,shard])=>libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
-  const results=choices.length===1?[await fetchShard(choices[0])]:await Promise.all(choices.map(fetchShard));
-  if(gen!==fillGeneration)return [];
-  // A missing shard may mean the build changed. Release these reservations and
-  // retry once against a fresh manifest before enqueuing cards from this draw.
-  if(!retried&&results.some(cards=>cards?.missing)){
-    for(const [set,shard] of choices)library.drawn.get(set)?.delete(shard);
-    return await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
+  const resetDrawn=()=>{for(const f of families)for(const d of depths)library.drawn.delete(f(d));};
+  const end=()=>{if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;};
+  const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
+  const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
+  if(groups.length===1){
+    let choice=pick(families);
+    if(!choice&&!libraryDraw.draws){resetDrawn();choice=pick(families);}
+    if(!choice)return end();
+    const [set,shard]=choice,cards=await fetchShard(choice);
+    if(gen!==fillGeneration)return [];
+    if(!Array.isArray(cards)){
+      library.drawn.get(set)?.delete(shard);
+      if(cards?.missing&&!retried)return renew();
+      return unavailable();
+    }
+    libraryDraw.draws++;
+    return cards.filter(a=>a?.src===curMode);
   }
-  results.forEach((cards,i)=>{
-    if(!Array.isArray(cards)){const [set,shard]=choices[i];library.drawn.get(set)?.delete(shard);}
-  });
-  const found=results.filter(Array.isArray);
-  if(!found.length){
-    library.failedUntil=Date.now()+6e4;return null;
+
+  // Rotate through the selected topics in groups of at most three. Keep only
+  // one shard per topic in memory, and do not mark a stale request as consumed.
+  const buffers=libraryDraw.topicPools;
+  const choose=()=>{
+    const next=[];
+    for(let i=0;i<groups.length&&next.length<3;i++){
+      const index=(libraryDraw.topicCursor+i)%groups.length;
+      const pool=buffers.get(index);
+      const choice=pool?.length?null:pick(groups[index],false);
+      if(pool?.length||choice)next.push({index,pool,choice});
+    }
+    return next;
+  };
+  let plans=choose();
+  if(!plans.length&&!libraryDraw.draws){resetDrawn();plans=choose();}
+  if(!plans.length)return end();
+  if(plans.some(plan=>plan.choice)){
+    const results=await Promise.all(plans.map(({choice})=>choice?fetchShard(choice):null));
+    if(gen!==fillGeneration)return [];
+    if(!retried&&results.some(cards=>cards?.missing))return renew();
+    for(let i=0;i<plans.length;i++){
+      const cards=results[i],plan=plans[i];
+      // A second 404 from the refreshed immutable build is not retryable.
+      // Other errors remain eligible for a later draw.
+      if(!Array.isArray(cards)&&!cards?.missing)continue;
+      const [set,shard]=plan.choice;
+      const drawn=library.drawn.get(set)||new Set();
+      drawn.add(shard);library.drawn.set(set,drawn);
+      if(!Array.isArray(cards))continue;
+      libraryDraw.draws++;
+      plan.pool=shuffled(cards.filter(a=>a?.src==='wiki'));
+      buffers.set(plan.index,plan.pool);
+    }
+    if(!plans.some(p=>p.pool))return unavailable();
   }
-  libraryDraw.draws++;
-  const src=curMode;
-  const pools=found.map(cards=>cards.filter(a=>a?.src===src));
-  if(groups.length===1)return pools[0];
-  // Shuffle within each topic, then alternate cards rather than alternating
-  // whole shards. Keep this order when the feed accepts the batch.
-  libraryDraw.topicCursor=(libraryDraw.topicCursor+choices.length)%groups.length;
-  const shuffledPools=pools.map(shuffled),mixed=[];
-  for(let i=0;shuffledPools.some(pool=>i<pool.length);i++){
-    for(const pool of shuffledPools)if(i<pool.length)mixed.push(pool[i]);
+  const opening=libraryDraw.topicVisits<groups.length;
+  libraryDraw.topicVisits+=plans.length;
+  libraryDraw.topicCursor=(plans.at(-1).index+1)%groups.length;
+  // On wide selections, leave room in the opening cards for later topics.
+  // Thereafter draw balanced slices, taking the rest on future refills.
+  const perTopic=opening&&groups.length>3?Math.max(1,Math.floor(CARDS_AHEAD/groups.length)):Math.ceil(QUEUE_TARGET/plans.length);
+  const pools=plans.filter(p=>p.pool?.length).map(p=>p.pool.splice(0,perTopic)),mixed=[];
+  for(let i=0;pools.some(pool=>i<pool.length);i++){
+    for(const pool of pools)if(i<pool.length)mixed.push(pool[i]);
   }
   return mixed;
 }
@@ -978,8 +1007,9 @@ function placeHash(key,files){
 // and the old one was removed: read the manifest again, past the browser
 // cache, so the next request uses the new build. False when the feed changed.
 async function libraryRenewed(library,gen){
-  library.manifest=null;
-  await libraryManifest(library,true);
+  const previous=library.manifest;
+  const refreshed=await libraryManifest(library,true);
+  if(!refreshed&&library.manifest===previous)library.manifest=null;
   return gen===fillGeneration;
 }
 async function fetchLibraryTravel(gen,retried=false){

@@ -25,12 +25,14 @@ async function eventually(get,accept,label,limit=4500){
 test('built WikiScroll mixes three selected topics in Chrome across all editions', {skip:!chrome&&'Chrome not installed',timeout:90000}, async(t)=>{
   const root=resolve('dist');
   const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
+  let fixtureScript='';
   const server=createServer(async(req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
     const file=resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
     try{
       if(!file.startsWith(root+sep))throw Error('Not a static asset');
-      const bytes=await readFile(file);
+      let bytes=await readFile(file);
+      if(pathname==='/')bytes=bytes.toString('utf8').replace(/<head(?:\s[^>]*)?>/i,head=>head+'<script>'+fixtureScript+'</script>');
       res.writeHead(200,{'Content-Type':mime[extname(file)]||'application/octet-stream','Cache-Control':'no-store'}).end(bytes);
     }catch{res.writeHead(404).end();}
   });
@@ -72,7 +74,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await send('Network.enable');
   await send('Network.setBypassServiceWorker',{bypass:true});
   // Serve fixture shards inside a clean browser. No live API calls or writes.
-  await send('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+  fixtureScript=`(()=>{
     const topics=${JSON.stringify(topics)},editions=${JSON.stringify(editions)};
     const fetchReal=window.fetch.bind(window);
     const seen=[];
@@ -98,7 +100,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
       if(url.origin!==location.origin||url.pathname.startsWith('/api/'))return new Response('',{status:503});
       return fetchReal(request,init);
     };
-  })();`});
+  })();`;
   const titles=()=>run("[...document.querySelectorAll('#feed .card[data-id] .art-title')].map(e=>e.textContent)");
   const mix=async lang=>eventually(titles,x=>x?.length>=9&&x.slice(0,9).every(s=>s.startsWith(lang+'/'))&&new Set(x.slice(0,9).map(s=>s.split('/')[1])).size===3,'Mixed topics in '+lang);
   await send('Page.navigate',{url:origin+'/?lang=es'});

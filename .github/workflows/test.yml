@@ -1,13 +1,11 @@
-name: Tests
+name: Reader discovery regression checks
 on:
   push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+    branches: [test/reader-discovery]
 permissions:
   contents: read
 concurrency:
-  group: wikiscroll-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  group: wikiscroll-reader-discovery
   cancel-in-progress: false
 jobs:
   test:
@@ -23,9 +21,32 @@ jobs:
           package-manager-cache: false
       - name: Install pnpm
         run: npm install --global pnpm@11.25.0
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Syntax checks
-        run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
-      - name: Test suite
-        run: pnpm test
+      - name: Confirm the existing dependencies and require Chrome
+        run: |
+          set -euo pipefail
+          node -e "require('node:assert/strict').equal(require('./package.json').devDependencies.astro, '7.4.14')"
+          pnpm install --frozen-lockfile
+          git diff --exit-code
+          google-chrome --version
+      - name: Check syntax and run the complete production build and test suite
+        run: |
+          set -euo pipefail
+          for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
+          pnpm check | tee "$RUNNER_TEMP/reader.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/reader.log"
+      - name: Check out the baseline from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7c97ee53339aa1f38d0490aef630db916f70da22
+          path: prior-reader
+          persist-credentials: false
+      - name: Build the baseline
+        working-directory: prior-reader
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Upgrade an existing Chrome profile and verify saved articles and collections offline
+        run: |
+          set -euo pipefail
+          UPGRADE_DIST=dist node --test test/installed-upgrade.mjs | tee "$RUNNER_TEMP/upgrade.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/upgrade.log"

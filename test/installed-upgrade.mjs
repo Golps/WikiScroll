@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import {spawn,spawnSync} from 'node:child_process';
+import {createServer} from 'node:http';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {extname,join,resolve,sep} from 'node:path';
+import {once} from 'node:events';
+import {setTimeout as sleep} from 'node:timers/promises';
+import test from 'node:test';
+
+const chrome=[process.env.CHROME_BIN,'google-chrome','chrome','chromium'].filter(Boolean)
+  .find(exe=>spawnSync(exe,['--version'],{timeout:3000,stdio:'ignore'}).status===0);
+const editions=['en','es','ar','de','fr','he','hi','it','ja','ko','nl','pl','pt','ru','zh'];
+const topics=['arts','history','food'];
+
+async function eventually(get,accept,label,limit=4500){
+  const deadline=Date.now()+limit;let value,error;
+  while(Date.now()<deadline){
+    try{value=await get();if(accept(value))return value;}catch(e){error=e;}
+    await sleep(40);
+  }
+  throw Error(label+': '+JSON.stringify(value)+(error?' ('+error.message+')':''));
+}
+
+test('upgrade from main with an existing library and service worker', {skip:!chrome&&'Chrome not installed',timeout:90000}, async(t)=>{
+  let root=resolve('prior-reader/dist'), offline=false;
+  const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
+  let fixtureScript='';
+  const server=createServer(async(req,res)=>{
+    if(offline){req.socket.destroy();return;}
+    const pathname=new URL(req.url,'http://localhost').pathname;
+    const file=resolve(root,'.'+(pathname.endsWith('/')?pathname+'index.html':pathname));
+    try{
+      if(!file.startsWith(root+sep))throw Error('Not a static asset');
+      let bytes=await readFile(file);
+      if(pathname==='/')bytes=bytes.toString('utf8').replace(/<head(?:\s[^>]*)?>/i,head=>head+'<script>'+fixtureScript+'</script>');
+      res.writeHead(200,{'Content-Type':mime[extname(file)]||'application/octet-stream','Cache-Control':'no-store'}).end(bytes);
+    }catch{res.writeHead(404).end();}
+  });
+  server.listen(0,'127.0.0.1');
+  t.after(()=>new Promise(done=>{server.close(done);server.closeAllConnections();}));
+  await once(server,'listening');
+  const origin='http://127.0.0.1:'+server.address().port;
+  const profile=await mkdtemp(join(tmpdir(),'wikiscroll-browser-'));
+  const child=spawn(chrome,['--headless','--disable-gpu','--remote-debugging-port=0','--user-data-dir='+profile,'--disable-background-networking','--no-first-run','about:blank'],{stdio:'ignore'});
+  let launchError;
+  child.on('error', e=>{launchError=e;});
+  t.after(async()=>{if(child.exitCode===null&&!launchError){child.kill();await Promise.race([once(child,'exit'),sleep(2000)]);}await rm(profile,{recursive:true,force:true,maxRetries:4});});
+  const targets=await eventually(async()=>{
+    if(launchError)throw launchError;
+    const port=(await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0];
+    return (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+  },x=>Array.isArray(x)&&x.some(p=>p.type==='page'),'Chrome startup',12000);
+  const ws=new WebSocket(targets.find(p=>p.type==='page').webSocketDebuggerUrl);
+  t.after(()=>ws.close());
+  await once(ws,'open');
+  let id=0;const pending=new Map(),exceptions=[];
+  ws.addEventListener('message',({data})=>{
+    const msg=JSON.parse(data);
+    if(msg.method==='Runtime.exceptionThrown')exceptions.push(msg.params.exceptionDetails.exception?.description||msg.params.exceptionDetails.text);
+    if(!msg.id||!pending.has(msg.id))return;
+    const {resolve,reject,timer}=pending.get(msg.id);pending.delete(msg.id);clearTimeout(timer);
+    msg.error?reject(Error(msg.error.message)):resolve(msg.result);
+  });
+  const send=(method,params={})=>new Promise((resolve,reject)=>{
+    const n=++id;const timer=setTimeout(()=>{pending.delete(n);reject(Error(method+' timed out'));},5000);
+    pending.set(n,{resolve,reject,timer});ws.send(JSON.stringify({id:n,method,params}));
+  });
+  const run=async expression=>{
+    const r=await send('Runtime.evaluate',{expression,returnByValue:true});
+    if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);
+    return r.result?.value;
+  };
+  await send('Runtime.enable');
+  await send('Network.enable');
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
+  // Serve fixture shards inside a clean browser. No live API calls or writes.
+  fixtureScript=`(()=>{
+    const topics=${JSON.stringify(topics)},editions=${JSON.stringify(editions)};
+    const fetchReal=window.fetch.bind(window);
+    const seen=[];
+    window.wikiTestRequests=seen;
+    window.fetch=async (request,init)=>{
+      const url=new URL(typeof request==='string'?request:request.url||request,location.href);
+      if(url.hostname==='cards.wikiscroll.com'){
+        if(!navigator.onLine)throw new TypeError('Offline');
+        const [,v,lang,base,set]=url.pathname.split('/');
+        if(base==='current.json'){
+          const names=[...topics.map(t=>'topic-'+lang+'-'+t+'-3'),'wiki-'+lang+'-3','how-'+lang];
+          const sets=Object.fromEntries(names.map(set=>[set,2]));
+          sets['how-'+lang+'-heritage']=1;
+          return Response.json({v:1,base:'fixture/',build:'fixture',tripStyles:2,sets});
+        }
+        seen.push(set);
+        const topic=topics.find(t=>set.includes('-'+t+'-'))||'default',travel=set.startsWith('how-');
+        const slot=topics.includes(topic)?topics.indexOf(topic)+1:5;
+        const offset=editions.indexOf(lang)*100000+slot*1000+(url.pathname.endsWith('/1.json')?100:0);
+        return Response.json(Array.from({length:100},(_,i)=>({
+          id:(travel?'v':'w')+(offset+i+1),src:travel?'how':'wiki',topic,...(travel?{img:'https://example.invalid/wiki-fixture.gif'}:{}),
+          title:lang+'/'+topic+'/'+(i+1),body:'Fixture introduction with enough text for a WikiScroll article.',
+          url:'https://'+lang+'.'+(travel?'wikivoyage':'wikipedia')+'.org/wiki/Fixture_'+(offset+i+1)
+        })));
+      }
+      if(url.origin!==location.origin||url.pathname.startsWith('/api/'))return new Response('',{status:503});
+      return fetchReal(request,init);
+    };
+  })();`;
+  const titles=()=>run("[...document.querySelectorAll('#feed .card[data-id] .art-title')].map(e=>e.textContent)");
+  await send('Page.navigate',{url:origin+'/?lang=es'});
+  try{await eventually(titles,x=>x?.some(s=>s.startsWith('es/default/')),'Unfiltered Spanish feed',12000);}
+  catch(error){
+    throw Error(error.message+'; '+JSON.stringify({exceptions, page:await run("({href:location.href,title:document.title,feed:document.querySelector('#feed')?.innerText?.slice(0,300),scripts:[...document.scripts].map(s=>s.getAttribute('src')).filter(Boolean),shards:window.wikiTestRequests,lang:document.querySelector('#langTxt')?.innerText})")}));
+  }
+  const state = () => run("({ids:[...liked.keys()],collections:JSON.parse(localStorage.ws_collections),titles:[...liked.values()].map(a=>a.title),lang:curLang})");
+  const loaded = () => run("!!navigator.serviceWorker.controller && !!document.querySelector('link[rel=stylesheet]')?.sheet");
+  const openList = () => run("openSavedPanel();document.querySelector('#collTabs [data-cid=\"0\"]').click();[...document.querySelectorAll('#likedList .li-ttl')].map(el=>el.textContent)");
+  await eventually(loaded,Boolean,'Baseline controller',15000);
+  const save="document.querySelector('#feed .card .acts button').click()";
+  await run(save);
+  await run("setLang('zh')");
+  await eventually(titles,x=>x?.some(s=>s.startsWith('zh/default/')),'Chinese Wikipedia');
+  await run("document.querySelector('#hBtn').click()");
+  await eventually(()=>run("document.querySelectorAll('#feed .card.how[data-id]').length"),n=>n>0,'Chinese Wikivoyage');
+  await run(save);
+  assert.equal(await run("createCollection('Viajes 旅行',[...liked.keys()])"), true);
+  const prior=await state();
+  assert.equal(prior.ids.length,2);
+  assert.match(prior.ids[0],/^es:w[0-9]+$/);
+  assert.match(prior.ids[1],/^zh:v[0-9]+$/);
+  assert.deepEqual(prior.collections[0].ids,prior.ids);
+  assert.deepEqual(await openList(),[...prior.titles].reverse());
+  await run("caches.keys().then(keys=>window.priorCaches=keys);void 0");
+  await eventually(()=>run("window.priorCaches"),keys=>keys?.includes('wikiscroll-atlas-v142'),'Old shell');
+  root=resolve(process.env.UPGRADE_DIST);
+  await run("navigator.serviceWorker.addEventListener('controllerchange',()=>window.updated=true,{once:true});navigator.serviceWorker.ready.then(r=>r.update()).catch(e=>window.failed=e.message);void 0");
+  await eventually(()=>run("window.updated||window.failed"),ok=>ok===true,'New service worker takes control',20000);
+  await run("caches.keys().then(keys=>window.upgradedCaches=keys);void 0");
+  await eventually(()=>run("window.upgradedCaches"),keys=>keys?.includes('wikiscroll-atlas-v143')&&!keys.includes('wikiscroll-atlas-v142'),'Replace the old cache');
+  await send('Page.reload');
+  await eventually(()=>run("document.readyState==='complete' && !!document.querySelector('script[src*=\"app.js?v=121\"]') && !window.updated && typeof liked!=='undefined' && liked.size===2"),Boolean,'New page loads existing library',15000);
+  assert.deepEqual(await state(),prior);
+  assert.deepEqual(await openList(),[...prior.titles].reverse());
+  const link=await run("document.querySelector('#collectionShare a').href");
+  const snapshot=JSON.parse(Buffer.from(new URL(link).searchParams.get('c'),'base64url').toString());
+  assert.equal(snapshot.v,2);assert.equal(snapshot.name,'Viajes 旅行');
+  assert.deepEqual(snapshot.items.map(a=>a.lang+':'+a.id),prior.ids);
+  await run("window.beforeOffline=true");
+  offline=true;
+  await send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+  await send('Page.reload');
+  await eventually(()=>run("!navigator.onLine && !window.beforeOffline && document.readyState==='complete' && typeof liked!=='undefined' && liked.size===2"),Boolean,'Existing saves with server unreachable',15000);
+  assert.equal(await loaded(),true);
+  assert.deepEqual(await state(),prior);
+  assert.deepEqual(await openList(),[...prior.titles].reverse());
+  for(const [i,title] of [...prior.titles].reverse().entries()){
+    const reading=await run("document.querySelectorAll('#likedList [data-read]')["+i+"].click();[document.querySelector('#ambientTitle').textContent,document.querySelector('#ambientExcerpt').textContent,!!document.querySelector('#ambientOverlay.open')]");
+    assert.equal(reading[0],title);assert.ok(reading[1].includes('Fixture introduction'));assert.equal(reading[2],true);
+    await run('closeAmbient()');
+  }
+  assert.deepEqual(exceptions,[]);
+});

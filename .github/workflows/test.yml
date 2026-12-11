@@ -42,5 +42,24 @@ jobs:
           grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/candidate.log"
       - name: Compare reader HTML, stylesheets and offline asset lists
         run: |
-          diff -qr "$RUNNER_TEMP/locked-dist" dist || echo "::warning::Generated files differ between Astro versions. Review before adopting the candidate."
+          diff -qr "$RUNNER_TEMP/locked-dist" dist
 
+      - name: Check out the unchanged starting point
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7c97ee53339aa1f38d0490aef630db916f70da22
+          path: prior-reader
+          persist-credentials: false
+      - name: Build the original 7.4.14 reader
+        working-directory: prior-reader
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Upgrade an existing Chrome profile from main and reopen its library offline
+        run: |
+          set -euo pipefail
+          for target in "$RUNNER_TEMP/locked-dist" dist; do
+            echo "Upgrading main to $target"
+            UPGRADE_DIST="$target" node --test test/installed-upgrade.mjs | tee "$RUNNER_TEMP/upgrade.log"
+            grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/upgrade.log"
+          done

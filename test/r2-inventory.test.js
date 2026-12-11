@@ -85,9 +85,9 @@ test('a rerun of a forced build uses another immutable path with a valid numeric
   const workflow = fs.readFileSync(new URL('../.github/workflows/card-library.yml', import.meta.url), 'utf8');
   const format = workflow.split('\n').find(line => line.includes('printf \'build='));
   const forced = attempt => {
-    const command = format.replace('${{ github.run_id }}','42').replace('${{ github.run_attempt }}',String(attempt));
-    const result = spawnSync('bash',['-c', 'set -eu\ndate=20261210 GITHUB_OUTPUT=/dev/stdout\n'+command], {encoding:'utf8'});
-    assert.equal(result.status,0);
+    const command = format.replace('${{ github.run_id }}','42').replace('${{ github.run_attempt }}',String(attempt)).replace(' >> "$GITHUB_OUTPUT"','');
+    const result = spawnSync('bash',['-c', 'set -eu\ndate=20261210\n'+command], {encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
     assert.match(result.stdout.trim(),/^build=20261210-\d+$/);
     return result.stdout.trim();
   };

@@ -155,7 +155,7 @@ test('startup explains an upstream failure during cooldown while preserving auto
   let removed=0,errors=0,retries=0;
   const c=vm.createContext({URLSearchParams,Promise,Date,location:{search:''},console,
    document:{getElementById:()=>({remove(){removed++;}})},
-   startStartupFallback:async()=>{},fillQueue:async()=>{},ensureFeedAhead(){},
+   startStartupFallback:async()=>{},fillQueue:async()=>{},ensureFeedAhead(){},warmStarterPool(){},
    showError(){errors++;},scheduleRefill(){retries++;}});
   vm.runInContext(`let fillGeneration=1,articles=[],curMode='${mode}',workerCooldownUntil=Date.now()+180000;${boot}`,c);
   await c.boot();
@@ -171,7 +171,7 @@ test('a startup response from an old feed cannot replace the new feed with an er
  let resolve,errors=0;const pending=new Promise(r=>{resolve=r;});
  const c=vm.createContext({URLSearchParams,Promise,Date,location:{search:''},console,
   document:{getElementById(){throw Error('Old startup must not remove the new spinner');}},
-  startStartupFallback:async()=>{},fillQueue:()=>pending,ensureFeedAhead(){throw Error('Stale response');},
+  startStartupFallback:async()=>{},fillQueue:()=>pending,warmStarterPool(){},ensureFeedAhead(){throw Error('Stale response');},
   showError(){errors++;},scheduleRefill(){throw Error('Stale retry');}});
  vm.runInContext(`let fillGeneration=1,articles=[],workerCooldownUntil=Date.now()+180000;${boot}`,c);
  const first=c.boot();vm.runInContext('fillGeneration++',c);resolve();await first;assert.equal(errors,0);

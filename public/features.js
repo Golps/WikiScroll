@@ -30,23 +30,18 @@ function renderCollectionShare(){
 const travelFromLibrary=async generation=>(await fetchLibraryTravel(generation))||[];
 async function fetchFilteredTravel(){
  const generation=fillGeneration,lang=voyageLang();
+ if(travelExhausted)return [];
  if(libraryTravel.key)return travelFromLibrary(generation);
  if(travelFilters.style){const cards=await fetchLibraryTravel(generation);if(cards||generation!==fillGeneration)return cards||[];}
- // The Worker reads the place as typed: "Japan, Tuscany" means either place.
- const params=()=>new URLSearchParams({lang,place:String(travelFilters.place||'').trim().slice(0,80),style:travelFilters.style||'',offset:String(travelOffset)});
+ const place=String(travelFilters.place||'').trim().slice(0,80),style=travelFilters.style||'';
  // A page of results can hold no guides about the place while later pages do,
  // so look a little further before leaving it to the next refill.
  for(let page=0;page<3&&!travelExhausted&&generation===fillGeneration;page++){
-  if(Date.now()<workerCooldownUntil)return travelFromLibrary(generation);
-  const controller=new AbortController();supplyControllers.add(controller);
-  const timer=setTimeout(()=>controller.abort(),10000);
-  let data;try{const response=await fetch('/api/travel?'+params(),{signal:controller.signal,cache:'no-store'});
-   if(generation!==fillGeneration)return [];
-   if(response.status===400){travelInvalid=true;travelExhausted=true;return [];}
-   if(!response.ok){if(response.status===429||response.status===503)await noteWorkerCooldown(response,generation,workerSourceKey('how',lang));if(response.status>=500||response.status===429)return travelFromLibrary(generation);return [];}
-   data=await response.json();
-  }catch{if(generation!==fillGeneration)return [];return travelFromLibrary(generation);}finally{clearTimeout(timer);supplyControllers.delete(controller);}
-  if(generation!==fillGeneration||!data)return [];
+  const {data,invalid,fallback}=await travelPage(generation,lang,place,style,travelOffset);
+  if(generation!==fillGeneration)return [];
+  if(invalid){travelInvalid=true;travelExhausted=true;return [];}
+  if(!data)return fallback?travelFromLibrary(generation):[];
+  if(data.ambiguous)return ambiguousTravel(data.ambiguous);
   // An incomplete page (some guides' text was late, or more guides need their
   // opening text than one answer may read: 8, worker/extracts.js) is asked for
   // again until complete; transient failures never skip the rest of a page.
@@ -60,6 +55,25 @@ async function fetchFilteredTravel(){
   if(travelRetries)await new Promise(resolve=>setTimeout(resolve,800));
  }
  return [];
+}
+// Shared by the normal live search and the unindexed places of a mixed
+// search. Only the former can fall back to the index, avoiding recursion.
+async function travelPage(generation,lang,place,style,offset){
+ if(Date.now()<workerCooldownUntil)return {fallback:true};
+ const params=new URLSearchParams({lang,place,style,offset:String(offset)});
+ const controller=new AbortController();supplyControllers.add(controller);
+ const timer=setTimeout(()=>controller.abort(),10000);
+ try{
+  const response=await fetch('/api/travel?'+params,{signal:controller.signal,cache:'no-store'});
+  if(generation!==fillGeneration)return {};
+  if(response.status===400)return {invalid:true};
+  if(!response.ok){
+   if(response.status===429||response.status===503)await noteWorkerCooldown(response,generation,workerSourceKey('how',lang));
+   return {fallback:response.status>=500||response.status===429};
+  }
+  return {data:await response.json()};
+ }catch{return {fallback:true};}
+ finally{clearTimeout(timer);supplyControllers.delete(controller);}
 }
 // When a travel filter runs out, the feed ends on a card that says so and
 // offers the next step: the same place in any style, all destinations, or new
@@ -75,13 +89,26 @@ function showTravelEnd(){
  card.innerHTML=`<div class="cbg"><div class="cveil"></div></div><div class="err"><div class="err-ico">${uiIcon("discovery")}</div><h2 class="err-ttl">${found?"No more matching guides":'No matching guides'}</h2><div class="err-msg">${found?"You've seen every guide that matches your travel filters.":'Nothing on Wikivoyage matches your travel filters.'}</div><p class="travel-end-filter"></p><div class="travel-end-actions"></div></div>`;
  if(travelInvalid){
   card.querySelector('.err-ttl').textContent='Change filters';
-  card.querySelector('.err-msg').textContent='Enter one to three places separated by commas.';
+  card.querySelector('.err-msg').textContent=travelInvalid.name
+   ? 'Several places share this name. Add a region in parentheses or enter the full guide title.'
+   : 'Enter one to three places separated by commas.';
  }
  const filter=card.querySelector('.travel-end-filter');
- if(place){const name=document.createElement('span');name.className='travel-end-place';name.dir='auto';name.textContent=place;filter.append(name);}
+ if(place){const name=document.createElement('span');name.className='travel-end-place';name.dir='auto';name.textContent=travelInvalid?.name||place;filter.append(name);}
  if(place&&style)filter.append(' · ');
  if(style){const label=document.createElement('span');label.textContent=TRAVEL_STYLE_LABELS[style]||style;filter.append(label);}
  const actions=card.querySelector('.travel-end-actions'),add=(label,run)=>{const b=document.createElement('button');b.type='button';b.className='err-btn';b.textContent=label;b.onclick=run;actions.append(b);};
+ if(travelInvalid?.name){
+  const names=travelPlaceNames(place);
+  for(const title of travelInvalid.choices.slice(0,3)){
+   if(typeof title!=='string')continue;
+   const next=names.map(name=>travelFold(name)===travelFold(travelInvalid.name)?title:name).join(', ');
+   if(next.length<=80&&travelPlaces(title).length===1&&travelPlaces(title)[0]===travelFold(title))
+    add(title,()=>{setTravelFilters({place:next,style});resetFeed();});
+  }
+  add('Change filters',openTravelFilters);
+  return;
+ }
  if(!found&&travelSuggestion&&place)add('Search for “'+travelSuggestion+'”',()=>{setTravelFilters({place:travelSuggestion,style});resetFeed();});
  if(place&&style)add('Try any trip style',()=>continueTravel({place,style:''}));
  add('Explore all destinations',()=>continueTravel({place:'',style:''}));

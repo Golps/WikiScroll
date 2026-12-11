@@ -74,6 +74,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await send('Network.enable');
   await send('Network.setBypassServiceWorker',{bypass:true});
   // Serve fixture shards inside a clean browser. No live API calls or writes.
+  const todayText='The city opened its first public library on this date.';
   fixtureScript=`(()=>{
     const topics=${JSON.stringify(topics)},editions=${JSON.stringify(editions)};
     const fetchReal=window.fetch.bind(window);
@@ -81,6 +82,15 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
     window.wikiTestRequests=seen;
     window.fetch=async (request,init)=>{
       const url=new URL(typeof request==='string'?request:request.url||request,location.href);
+      if(url.origin===location.origin&&url.pathname==='/api/today'&&url.searchParams.get('lang')==='es'&&navigator.onLine){
+        return Response.json({matches:{w123:{k:'event',y:1901,text:${JSON.stringify(todayText)}}},seeds:[]});
+      }
+      if(['es.wikipedia.org','fr.wikipedia.org'].includes(url.hostname)&&url.pathname==='/w/api.php'&&url.searchParams.get('pageids')==='123'){
+        if(!navigator.onLine)throw new TypeError('Offline');
+        const lang=url.hostname.split('.')[0];
+        return Response.json({query:{pages:{123:{pageid:123,ns:0,title:lang+' shared article',
+          extract:'A shared article with enough text to read offline.',fullurl:url.origin+'/wiki/Shared'}}}});
+      }
       if(url.hostname==='cards.wikiscroll.com'){
         if(!navigator.onLine)throw new TypeError('Offline');
         const [,v,lang,base,set]=url.pathname.split('/');
@@ -139,8 +149,38 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await send('Network.setBypassServiceWorker',{bypass:false});
   await run("navigator.serviceWorker.ready.then(()=>{window.shellReady=true});void 0");
   await eventually(()=>run("window.shellReady"),Boolean,'Service worker activation',15000);
-  await send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+  const setOffline=offline=>send('Network.emulateNetworkConditions',{offline,latency:0,downloadThroughput:0,uploadThroughput:0});
+  await setOffline(true);
   await send('Page.reload');
   await eventually(()=>run("!navigator.onLine && document.readyState==='complete' && typeof liked!=='undefined' && liked.has("+JSON.stringify(saved)+") && !!document.querySelector('link[rel=stylesheet]')?.sheet && typeof button==='undefined'"),Boolean,'Offline saved library and stylesheet',15000);
+  // Open and save a shared article using the installed shell on a phone.
+  const shared=lang=>send('Page.navigate',{url:origin+'/?a=w123&lang='+lang});
+  const article='#feed .card[data-id=w123]';
+  await setOffline(false);
+  await shared('es');
+  await eventually(()=>run(`!!document.querySelector('${article} button.today-badge[aria-haspopup=dialog]')`),Boolean,'Today badge on the shared article');
+  await run(`document.querySelector('${article} button.today-badge').click()`);
+  assert.equal(await run("document.querySelector('#todayDialog[open] .today-explanation')?.textContent"),todayText);
+  await run("document.querySelector('#todayDialog button').click()");
+  await eventually(()=>run("document.querySelector('#todayDialog').open"),open=>open===false,'Today explanation dismissed');
+  await run(`document.querySelector('${article} .acts button').click()`);
+  await eventually(()=>run("JSON.parse(localStorage.ws_liked).some(a=>a.id==='es:w123')"),Boolean,'Spanish article saved');
+
+  // A page ID from another edition must not open this Spanish copy.
+  await setOffline(true);
+  await shared('fr');
+  await eventually(()=>run("!navigator.onLine && !!document.querySelector('.shared-error .shared-retry')"),Boolean,'Retry for a missing French article');
+  assert.deepEqual(await titles(),[]);
+  await setOffline(false);
+  await eventually(()=>run('navigator.onLine'),Boolean,'Back online');
+  await run("document.querySelector('.shared-error .shared-retry').click()");
+  await eventually(titles,x=>x?.[0]==='fr shared article','Retry in the requested edition');
+  assert.equal(await run("!!document.querySelector('.shared-error')"),false);
+
+  await setOffline(true);
+  await shared('es');
+  await eventually(titles,x=>x?.[0]==='es shared article','Exact saved article offline');
+  assert.ok(await run(`!navigator.onLine && !!document.querySelector('${article} .acts .liked')`));
+  assert.equal(await run(`document.querySelector('${article} .art-body').textContent`),'A shared article with enough text to read offline.');
   assert.deepEqual(exceptions,[]);
 });

@@ -179,7 +179,7 @@ function loadPersistedState() {
     updateBadge();
   }
   // Hydrate from IDB as fallback (e.g. localStorage cleared but IDB survives)
-  IDB.getAll().then(items => {
+  const hydration = IDB.getAll().then(items => {
     let changed = false;
     const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values());
     out.forEach(a => {
@@ -226,6 +226,7 @@ function loadPersistedState() {
   applyTheme();
   applyReadingPreferences();
   syncAllToggles();
+  return hydration;
 }
 function saveLiked(next = liked) { return lsSet('ws_liked', [...next.values()]); }
 function saveTopics()   { lsSet('ws_topics',   [...curTopics]); }
@@ -856,6 +857,10 @@ const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
 const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,topicPools:new Map(),manifest:null};
+// A filter change discards the queue, including cards fetched but never seen.
+// Keep up to two full 12-topic draws in memory across all languages. A build
+// change or Start over replaces the drawn sets, invalidating those entries.
+const recentWikiShards=[];
 let libraryExhausted=false;
 function libraryLang(){return curMode==='how'?voyageLang():curLang;}
 function libraryFor(lang=libraryLang()){
@@ -927,19 +932,48 @@ async function fetchLibraryBatch(gen,retried=false){
     libraryDraw.topicPools.clear();
   }
   const depths=curMode==='how'?[3]:[1,2,3,4,5].sort((a,b)=>Math.abs(a-depthLevel)-Math.abs(b-depthLevel)||b-a);
+  const resume=set=>{
+    const drawn=library.drawn.get(set);
+    if(!drawn)return null;
+    for(const entry of recentWikiShards){
+      if(entry.drawn!==drawn||entry.gen===gen)continue;
+      const cards=entry.cards.filter(a=>a?.src==='wiki'&&validReserveArticle(a)&&!feedSeen.has(a.id)
+        &&!hiddenMature(a)&&!hiddenImageless(a)&&(!helpOnly()||matchesHelpTypes(a))&&!_viewedIds.has(savedKey(a)));
+      if(cards.length)return [set,entry.shard,cards];
+    }
+    return null;
+  };
+  const record=([set,shard],cards)=>{
+    const drawn=library.drawn.get(set)||new Set();
+    drawn.add(shard);library.drawn.set(set,drawn);
+    if(!Array.isArray(cards))return;
+    libraryDraw.draws++;
+    if(curMode!=='wiki')return;
+    const i=recentWikiShards.findIndex(e=>e.drawn===drawn&&e.shard===shard);
+    if(i>=0)recentWikiShards.splice(i,1);
+    recentWikiShards.unshift({drawn,shard,gen,cards});
+    if(recentWikiShards.length>24)recentWikiShards.pop();
+  };
   const pick=(choices,reserve=true)=>{
     for(const d of depths){
       const open=choices.map(f=>f(d)).filter(set=>(manifest.sets[set]||0)>(library.drawn.get(set)?.size||0));
       if(open.length){const set=open[Math.floor(Math.random()*open.length)];return [set,libraryShard(library,set,manifest.sets[set],reserve)];}
+      // Prefer fresh random shards, then unread cards at the requested depth,
+      // then the nearest available depth. Each resumed shard is used once per feed.
+      if(curMode==='wiki'&&d===depthLevel){
+        const unread=choices.map(f=>resume(f(d))).filter(Boolean);
+        if(unread.length)return unread[Math.floor(Math.random()*unread.length)];
+      }
     }
     return null;
   };
-  const fetchShard=([set,shard])=>libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
+  const fetchShard=([set,shard,unread])=>unread||libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
   // A previous feed may have prefetched a topic's last shard without showing
   // its cards. Reopen just the spent groups once when a new feed starts.
   if(newFeed)for(const group of groups){
     const sets=group.flatMap(f=>depths.map(f));
     if(sets.every(set=>(library.drawn.get(set)?.size||0)>=(manifest.sets[set]||0))){
+      if(curMode==='wiki'&&group.some(f=>resume(f(depthLevel))))continue;
       for(const set of sets)library.drawn.delete(set);
     }
   }
@@ -949,15 +983,13 @@ async function fetchLibraryBatch(gen,retried=false){
   if(groups.length===1){
     const choice=pick(families,false);
     if(!choice)return end();
-    const [set,shard]=choice,cards=await fetchShard(choice);
+    const cards=await fetchShard(choice);
     if(gen!==fillGeneration)return [];
     if(!Array.isArray(cards)){
       if(cards?.missing&&!retried)return renew();
       return unavailable();
     }
-    const drawn=library.drawn.get(set)||new Set();
-    drawn.add(shard);library.drawn.set(set,drawn);
-    libraryDraw.draws++;
+    record(choice,cards);
     return cards.filter(a=>a?.src===curMode);
   }
 
@@ -985,11 +1017,8 @@ async function fetchLibraryBatch(gen,retried=false){
       // A second 404 from the refreshed immutable build is not retryable.
       // Other errors remain eligible for a later draw.
       if(!Array.isArray(cards)&&!cards?.missing)continue;
-      const [set,shard]=plan.choice;
-      const drawn=library.drawn.get(set)||new Set();
-      drawn.add(shard);library.drawn.set(set,drawn);
+      record(plan.choice,cards);
       if(!Array.isArray(cards))continue;
-      libraryDraw.draws++;
       plan.pool=shuffled(cards.filter(a=>a?.src==='wiki'));
       buffers.set(plan.index,plan.pool);
     }
@@ -1012,20 +1041,31 @@ async function fetchLibraryBatch(gen,retried=false){
 // breadcrumbs with their styles (scripts/build-library.mjs placeIndex,
 // scripts/trip-styles.mjs). A place alone searches live, and the place index
 // stands in while /api/travel can't answer (a Wikimedia or Worker failure).
-// Once a filter is on the library it stays there until the feed is reset, so
-// the two sources never interleave their pages.
-const libraryTravel={key:'',cards:null,pos:0};
+// Each indexed place uses only its own list. A missing place keeps an
+// independent live cursor so it cannot skip or repeat an indexed page.
+const libraryTravel={key:'',rows:null,turn:0};
 // Same as worker/travel.js fold and parsePlaces.
 const travelFold=text=>String(text||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[’‘`´]/g,"'").replace(/[-‐–—]/g,' ').replace(/\s+/g,' ').trim();
-function travelPlaces(input,lang=voyageLang()){
+function travelPlaceNames(input,lang=voyageLang()){
   const local={es:'o',it:'o',pt:'ou|o',fr:'ou',de:'oder',pl:'lub',ru:'или',he:'או',ar:'أو'}[lang];
   const separator=new RegExp("[,;/|、，；،]|\\s(?:or"+(local?'|'+local:'')+")\\s","iu");
   const seen=new Set(),places=[];
   for(const part of String(input||'').replace(/[’‘`´]/g,"'").split(separator)){
-    const key=travelFold(part.replace(/[^\p{L}\p{N}\s'-]/gu,' '));
-    if(key&&!seen.has(key)){seen.add(key);places.push(key);}
+    // Keep a single trailing Wikivoyage qualifier, including titles like Georgia (U.S. state).
+    const name=part.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}\s'.()-]/gu,' ').replace(/\s+/g,' ').trim();
+    const clean=/^[^()]+\([^()]+\)$/u.test(name)?name:name.replace(/[().]/g,' ').replace(/\s+/g,' ').trim();
+    const key=travelFold(clean);
+    if(key&&!seen.has(key)){seen.add(key);places.push(clean);}
   }
   return places;
+}
+function travelPlaces(input,lang=voyageLang()){
+  return travelPlaceNames(input,lang).map(travelFold);
+}
+function ambiguousTravel(name,choices=[]){
+  travelInvalid={name,choices};
+  travelExhausted=true;
+  return [];
 }
 // An empty field means all places. Do not silently drop a fourth choice.
 function validTravelPlace(input){
@@ -1062,7 +1102,7 @@ async function fetchLibraryTravel(gen,retried=false){
   const key=JSON.stringify([lang,manifest.build,places,style]),fits=card=>card?.src==='how'&&(!style||card.styles?.includes(style));
   const newSearch=libraryTravel.key!==key;
   if(newSearch){
-    let cards=null;
+    let rows=null;
     if(places.length){
       if(!(manifest.places>0))return null;
       const files=await Promise.all(places.map(place=>libraryJSON(`${LIBRARY_ROOT}${lang}/${manifest.base}places/${placeHash(place,manifest.places)}.json`,6000)));
@@ -1071,31 +1111,58 @@ async function fetchLibraryTravel(gen,retried=false){
       // A failed index download would turn into a short, finished result:
       // leave the search to the live/retry path until every file arrives.
       if(files.some(file=>!file||file.missing))return null;
+      for(const [i,place] of places.entries()){
+        const entry=files[i][place];
+        if(Array.isArray(entry?.choices))return ambiguousTravel(travelPlaceNames(travelFilters.place)[i],entry.choices);
+        // An older index may have guessed a region for an ambiguous bare name.
+        if(entry?.title&&!entry.uniqueAlias&&travelFold(entry.title)!==place)return null;
+      }
       const lists=places.map((place,i)=>files[i][place]?.cards);
-      if(lists.every(list=>!Array.isArray(list)))return null;
-      // Give each place one eligible guide per turn. Skip style mismatches,
-      // duplicates and guides seen before a library refresh within that turn.
-      const ids=new Set(),positions=lists.map(()=>0);cards=[];
-      let added;
-      do {
-        added=false;
-        for(const [i,list] of lists.entries()){
-          if(!Array.isArray(list))continue;
-          while(positions[i]<list.length){
-            const card=list[positions[i]++];
-            if(!fits(card)||ids.has(card.id)||feedSeen.has(card.id))continue;
-            ids.add(card.id);cards.push(card);added=true;
-            break;
-          }
-        }
-      }while(added);
+      if(lists.every(list=>!Array.isArray(list))){libraryTravel.key='';return null;}
+      // An indexed empty list really is empty. Only absent keys need a
+      // Worker lookup. Keep the original spelling in the search query.
+      const names=lists.some(list=>!Array.isArray(list))?travelPlaceNames(travelFilters.place,lang):[];
+      rows=lists.map((list,i)=>Array.isArray(list)
+        ? {cards:list.filter(fits),pos:0,offset:null}
+        : {cards:[],pos:0,offset:0,place:names[i],retryAt:0});
     }
-    libraryTravel.key=key;libraryTravel.cards=cards;libraryTravel.pos=0;
+    Object.assign(libraryTravel,{key,rows,turn:0});
   }
-  if(libraryTravel.cards){
-    const page=libraryTravel.cards.slice(libraryTravel.pos,libraryTravel.pos+30);
-    libraryTravel.pos+=page.length;
-    if(libraryTravel.pos>=libraryTravel.cards.length)travelExhausted=true;
+  if(libraryTravel.rows){
+    const rows=libraryTravel.rows;
+    // At most one page per missing place (two at most), within the refill
+    // budget. A place-only search just failed live, so serve the index first.
+    for(const row of rows){
+      if(row.offset===null||row.pos<row.cards.length||Date.now()<row.retryAt)continue;
+      if((newSearch&&!style)||Date.now()<workerCooldownUntil||fillBudget?.remaining===0)break;
+      if(fillBudget)fillBudget.remaining--;
+      const {data,invalid}=await travelPage(gen,lang,row.place,style,row.offset);
+      if(gen!==fillGeneration||libraryTravel.key!==key)return [];
+      if(invalid){travelInvalid=true;travelExhausted=true;return [];}
+      if(!data){row.retryAt=Date.now()+1000;continue;}
+      if(data.ambiguous)return ambiguousTravel(data.ambiguous);
+      row.cards=(data.articles||[]).filter(a=>a?.src==='how');
+      row.pos=0;
+      row.offset=data.retry??data.next??null;
+      row.retryAt=data.retry!=null?Date.now()+800:0;
+    }
+    const page=[],ids=new Set();
+    // Skip duplicates within a turn. Keep the next turn across page
+    // boundaries, including when a live cursor needs its next page.
+    let idle=0;
+    while(page.length<30&&idle<rows.length){
+      const row=rows[libraryTravel.turn];
+      if(row.pos===row.cards.length&&row.offset!==null&&page.length&&Date.now()>=Math.max(row.retryAt,workerCooldownUntil))break;
+      libraryTravel.turn=(libraryTravel.turn+1)%rows.length;
+      idle++;
+      while(row.pos<row.cards.length){
+        const card=row.cards[row.pos++];
+        if(ids.has(card.id)||feedSeen.has(card.id))continue;
+        ids.add(card.id);page.push(card);idle=0;
+        break;
+      }
+    }
+    travelExhausted=rows.every(row=>row.pos===row.cards.length&&row.offset===null);
     return page;
   }
   // A trip style alone: undrawn shards of that style's own set.
@@ -1474,65 +1541,128 @@ function leadFromText(text) {
   }
   return lead.length >= leadMinimum(lead) && LEAD_SENTENCE_END.test(lead) ? lead : lead.replace(/[^.!?。！？]*$/u, '').trim();
 }
-async function resolveDeepLink() {
-  // Check for ?a=w12345 or ?a=v12345 deep link
-  const params = new URLSearchParams(window.location.search);
+async function resolveDeepLink(params, gen) {
   const aid = params.get('a');
-  if (!aid) return null;
-  // Clean URL without reloading
-  try { window.history.replaceState({}, '', window.location.pathname); } catch {}
-  if (!/^[wv][1-9]\d{0,11}$/.test(aid)) return null;
-  // Links without ?lang= were shared from English Wikipedia. Resolving the id
-  // in the reader's own language would open an unrelated page.
-  const requested = params.get('lang');
-  const lang = LANGS.some(l => l.c === requested) ? requested : 'en';
-  const prefix = aid[0], pageid = Number(aid.slice(1));
-  const domain = `${lang}.${prefix === 'w' ? 'wikipedia' : 'wikivoyage'}.org`;
+  // Omitting lang means English. An explicit unsupported edition must never
+  // open an unrelated page with the same number in another language.
+  const lang = params.get('lang') ?? 'en';
+  if (!/^[wv][1-9]\d{0,11}$/.test(aid) || !LANGS.some(l => l.c === lang)) return null;
+  const guide = aid[0] === 'v', pageid = Number(aid.slice(1));
+  if (guide && !VOYAGE_LANGS.has(lang)) return null;
+  const src = guide ? 'how' : 'wiki';
+  const domain = `${lang}.${guide ? 'wikivoyage' : 'wikipedia'}.org`;
+  const matches = url => {
+    try {
+      const u = new URL(url);
+      return u.origin === 'https://' + domain && (!u.searchParams.has('curid') || u.searchParams.get('curid') === String(pageid));
+    } catch { return false; }
+  };
+  if (navigator.onLine !== false) {
+    const p = await sharedPage(domain, pageid, 'prop=extracts%7Cpageimages%7Cinfo%7Cdescription&exintro=1&explaintext=1&pilicense=any&piprop=thumbnail&pithumbsize=960&inprop=url', 8000);
+    if (gen !== fillGeneration) return null;
+    if (typeof p?.title === 'string' && p.title.trim() && (!p.fullurl || matches(p.fullurl))) {
+      let body = stripHtml(p.extract || '').trim();
+      if (guide && body.length < 30) {
+        const full = await sharedPage(domain, pageid, 'prop=extracts&explaintext=1&exsectionformat=wiki&exchars=1200', 6000);
+        if (gen !== fillGeneration) return null;
+        body = leadFromText(full?.extract);
+      }
+      if (body.length >= 30) {
+        const desc = typeof p.description === 'string' ? stripHtml(p.description).slice(0,160) : '';
+        const url = p.fullurl || `https://${domain}/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`;
+        return {article:{id:aid, src, title:p.title, body, img:p.thumbnail?.source || '', url, ...(desc ? {desc} : {})}};
+      }
+    }
+  }
+  // Use the normal hydration path, including its removal markers and re-keying.
+  // A blocked database must not trap the reader on the loading screen.
+  const key = lang === 'en' ? aid : lang + ':' + aid;
+  if (!liked.has(key)) {
+    let timer;
+    try { await Promise.race([savedReady, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]); }
+    catch { return null; }
+    finally { clearTimeout(timer); }
+  }
+  const copy = liked.get(key);
+  if (copy?.id !== key || copy.src !== src || !matches(copy.url) ||
+      typeof copy.title !== 'string' || !copy.title.trim() || typeof copy.body !== 'string' || !copy.body.trim()) return null;
+  return {article:{...copy, id:aid}, saved:true};
+}
+
+async function openSharedArticle(params, gen, card) {
+  if (gen !== fillGeneration || pendingDeepGeneration !== gen) return false;
+  const result = await resolveDeepLink(params, gen).catch(() => null);
+  if (gen !== fillGeneration || pendingDeepGeneration !== gen) return false;
+  document.getElementById('spinner')?.remove();
+  if (!result) {
+    if (card) {
+      card.querySelector('.shared-retry').disabled = false;
+      return false;
+    }
+    card = document.createElement('div');
+    card.className = 'card shared-error';
+    card.innerHTML = `<div class="cbg"><div class="cveil"></div></div><div class="err"><h2 class="err-ttl">Could not open the shared article</h2><div class="travel-end-actions"><button type="button" class="err-btn shared-retry">Try again</button><button type="button" class="err-btn shared-continue">Continue browsing</button></div></div>`;
+    const retry = card.querySelector('.shared-retry');
+    retry.onclick = () => {
+      retry.disabled = true;
+      return openSharedArticle(params, gen, card);
+    };
+    card.querySelector('.shared-continue').onclick = () => {
+      if (gen !== fillGeneration || pendingDeepGeneration !== gen) return;
+      // Keep the cards already fetched, or restart normally for offline reserves.
+      if (!queue.length || retry.disabled) return resetFeed();
+      pendingDeepGeneration = -1;
+      card.remove();
+      ensureFeedAhead();
+      warmStarterPool();
+    };
+    document.getElementById('feed').appendChild(card);
+    return false;
+  }
+  card?.remove();
+  const {article} = result;
+  queue = queue.filter(a => a.id !== article.id);
+  feedSeen.add(article.id);
+  articles.unshift(article);
+  renderCard(article);
+  toast(result.saved ? 'Opened saved copy' : 'Opened shared article');
+  pendingDeepGeneration = -1;
+  ensureFeedAhead();
+  if (card) warmStarterPool();
+  return true;
+}
+
+// Shared targets are independent of the feed's language, filters and request
+// budget. Resetting the feed still cancels their requests.
+async function sharedPage(domain, pageid, query, timeout) {
+  const controller = new AbortController();
+  supplyControllers.add(controller);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    // Direct request: a shared article must not spend the feed's request budget.
-    const response = await fetch(`https://${domain}/w/api.php?action=query&format=json&origin=*&pageids=${pageid}&prop=extracts%7Cpageimages%7Cinfo%7Cdescription&exintro=1&explaintext=1&pilicense=any&piprop=thumbnail&pithumbsize=960&inprop=url`, {signal: AbortSignal.timeout(8000)});
+    const response = await fetch(`https://${domain}/w/api.php?action=query&format=json&origin=*&pageids=${pageid}&${query}`, {signal:controller.signal});
     if (!response.ok) return null;
     const p = (await response.json())?.query?.pages?.[pageid];
-    // Only real articles: never a talk, user or project page with the same id.
-    if (!p || p.missing !== undefined || p.ns !== 0 || p.pageid !== pageid) return null;
-    const desc = typeof p.description === 'string' ? stripHtml(p.description).slice(0,160) : '';
-    const art = {
-      id: aid, src: prefix === 'w' ? 'wiki' : 'how', title: p.title, body: stripHtml(p.extract || ''),
-      img: p.thumbnail?.source || '',
-      url: p.fullurl || `https://${domain}/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,
-      ...(desc ? {desc} : {}),
-    };
-    // A Wikivoyage guide without an introduction: use its opening text instead.
-    if (art.body.length < 30 && prefix === 'v') {
-      try {
-        const full = await fetch(`https://${domain}/w/api.php?action=query&format=json&origin=*&pageids=${pageid}&prop=extracts&explaintext=1&exsectionformat=wiki&exchars=1200`, {signal: AbortSignal.timeout(6000)});
-        if (full.ok) art.body = leadFromText((await full.json())?.query?.pages?.[pageid]?.extract);
-      } catch {}
-    }
-    if (art.body.length < 30) return null;
-    toast(`Opened shared article`);
-    return art;
-  } catch (e) {
-    console.warn('Deep link resolve failed:', e);
-    return null;
-  }
+    return p && p.missing === undefined && p.ns === 0 && p.pageid === pageid ? p : null;
+  } catch { return null; }
+  finally { clearTimeout(timer); supplyControllers.delete(controller); }
 }
 
 async function boot() {
   const gen=fillGeneration;
-  const deepRequested=new URLSearchParams(location.search).has('a');
-  if(deepRequested)pendingDeepGeneration=gen;
+  const params=new URLSearchParams(location.search);
+  const deepRequested=gen===0&&params.has('a');
+  if(deepRequested){
+    pendingDeepGeneration=gen;
+    // Keep the target in this startup's retry action even after URL cleanup.
+    try { window.history.replaceState({}, '', window.location.pathname); } catch {}
+  }
   const fallback=deepRequested?Promise.resolve():startStartupFallback(gen);
   const supply=fillQueue();
   try {
     if(deepRequested){
-      const deepArt=await resolveDeepLink();
-      if(gen!==fillGeneration)return;
-      pendingDeepGeneration=-1;
-      if(deepArt&&!articles.some(a=>a.id===deepArt.id)){
-        queue=queue.filter(a=>a.id!==deepArt.id);feedSeen.add(deepArt.id);
-        document.getElementById('spinner')?.remove();articles.unshift(deepArt);renderCard(deepArt);
-      }
+      // A failed prefetch must not dismiss the shared-link recovery card.
+      supply.catch(error=>console.warn('Feed prefetch',error));
+      if(!await openSharedArticle(params,gen))return;
     }
     await Promise.all([fallback,supply]);
     warmStarterPool();
@@ -3260,13 +3390,44 @@ function withTodaySurprises(batch) {
   }
   return out;
 }
+function openTodayExplanation(article, match) {
+  const dialog = document.getElementById('todayDialog');
+  if (dialog.open) return;
+  dialog.querySelector('.today-label').textContent = TODAY_LABELS[match.k];
+  const year = dialog.querySelector('.today-year');
+  year.hidden = !Number.isInteger(match.y) || match.y <= 0;
+  year.textContent = year.hidden ? '' : String(match.y);
+  dialog.querySelector('#todayTitle').textContent = article.title;
+  dialog.querySelector('.today-explanation').textContent = match.text;
+  dialog.querySelector('.today-source').href = 'https://' + curLang + '.wikipedia.org/?curid=' + article.id.slice(1);
+  // Native dialog focus and Escape stay with this card, outside feed navigation.
+  dialog.onkeydown = event => event.stopPropagation();
+  dialog.onclick = event => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+  };
+  dialog.showModal();
+}
 function decorateToday(card) {
   const id = card?.dataset?.id;
   if (!id || id[0] !== 'w' || card.classList.contains('is-today')) return;
   const match = todayData()?.matches?.[id];
   if (!match || !Object.hasOwn(TODAY_LABELS, match.k)) return;
-  const badge = document.createElement('span');
+  // Shared articles can belong to another edition with an identical page ID.
+  const article = articles.find(a => a.id === id);
+  if (!article || articleLang(article) !== curLang) return;
+  // Older cached responses and some entries have only a kind and year.
+  const canExplain = typeof match.text === 'string' && match.text.trim().length > 0;
+  const badge = document.createElement(canExplain ? 'button' : 'span');
   badge.className = 'today-badge';
+  if (canExplain) {
+    badge.type = 'button';
+    badge.setAttribute('aria-haspopup', 'dialog');
+    badge.setAttribute('aria-controls', 'todayDialog');
+    badge.title = 'Why today?';
+    badge.addEventListener('click', () => openTodayExplanation(article, match));
+  }
   badge.innerHTML = '<span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span>';
   badge.querySelector('.today-label').textContent = TODAY_LABELS[match.k];
   if (Number.isInteger(match.y) && match.y > 0) {
@@ -3311,7 +3472,7 @@ document.getElementById('feed').addEventListener('scroll', () => {
 }, { passive: true });
 
 // ── INIT ────────────────────────────────────────────────────────────────────
-loadPersistedState();
+const savedReady = loadPersistedState();
 // A shared Wikivoyage guide opens in Wikivoyage mode, so the header and the
 // cards that follow it match the guide.
 if (/^v[1-9]\d{0,11}$/.test(new URLSearchParams(location.search).get('a') || '')) setMode('how', false);

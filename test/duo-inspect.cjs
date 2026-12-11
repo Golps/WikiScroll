@@ -59,12 +59,28 @@ try {
  await page.locator('#burgerBtn').tap({timeout:4000});await wait(430);await drawer('cover');
  await resize([951,585]);await wait(430);const open=await drawer('open');
  await resize([382,580]);await wait(430);const closed=await drawer('back');
- await page.keyboard.press('Escape');await wait();
+ await page.locator('#burgerDone').tap({timeout:4000});await wait(410);
+ await resize([951,585]);
+ await page.locator('#settingsBtn').tap({timeout:4000});await wait(440);await drawer('desktop');
+ await resize([385,571]);await wait(430);const folded=await drawer('folded');
+ if(folded.done)await page.locator('#spClose').tap({timeout:4000});else await page.keyboard.press('Escape');await wait(440);
+ await resize([951,585]);
+ await page.locator('#langBtn').tap({timeout:4000});await wait();const show=await page.locator('#langDd.open').count();
+ await resize([669,867]);const hidden=await page.locator('#langDd.open').count();console.log('PICKER',engine,show,hidden);
+ await resize([594,368]);await page.locator('#hBtn').tap({timeout:4000});
+ await page.locator('#feed .card.how[data-id]').nth(3).waitFor({state:'attached',timeout:6000});await wait(400);
+ for(const i of [8,0,2,4,6,10]){
+   await resize(profiles[i]);let d=await measure('trip');
+   const map=await page.evaluate(()=>{const e=getCurrentFeedCard().querySelector('.map-btn'),r=e.getBoundingClientRect();return r.height>=40&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+   if(!map)console.log('MISSING MAP',d.size);d.map=map;
+   if(i===8)await snap('travel'+d.size);
+ }
+ await page.locator('#wBtn').tap({timeout:4000});await wait(420);
  await page.evaluate(()=>{localStorage.setItem('ws_settings',JSON.stringify({readingTextSize:'larger',lightMode:true}))});await load('de');
  for(const i of [0,2,4,6,8]){await resize(profiles[i]);let d=await measure('large-de');if(i===0||i===8)await snap('de'+d.size)}
  await load('ar');
  for(const i of [0,2,4,6,8]){await resize(profiles[i]);await measure('large-ar')}
  console.log('ERRORS '+engine+' '+JSON.stringify(errors.slice(0,3)));
- if(mode){assert.deepEqual(errors,[]);assert.ok(open.done&&closed.done);for(const d of report){assert.equal(d.over,0);assert.equal(d.bad.length,0);assert.equal(d.hdrBad.length,0);assert.ok(d.lines>=2&&d.chars>0);if(d.name==='standard')assert.equal(d.id,start)}}
+ if(mode){assert.deepEqual(errors,[]);assert.ok(open.done&&closed.done&&folded.done);assert.equal(show,1);assert.equal(hidden,0);for(const d of report){assert.notEqual(d.map,false);assert.equal(d.over,0);assert.equal(d.bad.length,0);assert.equal(d.hdrBad.length,0);assert.ok(d.lines>=2&&d.chars>0);if(d.name==='standard')assert.equal(d.id,start)}}
 }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

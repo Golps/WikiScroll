@@ -2771,7 +2771,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (indicator) { indicator.style.opacity = '0'; indicator.style.transform = ''; }
     }
   }
-  function releaseFlight() {
+  function releaseFlight(landed) {
     flightRaf = 0;
     flightCard = null;
     feed.style.scrollSnapType = '';
@@ -2781,7 +2781,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     feedMotionLocked = false;
     // A stream of swipe animations can keep the idle scroll timer locked.
     // Prune only after landing, preserving the visible card and its offset.
-    pruneOldCards();
+    if (landed) pruneOldCards();
   }
   function cancelMotion() {
     if (flightRaf) cancelAnimationFrame(flightRaf);
@@ -2789,7 +2789,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     restoreCard(flightCard);
     if (d) restoreCard(d.card);
     dragEndInternal();
-    releaseFlight();
+    // On resize the scroll offset can still refer to the old card height.
+    // Wait for the reanchored scroll before retiring any cards.
+    clearTimeout(pruneTimer);
+    releaseFlight(false);
     document.body.classList.remove('dragging');
   }
   // Source/filter changes must invalidate old animations before new cards
@@ -2950,7 +2953,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       restoreCard(card);
       flightRaf = requestAnimationFrame(() => {
         if (generation !== fillGeneration) { cancelMotion(); return; }
-        releaseFlight();
+        releaseFlight(true);
         ensureFeedAhead();
       });
     }

@@ -1266,7 +1266,11 @@ body.light, body.light.how {
   .meta-row > .map-btn {
     min-height: 32px;
   }
+}
 
+/* A menu opened on a narrow screen stays usable through an unfold. Keep
+   its heading, form state and scrolling region until the reader closes it. */
+@media screen {
   body.settings-open .hdr, body.settings-open #feed, body.settings-open .coach {
     visibility: hidden;
     pointer-events: none;
@@ -1322,13 +1326,16 @@ body.light, body.light.how {
     color: var(--accent);
     font: 600 14px var(--sans);
     border-radius: 12px;
+    min-height: 44px;
     padding: 10px 16px;
   }
 
   .burger-inner > .platform-stats {
     margin-top: 0;
   }
+}
 
+@media (width <= 767px) {
   .burger-row, .travel-filters {
     margin-inline: 0;
   }
@@ -1347,7 +1354,7 @@ body.light, body.light.how {
   }
 }
 
-@media (height <= 550px) {
+@media (height <= 550px) and (width < 540px) {
   .panel > .art-media {
     display: none;
   }
@@ -1357,7 +1364,7 @@ body.light, body.light.how {
   }
 }
 
-@media (width <= 767px) {
+@media screen {
   .burger-menu:not(.open) {
     visibility: hidden;
     pointer-events: none;
@@ -1487,7 +1494,7 @@ body, .hdr, .burger-menu, .mobile-settings-heading, .act, .pill, .sp-about, .tbt
   transition: background-color .24s, color .24s, border-color .24s;
 }
 
-@media (width <= 767px) {
+@media screen {
   .burger-menu, body.light .burger-menu {
     opacity: 0;
     -webkit-backdrop-filter: none;

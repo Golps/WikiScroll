@@ -26,16 +26,20 @@ jobs:
       - name: Build the reader and check the code
         run: |
           set -euo pipefail
-          pnpm build
+          for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
+          pnpm check | tee "$RUNNER_TEMP/reader.log"
+          grep -Eq '^# skipped 0$' "$RUNNER_TEMP/reader.log"
           google-chrome --version
           git diff --exit-code
       - name: Install isolated browser test tools
+        if: always()
         run: npm install --prefix "$RUNNER_TEMP/duo" --ignore-scripts --no-audit --no-fund playwright@1.62.1
       - name: Measure the reader in Chrome with touch
-        run: NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs chromium
+        if: always()
+        run: VERIFY=1 NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs chromium
       - name: Set up WebKit
         if: always()
         run: "$RUNNER_TEMP/duo/node_modules/.bin/playwright install --with-deps webkit"
       - name: Measure the reader in WebKit with touch
         if: always()
-        run: NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs webkit
+        run: VERIFY=1 NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs webkit

@@ -26,9 +26,14 @@ jobs:
           set -euo pipefail
           pnpm add --save-dev --save-exact --lockfile-only --ignore-scripts astro@7.5.1
           git diff --check
+          # pnpm add can propose age exceptions for new releases. Keep the repository policy intact.
+          git diff --stat
+          git show HEAD:pnpm-workspace.yaml > pnpm-workspace.yaml
           test "$(git diff --name-only | sort | xargs)" = "package.json pnpm-lock.yaml"
           echo "LOCK_DIFF_START"
           git diff --no-color --no-ext-diff --unified=0 -- package.json pnpm-lock.yaml
           echo "LOCK_DIFF_END"
           git hash-object package.json pnpm-lock.yaml
           sha256sum package.json pnpm-lock.yaml
+          pnpm install --frozen-lockfile
+          git diff --exit-code -- pnpm-workspace.yaml

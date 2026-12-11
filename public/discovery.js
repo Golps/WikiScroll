@@ -13,12 +13,17 @@
     clearTimeout(timer); current = '';
     coach.classList.remove('is-visible'); coach.setAttribute('aria-hidden', 'true');
   }
+  function positionHint() {
+    const header = document.querySelector?.('.hdr');
+    if (header) coach.style.top = Math.round(header.getBoundingClientRect().bottom + 10) + 'px';
+  }
+  // The header switches between one and two rows when rotating the cover.
+  window.addEventListener('resize', () => { if (current) positionHint(); });
   function show(gesture) {
     if (!gesture) return hide();
     current = gesture;
     rows('scroll').hidden = gesture !== 'scroll'; rows('swipe').hidden = gesture !== 'swipe';
-    const header = document.querySelector?.('.hdr');
-    if (header) coach.style.top = Math.round(header.getBoundingClientRect().bottom + 10) + 'px';
+    positionHint();
     coach.classList.add('is-visible'); coach.removeAttribute('aria-hidden');
     clearTimeout(timer); timer = setTimeout(hide, 9000);
   }

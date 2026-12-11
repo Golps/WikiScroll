@@ -80,6 +80,49 @@ try {
  for(const i of [0,2,4,6,8]){await resize(profiles[i]);let d=await measure('large-de');if(i===0||i===8)await snap('de'+d.size)}
  await load('ar');
  for(const i of [0,2,4,6,8]){await resize(profiles[i]);await measure('large-ar')}
+ // Stress the action labels in all available editions with a two-line headline.
+ await page.emulateMedia({reducedMotion:'no-preference'});
+ await page.evaluate(()=>localStorage.setItem('ws_coach',JSON.stringify({scroll:1,swipe:1})));
+ let busted=[];
+ for(const lang of ['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','nl','pl','he']){
+   await load(lang);
+   await page.evaluate(()=>{const c=getCurrentFeedCard();c.querySelector('.art-title').textContent='The cities and historic towns of the Lake District National Park';});
+   for(const i of [8,6,10,2]){
+    await resize(profiles[i]);let d=await measure('long-'+lang);
+    if(d.bad.length||d.lines<2||!d.chars||d.hdrBad.length||d.over)busted.push([d.name,d.size,d.bad,d.hdrBad,d.over,d.lines]);
+    if(lang==='fr'&&i===8)await snap('fr'+d.size);
+   }
+ }
+ console.log('LANGUAGES',engine,JSON.stringify(busted));
+ await load('en');
+ await page.evaluate(()=>{getCurrentFeedCard().querySelector('.art-media')?.remove()});
+ for(const i of [8,6,10,2,4]){
+   await resize(profiles[i]);let d=await measure('text-only');if(i===8)await snap('text-only');
+ }
+ const collectionTest=async()=>{
+  await page.evaluate(()=>{
+   const dialog=document.getElementById('collectionImportTemplate').content.firstElementChild.cloneNode(true);
+   dialog.querySelector('h2').textContent='A'.repeat(80); document.body.append(dialog);dialog.showModal();
+  });
+  for(const i of [8,6,0,2,4]){
+    await resize(profiles[i]);
+    const delta=await page.evaluate(()=>{const el=document.querySelector('.collection-dialog[open]');return el.scrollWidth-el.clientWidth;});
+    console.log('DIALOG',engine,profiles[i].join('x'),delta);if(mode)assert.ok(delta<=1);
+  }
+  const {collectionResponse,encodeCollection}=await import('../worker/collections.js');
+  const code=encodeCollection({v:2,name:'A'.repeat(80),items:[{id:'w123',lang:'en'}]});
+  globalThis.fetch=async()=>Response.json({query:{pages:{123:{pageid:123,ns:0,title:'A'.repeat(80),extract:'A suitable introduction containing enough words to appear in this test of shared articles.'}}}});
+  const r=await collectionResponse(new Request('https://wikiscroll.com/collection?c='+code),{waitUntil:()=>{}},{WORK_LIMIT:{limit:async()=>({success:true})}});
+  assert.equal(r.status,200);
+  await page.route(root+'/collection-test',route=>route.fulfill({body:html,contentType:'text/html'}));
+  const html=await r.text();
+  await page.goto(root+'/collection-test');
+  for(const i of [8,6,0,2,4]){
+    await resize(profiles[i]);const delta=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
+    console.log('SHARED',engine,profiles[i].join('x'),delta);if(mode)assert.ok(delta<=1);
+  }
+ };
+ await collectionTest();
  console.log('ERRORS '+engine+' '+JSON.stringify(errors.slice(0,3)));
  if(mode){assert.deepEqual(errors,[]);assert.ok(open.done&&closed.done&&folded.done);assert.equal(show,1);assert.equal(hidden,0);for(const d of report){assert.notEqual(d.map,false);assert.equal(d.over,0);assert.equal(d.bad.length,0);assert.equal(d.hdrBad.length,0);assert.ok(d.lines>=2&&d.chars>0);if(d.name==='standard')assert.equal(d.id,start)}}
 }finally{await browser.close()}

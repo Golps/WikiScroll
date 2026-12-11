@@ -213,30 +213,36 @@ jobs:
           eval "$guards"
           : "${WRITE_LIMIT:?}" "${STORAGE_LIMIT:?}" "${LEDGER_MONTH:?}"
           share() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.0f%%", a * 100 / b}'; }
+          # One complete inventory distinguishes a first build or a new month
+          # from a failed read. A failed or partial inventory stops the upload.
+          ledger="usage/writes-$LEDGER_MONTH.json"
+          inventory=$(node scripts/r2-inventory.mjs "$prefix" "$ledger")
+          read -r other written hasLive <<< "$inventory"
           # Size check: a build much smaller than the live one is not published
           # (scripts/library-size.mjs). A manual run with "force" skips it.
           if [ "${{ inputs.force }}" != "true" ]; then
-            aws s3 cp "s3://$R2_BUCKET/$prefix/current.json" "$RUNNER_TEMP/live-current.json" --endpoint-url "$R2_ENDPOINT" --only-show-errors || echo "No live manifest for $LANG_CODE yet."
-            node scripts/library-size.mjs "$RUNNER_TEMP/live-current.json" "$RUNNER_TEMP/library/current.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            liveFile=-
+            if [ "$hasLive" = true ]; then
+              liveFile="$RUNNER_TEMP/live-current.json"
+              aws s3 cp "s3://$R2_BUCKET/$prefix/current.json" "$liveFile" --endpoint-url "$R2_ENDPOINT" --only-show-errors
+            fi
+            node scripts/library-size.mjs "$liveFile" "$RUNNER_TEMP/library/current.json" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          # Listing an empty prefix (a language's first build) exits non-zero; it counts as 0.
-          total() { { aws s3 ls "s3://$R2_BUCKET/$1" --recursive --summarize --endpoint-url "$R2_ENDPOINT" || true; } | awk '/Total Size:/{n=$3} END{print n+0}'; }
-          # Storage guard: the bucket without this language's current build, plus the new build.
-          used=$(total "") ours=$(total "$prefix/") new=$(du -sb "$RUNNER_TEMP/library" | cut -f1)
-          after=$((${used:-0} - ${ours:-0} + new))
+          # Storage after the swap: all other objects plus this language's new build.
+          new=$(du -sb "$RUNNER_TEMP/library" | cut -f1)
+          after=$((other + new))
           echo "Storage after this upload: $(share "$after" "$STORAGE_LIMIT") of the limit." | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$after" -gt "$STORAGE_LIMIT" ]; then echo "Not uploading: the bucket would pass the storage limit. The current library keeps serving." >&2; exit 1; fi
           # Write guard: every upload records its writes (each shard, the manifest,
           # the record itself and a margin for the listings) in a monthly ledger
           # in the bucket, and none may take the month past WRITE_LIMIT. The month
           # is the billing month, named for the calendar month it starts in.
-          ledger="usage/writes-$LEDGER_MONTH.json"
-          recorded() { { aws s3 cp "s3://$R2_BUCKET/$ledger" - --endpoint-url "$R2_ENDPOINT" 2>/dev/null || echo '{}'; } | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let n=0;try{n=Number(JSON.parse(s).writes)||0}catch{}console.log(n)})'; }
-          cost=$(( $(find "$RUNNER_TEMP/library" -type f | wc -l) + 2000 )) written=$(recorded)
+          files=$(find "$RUNNER_TEMP/library" -type f | wc -l)
+          cost=$((files + 2000))
           echo "Writes this month: $(share "$written" "$WRITE_LIMIT") of the limit before this upload, $(share "$((written + cost))" "$WRITE_LIMIT") after." | tee -a "$GITHUB_STEP_SUMMARY"
           if [ $((written + cost)) -gt "$WRITE_LIMIT" ]; then echo "Not uploading: this month's writes would pass the write limit. The current library keeps serving." >&2; exit 1; fi
-          # Recorded before uploading, so a job uploading at the same time counts it.
-          echo "{\"writes\":$(( $(recorded) + cost ))}" | aws s3 cp - "s3://$R2_BUCKET/$ledger" --endpoint-url "$R2_ENDPOINT" --only-show-errors --content-type application/json --cache-control no-store
+          # Workflow concurrency serializes uploads. Reserve the exact amount just checked.
+          echo "{\"writes\":$(( written + cost ))}" | aws s3 cp - "s3://$R2_BUCKET/$ledger" --endpoint-url "$R2_ENDPOINT" --only-show-errors --content-type application/json --cache-control no-store
           aws configure set default.s3.max_concurrent_requests 16
           # Shards never change once uploaded; the manifest is re-read every few minutes.
           # A sync that misses a few shards is run again: it sends only the shards

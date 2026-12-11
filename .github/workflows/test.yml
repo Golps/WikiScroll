@@ -34,6 +34,8 @@ jobs:
       - name: Measure the reader in Chrome with touch
         run: NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs chromium
       - name: Set up WebKit
+        if: always()
         run: "$RUNNER_TEMP/duo/node_modules/.bin/playwright install --with-deps webkit"
       - name: Measure the reader in WebKit with touch
+        if: always()
         run: NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs webkit

@@ -19,9 +19,9 @@ try {
     const [,v,lang,base,set,num]=p.split('/');
     if(base==='current.json')return send({v:1,build:'fixture',base:'fixture/',sets:{['wiki-'+lang+'-3']:3,['how-'+lang]:3},tripStyles:2});
     const travel=set.startsWith('how-');
-    return send(Array.from({length:100},(_,i)=>({id:(travel?'v':'w')+(100*num[0]+i+1),src:travel?'how':'wiki',title:travel?'Tbilisi':'Lake of the Two Mountains',body:article.repeat(3),img:root+'/fixture.svg',url:'https://'+lang+'.'+(travel?'wikivoyage':'wikipedia')+'.org/wiki/Fixture_'+i})));
+    return send(Array.from({length:100},(_,i)=>({id:(travel?'v':'w')+(100*num[0]+i+1),src:travel?'how':'wiki',title:travel?'Tbilisi':'Lake of the Two Mountains',body:article.repeat(3),img:'https://example.invalid/fixture.svg',url:'https://'+lang+'.'+(travel?'wikivoyage':'wikipedia')+'.org/wiki/Fixture_'+i})));
   }
-  if(u.origin!==root)return route.abort();
+  if(u.origin!==root&&p!=='/fixture.svg')return route.abort();
   if(p==='/fixture.svg')return route.fulfill({contentType:'image/svg+xml',body:photo});
   if(p==='/api/today')return send({matches:{},seeds:[]});
   if(p.startsWith('/api/'))return route.fulfill({status:503,body:''});
@@ -29,7 +29,7 @@ try {
  });
  const wait=async(ms=210)=>{await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))));await page.waitForTimeout(ms)};
  const load=async lang=>{
-    await page.goto(root+'/?lang='+lang,{waitUntil:'load'});await page.locator('#feed .card[data-id]').nth(5).waitFor({state:'attached',timeout:10000});
+    await page.goto(root+'/?lang='+lang,{waitUntil:'load'});try{await page.locator('#feed .card[data-id]').nth(5).waitFor({state:'attached',timeout:10000});}catch(e){console.log('page',errors.slice(0,4),await page.evaluate(()=>document.querySelector('#feed')?.innerText?.slice(0,140)));throw e;}
     await page.evaluate(()=>document.fonts.ready.then(()=>true));await wait();
  };
  const resize=async([width,height])=>{await page.setViewportSize({width,height});await wait()};

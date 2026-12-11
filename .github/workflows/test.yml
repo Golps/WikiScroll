@@ -1,4 +1,4 @@
-name: Reader discovery regression checks
+name: Check the public reader after the Cloudflare release
 on:
   push:
     branches: [test/reader-discovery]
@@ -14,46 +14,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-          # pnpm is installed in a later step.
-          package-manager-cache: false
-      - name: Install pnpm
-        run: npm install --global pnpm@11.25.0
-      - name: Confirm the existing dependencies and require Chrome
+          ref: ec4d33c8224e3ef94fa1b5506780fcb938a4f49a
+      - name: Verify production assets against the tested commit
+        env:
+          READER_RELEASE: ec4d33c8224e3ef94fa1b5506780fcb938a4f49a
         run: |
           set -euo pipefail
-          node -e "require('node:assert/strict').equal(require('./package.json').devDependencies.astro, '7.4.14')"
-          pnpm install --frozen-lockfile
-          git diff --exit-code
-          google-chrome --version
-      - name: Check syntax and run the complete production build and test suite
-        run: |
-          set -euo pipefail
-          for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
-          pnpm check | tee "$RUNNER_TEMP/reader.log"
-          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/reader.log"
-      - name: Test a small phone and a large phone with Chrome touch input
-        run: |
-          set -euo pipefail
-          WIDTH=320 HEIGHT=640 node --test test/mobile-release.mjs | tee "$RUNNER_TEMP/compact.log"
-          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/compact.log"
-          WIDTH=412 HEIGHT=915 node --test test/mobile-release.mjs | tee "$RUNNER_TEMP/large.log"
-          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/large.log"
-      - name: Check out the baseline from main
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 7c97ee53339aa1f38d0490aef630db916f70da22
-          path: prior-reader
-          persist-credentials: false
-      - name: Build the baseline
-        working-directory: prior-reader
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-      - name: Upgrade an existing Chrome profile and verify saved articles and collections offline
-        run: |
-          set -euo pipefail
-          UPGRADE_DIST=dist node --test test/installed-upgrade.mjs | tee "$RUNNER_TEMP/upgrade.log"
-          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/upgrade.log"
+          test "$(git rev-parse HEAD)" = "$READER_RELEASE"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFile } from 'node:fs/promises';
+          const get=async path=>{
+            const response=await fetch('https://wikiscroll.com'+path,{redirect:'error',signal:AbortSignal.timeout(20000)});
+            console.log(path,response.status);
+            assert.equal(response.status,200);
+            return response.text();
+          };
+          const html=await get('/');
+          assert.ok(html.includes('id="todayDialog"') || html.includes('id=todayDialog'));
+          const sw=await get('/sw.js');
+          assert.ok(sw.includes('wikiscroll-atlas-v144'));
+          for(const path of ['/app.js?v=122','/features.js?v=77','/lang.js?v=23','/i18n.js?v=56']){
+            assert.ok(html.includes(path) && sw.includes(path), 'Expected references to '+path);
+            const live=await get(path);
+            const file=await readFile('public'+path.split('?')[0],'utf8');
+            assert.ok(live===file,'Content mismatch '+path);
+          }
+          console.log('Service worker v144, anniversary dialog and four released scripts verified');
+          NODE

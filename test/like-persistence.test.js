@@ -13,9 +13,9 @@ function device() {
   const local = new Map(), db = new Map(), writes = [];
   const settings = {local:true, idb:true};
   const localStorage = {
-    getItem: key => local.get(key) ?? null,
-    setItem(key,value) { if (!settings.local) throw Error('quota'); local.set(key,value); },
-    removeItem: key => local.delete(key),
+    getItem(key) { if (settings.blocked) throw Error('unavailable'); return local.get(key) ?? null; },
+    setItem(key,value) { if (!settings.local || settings.blocked) throw Error('quota'); local.set(key,value); },
+    removeItem(key) { if (settings.blocked) throw Error('unavailable'); local.delete(key); },
   };
   // No write is committed until the test finishes its transaction.
   const indexedDB = {open() {
@@ -135,4 +135,32 @@ test('a delayed write never changes a new edition’s matching numeric button',a
   assert.ok(h.saved());
   assert.equal(h.context.liked.has('es:w8'),false);
   assert.equal(h.buttons.get('lb-w8'),undefined);
+});
+
+test('a save requested during a removal waits and restores the original edition', async()=>{
+  const d = device(), h = await d.open();
+  h.toggle(); await d.finish(true);
+  const removal = h.toggle();
+  const saving = h.tools.get('save_current_article').execute();
+  h.context.articles = [{...page,url:'https://es.wikipedia.org/wiki/Example'}];
+  await d.finish(true);
+  assert.equal(await removal,true);
+  assert.equal(JSON.parse((await saving).content[0].text).saved,true);
+  assert.ok(h.saved());
+  assert.equal(h.context.liked.has('es:w8'),false);
+  await d.finish(true);
+  assert.ok((await d.open()).saved());
+});
+
+test('a blocked read cannot be mistaken for an absent local save on removal', async()=>{
+  const d = device(), h = await d.open();
+  h.toggle(); await d.finish(true);
+  d.settings.blocked = true;
+  const removal = h.toggle(); await d.finish(true);
+  assert.equal(await removal,false);
+  assert.ok(h.saved());
+  await d.finish(true);
+  assert.ok(d.db.has('w8'));
+  d.settings.blocked = false;
+  assert.ok((await d.open()).saved());
 });

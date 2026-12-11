@@ -74,7 +74,8 @@ function harness(count, height = 700, anims = null) {
         supply--;
       }
     },
-    attachSentinel() {}, toggleLike(id) { likes.push(id); },
+    attachSentinel() {}, saveArticle(a) { return context.liked.has(a.id) || context.toggleLike(a.id); },
+    toggleLike(id) { likes.push(id); },
     openAmbient() { namedElement('ambientOverlay').classList.add('open'); },
     closeAmbient() { namedElement('ambientOverlay').classList.remove('open'); },
     articles: cards.map(card => ({id: card.dataset.id, extract: 'An article payload'})),

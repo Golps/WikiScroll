@@ -61,13 +61,16 @@ test('disabling photoless guides excludes them from the queue and rendered cards
 test('a slow opening and each new feed count the visible article once per edition, never a stale opening', () => {
   const frames = [], views = [], stats = [], cards = [];
   const button = {addEventListener() {}};
-  const feed = {appendChild(card) { cards.push(card); }};
+  const classes = new Set();
+  const feed = {classList:{remove() {}},appendChild(card) { cards.push(card); }};
   const context = vm.createContext({
     URL, articles: [], liked: new Map(), atlasIcon: {}, TOPIC_MAP: {}, NEED_LABELS: {},
     uiIcon() {}, detectCategory() {}, esc: s => s, setupImageInspection() {},
     decorateToday() {}, revealToday() {}, trackHistory: a => views.push(a.url), bumpStat: mode => stats.push(mode),
     getCurrentFeedCard: () => cards[0], requestAnimationFrame: fn => frames.push(fn),
+    burgerLangGrid: feed,
     document: {
+      addEventListener() {}, body: {classList:{contains:c => classes.has(c),remove:c => classes.delete(c)}},
       getElementById: () => feed, querySelector: () => cards[0],
       createElement: () => ({
         dataset: {}, get isConnected() { return cards.includes(this); },
@@ -78,6 +81,7 @@ test('a slow opening and each new feed count the visible article once per editio
   vm.runInContext(
     section('function articleLang(', '// The saved copy') +
     section('function renderCard(', '// Native dialog') +
+    section('function closeBurger(', 'function openBurger(') +
     section('const _viewedIds', 'let _scrollTick'), context
   );
   const flush = () => { while (frames.length) frames.shift()(); };
@@ -94,4 +98,11 @@ test('a slow opening and each new feed count the visible article once per editio
   open('en'); flush();
   assert.deepEqual(views, ['https://en.wikipedia.org/w1', 'https://es.wikipedia.org/w1']);
   assert.deepEqual(stats, ['wiki', 'wiki']);
+  classes.add('settings-open');
+  open('de'); flush();
+  open('it'); flush();
+  assert.equal(views.length, 2, 'the reader has not seen either opening under Settings');
+  context.closeBurger(); flush();
+  assert.equal(views.length, 3);
+  assert.equal(views.at(-1), 'https://it.wikipedia.org/w1');
 });

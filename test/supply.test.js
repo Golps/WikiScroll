@@ -625,3 +625,15 @@ test('a permanent travel filter error asks for a correction without automatic re
   await h.run('fetchFilteredTravel()');
   assert.equal(calls,1);
 });
+
+test('places take turns among eligible guides even with different style matches and duplicates', async()=>{
+  const kyoto=guide(1,'Kyoto',['heritage']);
+  const places=[{
+    japan:{cards:[kyoto,guide(2,'Nara',['heritage'])]},
+    tuscany:{cards:[guide(3,'City',['city']),kyoto,guide(4,'Florence',['heritage']),guide(5,'Pisa',['heritage'])]},
+  }];
+  const h=harness({librarySets:LIBRARY_SETS,places});
+  h.change("curMode='how';travelFilters={place:'Japan, Tuscany',style:'heritage'};");
+  const cards=await h.run('fetchLibraryTravel(fillGeneration)');
+  assert.deepEqual([...cards].map(a=>a.title),['Kyoto','Florence','Nara','Pisa']);
+});

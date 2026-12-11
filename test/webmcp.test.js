@@ -18,7 +18,7 @@ function page({api = 'navigator'} = {}) {
     addEventListener: (type, fn) => { listeners[type] = fn; }, AbortController, AbortSignal, URLSearchParams, URL, setTimeout, Promise, JSON, Math, Number, String, Array,
     fetch: async url => { fetched.push(String(url)); return Response.json({articles: [{title: 'Kyoto', body: 'k'.repeat(400), url: 'https://en.wikivoyage.org/wiki/Kyoto'}], next: 30}); },
     articles: [{id: 'w1', src: 'wiki', title: 'Ginkgo', body: 'g'.repeat(700), url: 'https://en.wikipedia.org/?curid=1'}, {id: 'w2', src: 'how', title: 'Lisbon', body: 'l'.repeat(50), url: 'https://en.wikivoyage.org/wiki/Lisbon'}],
-    liked: new Map([['es:w5', es]]), toggleLike: id => toggled.push(id), ensureFeedAhead() {}, voyageLang: () => 'en',
+    liked: new Map([['es:w5', es]]), saveArticle: a => toggled.push(a.id), ensureFeedAhead() {}, voyageLang: () => 'en',
     getCurrentFeedCard: () => cards[at], feedCardTop: card => cards.indexOf(card) * 700,
   });
   const feed = {querySelectorAll: () => cards, scrollTo: ({top}) => { at = top / 700; }};

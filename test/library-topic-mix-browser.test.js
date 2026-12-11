@@ -132,8 +132,71 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   }
   await run("document.querySelector('#topicsBtn').click();for(const key of ['arts','history'])document.querySelector('#topicSheet [data-tid='+key+']').click();document.querySelector('#topicClose').click();");
   await eventually(titles,x=>x?.length>=8&&x.slice(0,8).every(s=>s.startsWith('zh/food/')),'Single-topic feed');
-  await run("document.querySelector('#hBtn').click();");
+  // Safari 27.1 small and large viewports on iPhone Duo. Exercise a single
+  // live feed through cover, unfolded, split view, rotation and folding.
+  const resize=async(width,height)=>{
+    await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:2,mobile:true});
+    await eventually(()=>run('[innerWidth,innerHeight]'),([w,h])=>w===width&&h===height,'Viewport '+width+'x'+height);
+  };
+  // A card with no figure should not leave an empty image column in light mode.
+  await resize(594,368);
+  await run("if (!document.body.classList.contains('light')) document.querySelector('#headerTheme').click()");
+  await eventually(()=>run(`(()=>{
+    const panel=getCurrentFeedCard().querySelector('.panel');
+    return document.body.classList.contains('light') && !panel.querySelector('.art-media') &&
+      panel.querySelector('.art-title').offsetWidth>=panel.clientWidth*.9;
+  })()`),Boolean,'Text-only card spans both columns');
+  await run("document.querySelector('#headerTheme').click();document.querySelector('#hBtn').click()");
   await eventually(()=>run("document.querySelectorAll('#feed .card.how[data-id]').length"),n=>n>=8,'Travel feed');
+  await resize(382,580);
+  await run(`const heldCard=document.querySelectorAll('#feed .card.how[data-id]')[3];
+    heldCard.scrollIntoView({block:'start',behavior:'instant'})`);
+  const geometry=()=>run(`(()=>{
+    const body=heldCard.querySelector('.art-body'), excerpt=body.querySelector('.excerpt-fit');
+    const visible=el=>{
+      const r=el.getBoundingClientRect();
+      return el.checkVisibility({visibilityProperty:true}) && r.width>0 && r.height>0 &&
+        r.top>=-1 && r.left>=-1 && r.bottom<=innerHeight+1 && r.right<=innerWidth+1 &&
+        el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    };
+    const actions=[...heldCard.querySelectorAll('.acts button,.map-btn')];
+    const image=heldCard.querySelector('.art-media').getBoundingClientRect();
+    const title=heldCard.querySelector('.art-title');
+    return {
+      top:heldCard.getBoundingClientRect().top-document.querySelector('#feed').getBoundingClientRect().top,
+      title:visible(title) && (image.right<=title.getBoundingClientRect().left+1 || image.bottom<=title.getBoundingClientRect().top+1),
+      actions:actions.length===4 && actions.every(visible),
+      excerpt:!!excerpt?.textContent.trim() && visible(excerpt) &&
+        body.clientHeight>=2*parseFloat(getComputedStyle(body).lineHeight)-1 && excerpt.offsetHeight<=body.clientHeight+1
+    };
+  })()`);
+  for(const [w,h] of [[382,580],[382,618],[951,585],[951,620],[669,867],[669,902],[385,571],[385,609],[594,368],[594,406],[382,580]]){
+    await resize(w,h);
+    let stable=0;
+    await eventually(geometry,s=>Math.abs(s.top)<=1&&s.title&&s.actions&&s.excerpt?++stable>=3:(stable=0),'Travel card '+w+'x'+h);
+  }
+  // A failed photo keeps its figure and map. Text must stay beside the fallback.
+  await run("const photo=heldCard.querySelector('.art-img'); if(photo)finishImageFallback(photo)");
+  for(const [w,h] of [[594,368],[951,585],[382,580]]){
+    await resize(w,h);
+    await eventually(geometry,s=>Math.abs(s.top)<=1&&s.title&&s.actions&&s.excerpt,'Image fallback '+w+'x'+h);
+  }
+  // Keep the same settings form, including an unsubmitted choice, on unfold.
+  await run(`document.querySelector('#burgerBtn').click();
+    const draft=document.querySelector('#burgerMenu .travel-filters').elements.style;
+    draft.value='heritage'`);
+  await resize(951,585);
+  await eventually(()=>run(`(()=>{
+    const done=document.querySelector('#burgerDone'), r=done.getBoundingClientRect();
+    return r.height>=44 && done.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) &&
+      draft.isConnected && draft.value==='heritage';
+  })()`),Boolean,'Done and travel preferences after unfolding');
+  await run("draft.value='';document.querySelector('#burgerDone').click()");
+  await eventually(geometry,s=>Math.abs(s.top)<=1&&s.actions,'Return from settings');
+  await run("document.querySelector('#langBtn').click()");
+  assert.ok(await run("!!document.querySelector('#langDd.open')"));
+  await resize(382,580);
+  await eventually(()=>run("!document.querySelector('#langDd.open')"),Boolean,'Dismiss hidden desktop language picker');
   // A style can have only one shard. Revisit it after the whole first
   // download completes, including the guides waiting in the queue.
   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});

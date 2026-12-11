@@ -41,7 +41,12 @@ for (const panel of document.querySelectorAll('#burgerMenu,#topicSheet,#lp,#hp,#
     } else if (!open && current) {
       const active = document.activeElement;
       const lost = !active || active === document.body || drawers.some(drawer => drawer.contains(active));
-      if (lost && trigger?.isConnected && !trigger.closest('[inert]')) trigger.focus({preventScroll: true});
+      if (lost && trigger?.isConnected && !trigger.closest('[inert]')) {
+        // Folding can replace the header control while its drawer stays open.
+        if (trigger.id === 'burgerBtn' && !trigger.getClientRects().length) trigger = document.getElementById('settingsBtn');
+        else if (['settingsBtn','topicsBtn','likesBtn'].includes(trigger.id) && !trigger.getClientRects().length) trigger = document.getElementById('burgerBtn');
+        trigger.focus({preventScroll: true});
+      }
       trigger = null;
     }
     current = open;
@@ -60,6 +65,14 @@ for (const [buttonId, panelId] of [['langBtn','langDd'],['burgerBtn','burgerMenu
   const sync = () => button.setAttribute('aria-expanded', String(panel.classList.contains('open')));
   sync(); new MutationObserver(sync).observe(panel,{attributes:true,attributeFilter:['class']});
 }
+// A hidden desktop language picker must not keep blocking feed gestures.
+matchMedia('(width <= 767px)').addEventListener('change', event => {
+  const picker = document.getElementById('langDd');
+  if (!event.matches || !picker.classList.contains('open')) return;
+  const focused = picker.parentElement.contains(document.activeElement);
+  picker.classList.remove('open');
+  if (focused) document.getElementById('burgerBtn').focus({preventScroll: true});
+});
 // Only the card on screen is in the Tab order. Otherwise Tab walks through the
 // buttons of every card rendered ahead and scrolls the feed to each of them.
 function syncCardFocus(feed = document.getElementById('feed')) {

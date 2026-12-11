@@ -2482,7 +2482,16 @@ document.querySelectorAll('[data-help-type]').forEach(button => button.addEventL
 }));
 document.querySelectorAll('.help-types-all').forEach(button => button.addEventListener('click', () => setHelpTypes(HELP_TYPE_IDS)));
 document.querySelectorAll('.help-seg').forEach(group => {
-  if (typeof ResizeObserver === 'function') new ResizeObserver(() => fitHelpChoices(group)).observe(group);
+  if (typeof ResizeObserver === 'function') {
+    // Stacking changes the group's height. Only remeasure for a new width,
+    // and write outside the observer's layout pass.
+    let width;
+    new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === width) return;
+      width = entry.contentRect.width;
+      requestAnimationFrame(() => fitHelpChoices(group));
+    }).observe(group);
+  }
   group.addEventListener('click', ev => { const b = ev.target.closest('[data-help-choice]'); if (b) setHelpMode(b.dataset.helpChoice); });
   // Radio-group keys: arrows move and select, focus follows the choice.
   group.addEventListener('keydown', ev => {
@@ -2771,7 +2780,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (indicator) { indicator.style.opacity = '0'; indicator.style.transform = ''; }
     }
   }
-  function releaseFlight() {
+  function releaseFlight(landed) {
     flightRaf = 0;
     flightCard = null;
     feed.style.scrollSnapType = '';
@@ -2781,7 +2790,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     feedMotionLocked = false;
     // A stream of swipe animations can keep the idle scroll timer locked.
     // Prune only after landing, preserving the visible card and its offset.
-    pruneOldCards();
+    if (landed) pruneOldCards();
   }
   function cancelMotion() {
     if (flightRaf) cancelAnimationFrame(flightRaf);
@@ -2789,7 +2798,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     restoreCard(flightCard);
     if (d) restoreCard(d.card);
     dragEndInternal();
-    releaseFlight();
+    // On resize the scroll offset can still refer to the old card height.
+    // Wait for the reanchored scroll before retiring any cards.
+    clearTimeout(pruneTimer);
+    releaseFlight(false);
     document.body.classList.remove('dragging');
   }
   // Source/filter changes must invalidate old animations before new cards
@@ -2950,7 +2962,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       restoreCard(card);
       flightRaf = requestAnimationFrame(() => {
         if (generation !== fillGeneration) { cancelMotion(); return; }
-        releaseFlight();
+        releaseFlight(true);
         ensureFeedAhead();
       });
     }

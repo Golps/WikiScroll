@@ -203,6 +203,19 @@ test('wheel and vertical keyboard input cannot fight a swipe animation', () => {
   assert.equal(h.current(), 'w2');
 });
 
+test('resize does not prune the reading anchor using the previous screen height', () => {
+  const h = harness(60, 368);
+  const anchor = h.cards[24];
+  // Card heights have changed, but the scroll offset still belongs to portrait.
+  h.feed.scrollTop = 24 * 867;
+  h.dispatch('window', 'resize');
+  assert.ok(anchor.isConnected);
+  h.feed.scrollTop = anchor.offsetTop;
+  vm.runInContext('pruneOldCards()', h.context);
+  assert.equal(h.current(), 'w25');
+  assert.equal(h.cards.indexOf(anchor), 12);
+});
+
 test('navigation uses actual card geometry when mobile viewport height differs', () => {
   const h = harness(30, 640); h.feed.scrollTop = 20 * 640;
   assert.equal(h.current(), 'w21');

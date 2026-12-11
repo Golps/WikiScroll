@@ -129,7 +129,7 @@ let filling = false, hinted = false, sentinel = null;
 let fillGeneration = 0;
 
 // ── LOCALSTORAGE ───────────────────────────────────────────────────────────
-function lsGet(k)    { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
+function lsGet(k, unreadable = null) { try { return JSON.parse(localStorage.getItem(k)); } catch { return unreadable; } }
 function lsSet(k, v) {
   const value = JSON.stringify(v);
   try { localStorage.setItem(k, value); return true; }
@@ -1073,11 +1073,22 @@ async function fetchLibraryTravel(gen,retried=false){
       if(files.some(file=>!file||file.missing))return null;
       const lists=places.map((place,i)=>files[i][place]?.cards);
       if(lists.every(list=>!Array.isArray(list)))return null;
-      // Alternate between the places, as the live search does.
-      const ids=new Set();cards=[];
-      // Guides this feed already showed are left out, so a list rebuilt from a
-      // newer build carries on where the reader was instead of starting over.
-      for(let i=0;lists.some(list=>Array.isArray(list)&&i<list.length);i++)for(const list of lists){const card=Array.isArray(list)&&list[i];if(fits(card)&&!ids.has(card.id)&&!feedSeen.has(card.id)){ids.add(card.id);cards.push(card);}}
+      // Give each place one eligible guide per turn. Skip style mismatches,
+      // duplicates and guides seen before a library refresh within that turn.
+      const ids=new Set(),positions=lists.map(()=>0);cards=[];
+      let added;
+      do {
+        added=false;
+        for(const [i,list] of lists.entries()){
+          if(!Array.isArray(list))continue;
+          while(positions[i]<list.length){
+            const card=list[positions[i]++];
+            if(!fits(card)||ids.has(card.id)||feedSeen.has(card.id))continue;
+            ids.add(card.id);cards.push(card);added=true;
+            break;
+          }
+        }
+      }while(added);
     }
     libraryTravel.key=key;libraryTravel.cards=cards;libraryTravel.pos=0;
   }
@@ -1784,6 +1795,16 @@ function toggleLike(id) {
   const key = savedKey(a);
   if (pendingLikes.has(key)) return pendingLikes.get(key);
   if (liked.has(key)) return removeLike(key);
+  return saveArticle(a);
+}
+// Swipes, double taps and WebMCP only save. If a removal is in flight, wait
+// for it and save the same article even if the reader has switched editions.
+function saveArticle(a) {
+  if (!a) return false;
+  const key = savedKey(a);
+  const pending = pendingLikes.get(key);
+  if (pending) return pending.then(ok => ok && saveArticle(a));
+  if (liked.has(key)) return true;
   const copy = {...a, id:key};
   // Normal saves stay synchronous. When the local snapshot no longer fits,
   // only confirm a save once the IndexedDB transaction has committed.
@@ -1836,8 +1857,8 @@ function removeLike(key) {
     const next = new Map(liked); next.delete(key);
     if (saveLiked(next) === false) {
       // A save made only in IndexedDB may have no local copy to remove.
-      const stored = lsGet('ws_liked');
-      if (Array.isArray(stored) && stored.some(a => a?.url && savedKey(a) === key)) {
+      const stored = lsGet('ws_liked', false);
+      if (stored !== null && (!Array.isArray(stored) || stored.some(a => a?.url && savedKey(a) === key))) {
         if (removed) IDB.put(old);
         else clearRemoval(key);
         return likeFailed();
@@ -2145,6 +2166,7 @@ document.getElementById('hBtn').addEventListener('click', () => activateSource('
 
 // ── BURGER ─────────────────────────────────────────────────────────────────
 function closeBurger() {
+  if (document.body.classList.contains('settings-open')) requestAnimationFrame(trackScrollView);
   document.body.classList.remove('settings-open');
   document.getElementById('burgerMenu').classList.remove('open');
   document.getElementById('burgerBackdrop').classList.remove('open');
@@ -2678,10 +2700,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (end) feed.scrollTo({top: feedCardTop(end), behavior: reducedMotion?.matches ? 'instant' : 'smooth'});
       return;
     }
-    // A right swipe confirms the save before letting this card go. Only a
-    // local-storage failure requires waiting for the IndexedDB fallback.
-    if (dir > 0 && !liked.has(feedKey(card.dataset.id))) {
-      const saved = toggleLike(card.dataset.id);
+    // A right swipe confirms the save before letting this card go.
+    if (dir > 0) {
+      const saved = saveArticle(articles.find(a => a.id === card.dataset.id));
       if (saved === false) { springBack(card); return; }
       if (saved?.then) {
         springBack(card);
@@ -2987,7 +3008,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       ev.preventDefault();
       // Double-tap only ever saves; the bookmark confirms it, like the swipe.
       lt=0;
-      if(!liked.has(feedKey(card.dataset.id)) && !await toggleLike(card.dataset.id))return;
+      if(!await saveArticle(articles.find(a=>a.id===card.dataset.id)))return;
       if(!card.isConnected)return;
       const h=document.createElement('div');h.className='heart';h.innerHTML=uiIcon('bookmark');
       h.style.cssText=`left:${x}px;top:${y}px`;
@@ -3274,10 +3295,14 @@ function markViewed(card) {
   trackHistory(a);
 }
 function trackScrollView() {
+  if (document.body.classList.contains('settings-open') || document.hidden) return;
   const card = getCurrentFeedCard();
   if (card) { markViewed(card); revealToday(card); }
 }
 
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) requestAnimationFrame(trackScrollView);
+});
 let _scrollTick = false;
 document.getElementById('feed').addEventListener('scroll', () => {
   if (_scrollTick) return; // coalesce to one rAF per frame

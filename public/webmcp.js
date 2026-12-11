@@ -50,7 +50,7 @@
       execute: async () => {
         const a = current();
         if (!a) return result({error: 'No article is on screen yet.'});
-        if (!liked.has(savedKey(a)) && !await toggleLike(a.id)) {
+        if (!await saveArticle(a)) {
           return result({saved: false, error: 'Could not save changes. Device storage is full or unavailable. Try again.'});
         }
         return result({saved: true, title: a.title, url: a.url});

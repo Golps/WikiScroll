@@ -190,3 +190,17 @@ test('a pending single-topic read leaves its shard available after switching to 
   const before=rendered.length;resume();await old;
   assert.equal(rendered.length,before);
 });
+
+test('a completed single-topic prefetch cannot starve that topic in a new mix',async()=>{
+  const {ctx,rendered,workers}=harness({topics:['arts'],sets:{
+    'topic-es-arts-3':1,'topic-es-history-3':4,'topic-es-food-3':4,
+  }});
+  await ctx.runFill();
+  assert.equal(ctx.queue.length,84);
+  runInNewContext('libraryExhausted=false',ctx);
+  ctx.fillGeneration++;ctx.queue.length=0;rendered.length=0;ctx.feedSeen.clear();
+  ctx.curTopics.add('history');ctx.curTopics.add('food');
+  await ctx.runFill();
+  assert.deepEqual(topicsOf(rendered.slice(0,6)),['arts','history','food','arts','history','food']);
+  assert.equal(workers.length,0);
+});

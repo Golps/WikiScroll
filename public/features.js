@@ -4,7 +4,7 @@ function snapshotItems(){
  const col=collections[activeCollection];if(!col)return [];
  return col.ids.map(id=>liked.get(id)).filter(Boolean).map(a=>{
   const lang=new URL(a.url).hostname.split('.')[0];
-  return {id:wireId(a.id),lang,title:a.title.slice(0,160),body:(a.body||'').slice(0,240)};
+  return {id:wireId(a.id),lang};
  });
 }
 function renderCollectionShare(){
@@ -14,7 +14,8 @@ function renderCollectionShare(){
  const items=snapshotItems();if(!items.length)return;
  const note=document.createElement('p');note.textContent='Share a snapshot. Anyone with the link can read these articles.';
  const button=document.createElement('button');button.className='feature-action';button.textContent='Share collection';
- const encoded=encodeSnapshot({v:1,name:collections[activeCollection].name.slice(0,80),items});
+ // Keep the shared URL small even when all 30 introductions are long.
+ const encoded=items.length>30?'':encodeSnapshot({v:2,name:collections[activeCollection].name.slice(0,80),items});
  if(items.length>30||encoded.length>12000){note.textContent='Shareable collections support up to 30 articles. Create a smaller collection to share.';button.disabled=true;}
  button.onclick=async()=>{const url='https://wikiscroll.com/collection?c='+encoded;
  try{if(navigator.share)await navigator.share({title:collections[activeCollection].name,url});else{await navigator.clipboard.writeText(url);toast('Collection link copied');}}catch(e){if(e.name!=='AbortError')toast('Could not share. Try again.');}};
@@ -41,6 +42,7 @@ async function fetchFilteredTravel(){
   const timer=setTimeout(()=>controller.abort(),10000);
   let data;try{const response=await fetch('/api/travel?'+params(),{signal:controller.signal,cache:'no-store'});
    if(generation!==fillGeneration)return [];
+   if(response.status===400){travelInvalid=true;travelExhausted=true;return [];}
    if(!response.ok){if(response.status===429||response.status===503)await noteWorkerCooldown(response,generation,workerSourceKey('how',lang));if(response.status>=500||response.status===429)return travelFromLibrary(generation);return [];}
    data=await response.json();
   }catch{if(generation!==fillGeneration)return [];return travelFromLibrary(generation);}finally{clearTimeout(timer);supplyControllers.delete(controller);}
@@ -71,6 +73,10 @@ function showTravelEnd(){
  if(!card){card=document.createElement('div');card.className='card travel-end';feed.appendChild(card);}
  const place=travelFilters.place||'',style=travelFilters.style||'';
  card.innerHTML=`<div class="cbg"><div class="cveil"></div></div><div class="err"><div class="err-ico">${uiIcon("discovery")}</div><h2 class="err-ttl">${found?"No more matching guides":'No matching guides'}</h2><div class="err-msg">${found?"You've seen every guide that matches your travel filters.":'Nothing on Wikivoyage matches your travel filters.'}</div><p class="travel-end-filter"></p><div class="travel-end-actions"></div></div>`;
+ if(travelInvalid){
+  card.querySelector('.err-ttl').textContent='Change filters';
+  card.querySelector('.err-msg').textContent='Enter one to three places separated by commas.';
+ }
  const filter=card.querySelector('.travel-end-filter');
  if(place){const name=document.createElement('span');name.className='travel-end-place';name.dir='auto';name.textContent=place;filter.append(name);}
  if(place&&style)filter.append(' · ');
@@ -85,7 +91,7 @@ function setTravelFilters(filters){travelFilters=filters;lsSet('ws_travel_filter
 // Keep going from where the reader is: the end card becomes a loading card,
 // and new guides are added after it (cards already seen are skipped).
 function continueTravel(filters){
- setTravelFilters(filters);travelOffset=0;travelExhausted=false;travelSuggestion='';travelRetries=0;
+ setTravelFilters(filters);travelOffset=0;travelExhausted=false;travelInvalid=false;libraryTravel.key='';travelSuggestion='';travelRetries=0;
  const card=document.querySelector('#feed .travel-end');
  if(!card||!document.querySelector('#feed .card[data-id]')){resetFeed();return;}
  travelContinuing=true;
@@ -132,13 +138,21 @@ function openTripStyles(form){
  document.body.append(dlg);dlg.showModal();
  dlg.querySelector('.trip-chip[aria-pressed="true"]')?.focus({preventScroll:true});
 }
+function validateTravelForm(input){
+ if(validTravelPlace(input.value.trim()))return true;
+ const message='Enter one to three places separated by commas.';
+ input.setCustomValidity(window.WSI18n?.translate(message)||message);
+ input.reportValidity();
+ input.setCustomValidity('');
+ return false;
+}
 function installTravelFilters(){
  document.querySelectorAll('.travel-filters').forEach(form=>{
  // The ⓘ button shows how place search works, including several places.
  const info=form.querySelector('.travel-info'),help=form.querySelector('.travel-help');
  info.onclick=()=>{help.hidden=!help.hidden;info.setAttribute('aria-expanded',String(!help.hidden));};
  form.querySelector('.travel-style-pick').onclick=()=>openTripStyles(form);
- form.onsubmit=e=>{e.preventDefault();travelFilters={place:form.elements.place.value.trim(),style:tripStyle(form.elements.style.value)};lsSet('ws_travel_filters',travelFilters);syncTravel();changeFeedThenClose(()=>{if(curMode!=='how')setMode('how');else resetFeed();});};
+ form.onsubmit=e=>{e.preventDefault();if(!validateTravelForm(form.elements.place))return;travelFilters={place:form.elements.place.value.trim(),style:tripStyle(form.elements.style.value)};lsSet('ws_travel_filters',travelFilters);syncTravel();changeFeedThenClose(()=>{if(curMode!=='how')setMode('how');else resetFeed();});};
  form.querySelector('.travel-clear').onclick=()=>{travelFilters={place:'',style:''};lsSet('ws_travel_filters',travelFilters);syncTravel();if(curMode==='how')changeFeedThenClose(resetFeed);};
  });
  syncTravel();

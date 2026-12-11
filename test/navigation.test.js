@@ -333,3 +333,14 @@ test('lost mouse release and disabling Ambient cancel the drag without saving or
   h.dispatch('feed','wheel',{deltaX:120,deltaY:0});h.step();h.step();assert.equal(h.current(),'w2');assert.deepEqual(h.likes,[]);
  }
 });
+
+
+test('a failed fallback save leaves the current card ready to retry', async()=>{
+  const h = harness(3);
+  h.context.toggleLike = async () => false;
+  h.key('ArrowRight'); await new Promise(resolve => setImmediate(resolve)); h.step();
+  assert.equal(h.current(),'w1');
+  h.context.toggleLike = async id => { h.context.liked.set(id,{}); return true; };
+  h.key('ArrowRight'); await new Promise(resolve => setImmediate(resolve)); h.step();
+  assert.equal(h.current(),'w2');
+});

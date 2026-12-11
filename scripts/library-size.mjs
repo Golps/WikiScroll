@@ -6,7 +6,8 @@
 //
 //   node scripts/library-size.mjs <live current.json> <new current.json>
 //
-// Both files may be gzipped, as they are stored. Exit 1: the new build shrank.
+// Both files may be gzipped. Use "-" for a confirmed first build only.
+// Exit 1 for an unreadable manifest or a build that shrank.
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import {fileURLToPath} from 'node:url';
@@ -30,8 +31,8 @@ const total = sets => Object.values(sets).reduce((sum, n) => sum + count(n), 0);
 export function shrunk(live, next, keep = KEEP, minShards = MIN_SHARDS) {
   const before = live?.sets, after = next?.sets;
   if (!after || typeof after !== 'object') return ['The new build has no manifest of sets.'];
-  // Nothing to compare with: a language's first build, or an unreadable manifest.
-  if (!before || typeof before !== 'object') return [];
+  if (live === null) return []; // Confirmed first build.
+  if (!before || typeof before !== 'object') return ['The live build has no manifest of sets.'];
   const share = (a, b) => Math.round(a * 100 / b) + '%';
   const reasons = [];
   const was = total(before), is = total(after);
@@ -46,14 +47,23 @@ export function shrunk(live, next, keep = KEEP, minShards = MIN_SHARDS) {
 
 export function readManifest(file) {
   const bytes = fs.readFileSync(file);
-  return JSON.parse(bytes[0] === 0x1f && bytes[1] === 0x8b ? zlib.gunzipSync(bytes) : bytes);
+  const manifest = JSON.parse(bytes[0] === 0x1f && bytes[1] === 0x8b ? zlib.gunzipSync(bytes) : bytes);
+  const sets = manifest?.sets;
+  if (!sets || typeof sets !== 'object' || Array.isArray(sets) || !total(sets)
+    || Object.values(sets).some(n => !Number.isSafeInteger(n) || n < 0)) throw Error('Invalid manifest of sets');
+  return manifest;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [liveFile, nextFile] = process.argv.slice(2);
-  let live = null, next = null;
-  try { live = readManifest(liveFile); } catch {}
-  try { next = readManifest(nextFile); } catch {}
+  let live, next;
+  try {
+    live = liveFile === '-' ? null : readManifest(liveFile);
+    next = readManifest(nextFile);
+  } catch {
+    console.error('Not uploading: could not read a valid live or new manifest.');
+    process.exit(1);
+  }
   const reasons = shrunk(live, next);
   if (reasons.length) {
     console.error('Not uploading: the new build is much smaller than the live one, keeping the current library.\n' + reasons.join('\n') + '\nIf the smaller library is intended, run the workflow by hand with "force".');

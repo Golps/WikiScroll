@@ -71,6 +71,6 @@ test('saves from before language-aware keys are re-keyed, with their collections
 test('shared links, collection snapshots and the map use the plain page ID', () => {
   assert.match(app, /\?a=\$\{encodeURIComponent\(wireId\(a\.id\)\)\}/);
   assert.match(app, /const id = wireId\(article\?\.id\), host/);
-  assert.match(features, /return \{id:wireId\(a\.id\),lang,/);
+  assert.match(features, /return \{id:wireId\(a\.id\),lang\}/);
   assert.match(features, /const key=a\.lang==='en'\?a\.id:a\.lang\+':'\+a\.id;ids\.push\(key\)/);
 });

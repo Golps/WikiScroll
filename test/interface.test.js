@@ -284,7 +284,7 @@ test('the end of a travel filter offers the closest next step first', () => {
     const feed = el(), created = [];
     feed.querySelector = sel => sel === '.card[data-id]' ? (found ? {} : null) : null;
     feed.appendChild = card => { feed.card = card; };
-    const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],uiIcon:name=>'<svg data-ui-icon="'+name+'"></svg>',travelFilters: filters, travelSuggestion: suggestion, openTravelFilters() {}, document: {getElementById: () => feed, createElement: tag => { const n = el(tag); created.push(n); return n; }}});
+    const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],uiIcon:name=>'<svg data-ui-icon="'+name+'"></svg>',travelFilters: filters, travelInvalid:false, travelSuggestion: suggestion, openTravelFilters() {}, document: {getElementById: () => feed, createElement: tag => { const n = el(tag); created.push(n); return n; }}});
     vm.runInContext(slice(features, 'const TRAVEL_STYLE_LABELS', 'function setTravelFilters('), c);
     vm.runInContext('showTravelEnd()', c);
     return {buttons: created.filter(n => n.tag === 'button').map(b => b.textContent), html: feed.card._html};

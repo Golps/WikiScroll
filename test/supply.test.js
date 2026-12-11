@@ -563,3 +563,65 @@ test('a failed place-index download stays retryable instead of ending the search
  assert.equal(await h.run('fetchLibraryTravel(fillGeneration)'),null);assert.equal(h.run('travelExhausted'),false);assert.equal(h.run('libraryTravel.key'),'');
  fail=false;assert.ok((await h.run('fetchLibraryTravel(fillGeneration)')).length>0);
 });
+
+test('a one-shard style ends once per feed and returns after switching sources',async()=>{
+  const h=harness({librarySets:{'how-en-heritage':1}});
+  const search="curMode='how';travelFilters={place:'',style:'heritage'};travelExhausted=false;libraryTravel.key='';";
+  for(let visit=0;visit<2;visit++){
+    h.change(search);
+    assert.equal((await h.run('fetchLibraryTravel(fillGeneration)')).length,100);
+    assert.equal((await h.run('fetchLibraryTravel(fillGeneration)')).length,0);
+    assert.equal(h.run('travelExhausted'),true);
+    h.change("curMode='wiki';");
+  }
+});
+
+test('abandoning an in-flight style request leaves the shard eligible',async()=>{
+  const h=harness({librarySets:{'how-en-heritage':1}});
+  h.change("curMode='how';travelFilters={place:'',style:'heritage'};");
+  let started,release;
+  const ready=new Promise(r=>started=r),pause=new Promise(r=>release=r);
+  const original=h.context.fetch;
+  h.context.fetch=async url=>{
+    if(url.includes('/how-en-heritage/')){started();await pause;}
+    return original(url);
+  };
+  const old=h.run('fetchLibraryTravel(fillGeneration)');
+  await ready;
+  h.change("curMode='wiki';libraryTravel.key='';");
+  release();assert.equal((await old).length,0);
+  assert.equal(h.run("libraryFor('en').drawn.get('how-en-heritage')?.size||0"),0);
+});
+
+test('multi-place order survives acceptance into the rendered feed',async()=>{
+  const h=harness();
+  h.change("curMode='how';travelFilters={place:'Japan, Tuscany',style:''};");
+  const ordered=[guide(1,'Kyoto'),guide(2,'Florence'),guide(3,'Osaka'),guide(4,'Pisa')];
+  h.context.shuffled=items=>[...items].sort((a,b)=>a.title.localeCompare(b.title));
+  h.context.directRequest=async()=>ordered;
+  await h.run('fillQueue()');
+  assert.deepEqual(h.state().articles,ordered.map(a=>a.id));
+});
+
+test('travel validation counts unique names and respects the language of the guides',()=>{
+  const h=harness();
+  for(const [input,expected] of [['',true],[', /',false],['Japan, Tuscany, Rome, Lima',false],['Kyoto, kyoto, Osaka, Tokyo',true]]){
+    h.context.input=input;
+    assert.equal(h.run('validTravelPlace(input)'),expected,input);
+  }
+  assert.equal(h.run("travelPlaces('Japan oder Italien','de').length"),2);
+  assert.equal(h.run("travelPlaces('Japan oder Italien','en').length"),1);
+});
+
+test('a permanent travel filter error asks for a correction without automatic retry',async()=>{
+  const h=harness();
+  h.change("curMode='how';travelFilters={place:'Japan',style:''};");
+  const features=fs.readFileSync(new URL('../public/features.js',import.meta.url),'utf8');
+  h.run("let travelInvalid=false, travelOffset=0;"+features.slice(features.indexOf('async function fetchFilteredTravel('),features.indexOf('// When a travel filter runs out')));
+  let calls=0;
+  h.context.fetch=async()=>{calls++;return new Response('',{status:400});};
+  await h.run('fetchFilteredTravel()');
+  assert.equal(h.run('travelInvalid&&travelExhausted'),true);
+  await h.run('fetchFilteredTravel()');
+  assert.equal(calls,1);
+});

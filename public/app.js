@@ -114,7 +114,7 @@ const TRIP_STYLE_RENAMED={nature:'park',coast:'beach',culture:'heritage'};
 const tripStyle=style=>TRIP_STYLES.includes(style)?style:Object.hasOwn(TRIP_STYLE_RENAMED,String(style))?TRIP_STYLE_RENAMED[style]:'';
 let travelFilters = lsGet('ws_travel_filters') || {place:'',style:''};
 travelFilters={place:String(travelFilters.place||''),style:tripStyle(travelFilters.style)};
-let travelOffset=0, travelExhausted=false, travelSuggestion='', travelContinuing=false, travelRetries=0;
+let travelOffset=0, travelExhausted=false, travelInvalid=false, travelSuggestion='', travelContinuing=false, travelRetries=0;
 let ambientEnabled = true;
 let readingTextSize = 'standard', dimImages = false;
 const READING_TEXT_SIZES = ['standard', 'large', 'larger'];
@@ -182,9 +182,16 @@ function loadPersistedState() {
   IDB.getAll().then(items => {
     let changed = false;
     const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values());
-    moved.forEach((key, old) => IDB.delete(old));
     out.forEach(a => {
-      if (rekeyed.has(a.id)) IDB.put(a);
+      // A removal made while IndexedDB was unavailable beats its old mirror.
+      // Finish the deletion when the database is available again.
+      if (!liked.has(a.id) && lsGet('ws_unliked:' + a.id)) {
+        Promise.resolve(IDB.delete(a.id)).then(ok => { if (ok) clearRemoval(a.id); });
+        return;
+      }
+      if (rekeyed.has(a.id)) Promise.resolve(IDB.put(a)).then(ok => {
+        if (ok) moved.forEach((key, old) => { if (key === a.id) IDB.delete(old); });
+      });
       if (!liked.has(a.id)) { liked.set(a.id, a); changed = true; }
     });
     if (retarget(moved)) saveCollections();
@@ -220,7 +227,7 @@ function loadPersistedState() {
   applyReadingPreferences();
   syncAllToggles();
 }
-function saveLiked()    { lsSet('ws_liked',    [...liked.values()]); }
+function saveLiked(next = liked) { return lsSet('ws_liked', [...next.values()]); }
 function saveTopics()   { lsSet('ws_topics',   [...curTopics]); }
 function saveSettings() { lsSet('ws_settings', { readingTextSize, dimImages, mature: showMature, imageless: showImageless, ambient: ambientEnabled, swipe: swipeEnabled, kbBar: kbBarEnabled, helpMode: helpMode, helpTypes, lightMode: lightMode, depth: depthLevel, lang: curLang }); }
 function saveHistory()     { lsSet('ws_history', history.slice(0, 50)); }
@@ -228,17 +235,26 @@ function saveCollections(next = collections) { return lsSet('ws_collections', ne
 
 // ── INDEXEDDB (offline cache for liked articles) ───────────────────────────
 const IDB = (() => {
-  let db = null;
-  const open = () => new Promise((res, rej) => {
-    if (db) return res(db);
+  // Share the open request so the initial read, saves and removals enqueue
+  // their transactions in order even when the database is still opening.
+  let connection;
+  const open = () => connection ??= new Promise((res, rej) => {
     const req = indexedDB.open('wikiscroll', 1);
     req.onupgradeneeded = e => e.target.result.createObjectStore('articles', {keyPath:'id'});
-    req.onsuccess = e => { db = e.target.result; res(db); };
-    req.onerror   = () => rej();
-  });
-  const tx = async (mode, fn) => {
-    try { const d = await open(); fn(d.transaction('articles', mode).objectStore('articles')); } catch(e) { console.warn('IDB operation failed:', e); }
-  };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { connection = null; };
+      res(db);
+    };
+    req.onerror = () => rej(req.error);
+  }).catch(error => { connection = null; throw error; });
+  const tx = (mode, fn) => open().then(db => new Promise(resolve => {
+    const transaction = db.transaction('articles', mode);
+    // A successful request can still be rolled back before commit.
+    transaction.oncomplete = () => resolve(true);
+    transaction.onabort = () => resolve(false);
+    fn(transaction.objectStore('articles'));
+  })).catch(() => false);
   return {
     put:    a  => tx('readwrite', s => s.put(a)),
     delete: id => tx('readwrite', s => s.delete(id)),
@@ -643,7 +659,13 @@ async function fetchWiki() {
 
 async function fetchVoyage() {
   const requestGen=fillGeneration;
-  if (travelFilters.place || travelFilters.style) return fetchFilteredTravel();
+  if (travelFilters.place || travelFilters.style) {
+    if (!validTravelPlace(travelFilters.place)) {
+      travelInvalid=true;travelExhausted=true;
+      return [];
+    }
+    return fetchFilteredTravel();
+  }
   const langs = [voyageLang()];
   for (const lang of langs) {
     // Random fallback — ONE Action API call for 20 candidates. The previous
@@ -895,7 +917,8 @@ async function fetchLibraryBatch(gen,retried=false){
   if(!manifest){library.failedUntil=Math.max(library.failedUntil,Date.now()+6e4);return null;}
   // A build without this feed's sets (an older library) leaves it to the Worker.
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
-  if(libraryDraw.gen!==gen){
+  const newFeed=libraryDraw.gen!==gen;
+  if(newFeed){
     Object.assign(libraryDraw,{gen,draws:0,topicCursor:0,topicVisits:0,manifest:null});
     libraryDraw.topicPools.clear();
   }
@@ -912,13 +935,19 @@ async function fetchLibraryBatch(gen,retried=false){
     return null;
   };
   const fetchShard=([set,shard])=>libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
-  const resetDrawn=()=>{for(const f of families)for(const d of depths)library.drawn.delete(f(d));};
+  // A previous feed may have prefetched a topic's last shard without showing
+  // its cards. Reopen just the spent groups once when a new feed starts.
+  if(newFeed)for(const group of groups){
+    const sets=group.flatMap(f=>depths.map(f));
+    if(sets.every(set=>(library.drawn.get(set)?.size||0)>=(manifest.sets[set]||0))){
+      for(const set of sets)library.drawn.delete(set);
+    }
+  }
   const end=()=>{if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;};
   const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
   const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
   if(groups.length===1){
-    let choice=pick(families,false);
-    if(!choice&&!libraryDraw.draws){resetDrawn();choice=pick(families,false);}
+    const choice=pick(families,false);
     if(!choice)return end();
     const [set,shard]=choice,cards=await fetchShard(choice);
     if(gen!==fillGeneration)return [];
@@ -945,8 +974,7 @@ async function fetchLibraryBatch(gen,retried=false){
     }
     return next;
   };
-  let plans=choose();
-  if(!plans.length&&!libraryDraw.draws){resetDrawn();plans=choose();}
+  const plans=choose();
   if(!plans.length)return end();
   if(plans.some(plan=>plan.choice)){
     const results=await Promise.all(plans.map(({choice})=>choice?fetchShard(choice):null));
@@ -989,13 +1017,21 @@ async function fetchLibraryBatch(gen,retried=false){
 const libraryTravel={key:'',cards:null,pos:0};
 // Same as worker/travel.js fold and parsePlaces.
 const travelFold=text=>String(text||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[’‘`´]/g,"'").replace(/[-‐–—]/g,' ').replace(/\s+/g,' ').trim();
-function travelPlaces(input){
+function travelPlaces(input,lang=voyageLang()){
+  const local={es:'o',it:'o',pt:'ou|o',fr:'ou',de:'oder',pl:'lub',ru:'или',he:'או',ar:'أو'}[lang];
+  const separator=new RegExp("[,;/|、，；،]|\\s(?:or"+(local?'|'+local:'')+")\\s","iu");
   const seen=new Set(),places=[];
-  for(const part of String(input||'').replace(/[’‘`´]/g,"'").split(/[,;/|、，；،]|\s(?:or|o|ou|oder|lub|или|או|أو)\s/iu)){
+  for(const part of String(input||'').replace(/[’‘`´]/g,"'").split(separator)){
     const key=travelFold(part.replace(/[^\p{L}\p{N}\s'-]/gu,' '));
     if(key&&!seen.has(key)){seen.add(key);places.push(key);}
   }
-  return places.slice(0,3);
+  return places;
+}
+// An empty field means all places. Do not silently drop a fourth choice.
+function validTravelPlace(input){
+  if(!input)return true;
+  const places=travelPlaces(input);
+  return input.length<=80&&places.length>0&&places.length<=3;
 }
 function placeHash(key,files){
   let hash=0x811c9dc5;
@@ -1014,7 +1050,7 @@ async function libraryRenewed(library,gen){
   return gen===fillGeneration;
 }
 async function fetchLibraryTravel(gen,retried=false){
-  const lang=voyageLang(),style=travelFilters.style||'',places=travelPlaces(travelFilters.place);
+  const lang=voyageLang(),style=travelFilters.style||'',places=travelPlaces(travelFilters.place).slice(0,3);
   if(!LIBRARY_LANGS.has(lang))return null;
   const library=libraryFor(lang);
   if(Date.now()<library.failedUntil)return null;
@@ -1024,7 +1060,8 @@ async function fetchLibraryTravel(gen,retried=false){
   // An older library tags guides with the old styles: the live search answers.
   if(style&&manifest.tripStyles!==TRIP_STYLES_VERSION)return null;
   const key=JSON.stringify([lang,manifest.build,places,style]),fits=card=>card?.src==='how'&&(!style||card.styles?.includes(style));
-  if(libraryTravel.key!==key){
+  const newSearch=libraryTravel.key!==key;
+  if(newSearch){
     let cards=null;
     if(places.length){
       if(!(manifest.places>0))return null;
@@ -1054,16 +1091,20 @@ async function fetchLibraryTravel(gen,retried=false){
   const set=`how-${lang}-${style}`;
   if(!Object.hasOwn(manifest.sets,set))return null;
   const count=manifest.sets[set];
+  // Returning to an exhausted style starts another pass. Keep partial draws
+  // and never restart automatically while paging through the same search.
+  if(newSearch&&library.drawn.get(set)?.size>=count)library.drawn.delete(set);
   for(let tries=0;tries<3;tries++){
-    const shard=libraryShard(library,set,count);
+    const shard=libraryShard(library,set,count,false);
     if(shard<0){travelExhausted=true;return [];}
     const cards=await libraryJSON(`${LIBRARY_ROOT}${lang}/${manifest.base}${set}/${shard}.json`,6000);
     if(gen!==fillGeneration)return [];
     if(!Array.isArray(cards)){
-      library.drawn.get(set)?.delete(shard);
       if(cards?.missing&&!retried)return await libraryRenewed(library,gen)?fetchLibraryTravel(gen,true):[];
       return null;
     }
+    const drawn=library.drawn.get(set)||new Set();
+    drawn.add(shard);library.drawn.set(set,drawn);
     const found=cards.filter(card=>card?.src==='how');
     if(found.length)return found;
   }
@@ -1265,7 +1306,7 @@ function fillQueue() {
         // Filtered travel is served by WikiScroll's own /api/travel, so a pause
         // after Wikimedia rate-limited the browser's direct calls doesn't apply.
         const ownServer=curMode==='how'&&!useWorker;
-        if(!added&&!topical&&!pendingWorkerBatch&&Date.now()>=workerCooldownUntil&&(ownServer||budget.remaining>0&&Date.now()>=apiCooldownUntil))added=acceptSupply(await direct(),gen,!topical);
+        if(!added&&!topical&&!pendingWorkerBatch&&Date.now()>=workerCooldownUntil&&(ownServer||budget.remaining>0&&Date.now()>=apiCooldownUntil))added=acceptSupply(await direct(),gen,!topical&&!(ownServer&&travelFilters.place));
         if(gen!==fillGeneration)return;
         // Render each successful batch immediately, not after a chain of API calls.
         ensureFeedAhead();
@@ -1500,7 +1541,7 @@ async function boot() {
 }
 function resetFeed() {
   window.dispatchEvent(new Event('feed-reset'));
-  travelOffset=0;travelExhausted=false;travelSuggestion='';travelContinuing=false;travelRetries=0;libraryExhausted=false;libraryTravel.key='';sentinel?.disconnect();
+  travelOffset=0;travelExhausted=false;travelInvalid=false;travelSuggestion='';travelContinuing=false;travelRetries=0;libraryExhausted=false;libraryTravel.key='';sentinel?.disconnect();
   fillGeneration++;pendingDeepGeneration=-1;
   supplyControllers.forEach(controller=>controller.abort());
   articles=[];queue=[];feedSeen.clear();filling=false;supplyTask=null;
@@ -1613,6 +1654,9 @@ function renderCard(a) {
 
   document.getElementById('feed').appendChild(card);
   decorateToday(card);
+  // An opening can be slow, or arrive after a filter change without a scroll.
+  // Ignore an opening that a newer feed replaced before the next frame.
+  if (lead) requestAnimationFrame(() => { if (card.isConnected) trackScrollView(); });
 }
 
 // Native dialog keeps inspection out of feed gestures and restores keyboard focus.
@@ -1736,32 +1780,73 @@ function showError() {
 
 // ── LIKES + IDB ────────────────────────────────────────────────────────────
 function toggleLike(id) {
-  const a = articles.find(x => x.id===id); if (!a) return;
-  const key = savedKey(a), wasLiked = liked.has(key);
-  if (wasLiked) { liked.delete(key); IDB.delete(key); }
-  else          { const copy = {...a, id:key}; liked.set(key, copy); IDB.put(copy); }
-  saveLiked(); updateBadge();
-  const btn = document.getElementById('lb-'+id);
-  if (btn) {
-    const on = liked.has(key);
-    if (on) {
-      // Liking: instant class + text
-      btn.className = 'act liked';
-      btn.innerHTML = atlasIcon.bookmark + '<span>Saved</span>';
-    } else {
-      // Unliking: remove class first (starts CSS transition), then swap text after a frame
-      btn.className = 'act';
-      requestAnimationFrame(() => { btn.innerHTML = atlasIcon.bookmark + '<span>Save</span>'; });
-    }
-  }
+  const a = articles.find(x => x.id === id); if (!a) return false;
+  const key = savedKey(a);
+  if (pendingLikes.has(key)) return pendingLikes.get(key);
+  if (liked.has(key)) return removeLike(key);
+  const copy = {...a, id:key};
+  // Normal saves stay synchronous. When the local snapshot no longer fits,
+  // only confirm a save once the IndexedDB transaction has committed.
+  const local = saveLiked(new Map(liked).set(key, copy)) !== false;
+  const mirror = IDB.put(copy);
+  const finish = ok => {
+    if (!ok) return likeFailed();
+    if (!clearRemoval(key) && !local && lsGet('ws_unliked:' + key)) return likeFailed();
+    liked.set(key, copy);
+    showLike(key, true);
+    return true;
+  };
+  return local ? finish(true) : waitForLike(key, mirror, finish);
 }
-function removeLike(id) {
-  liked.delete(id); IDB.delete(id); saveLiked(); updateBadge();
-  // The feed card's button, only if that card is this saved article.
-  const card = articles.find(x => savedKey(x) === id);
-  const btn = card && document.getElementById('lb-'+card.id);
-  if (btn) { btn.className='act'; requestAnimationFrame(() => { btn.innerHTML=atlasIcon.bookmark + '<span>Save</span>'; }); }
-  renderLikedList();
+const pendingLikes = new Map();
+function waitForLike(key, write, finish) {
+  if (!write?.then) return finish(write);
+  const result = write.then(finish).finally(() => pendingLikes.delete(key));
+  pendingLikes.set(key, result);
+  return result;
+}
+function likeFailed() {
+  toast('Could not save changes. Device storage is full or unavailable. Try again.', 5000);
+  return false;
+}
+function clearRemoval(key) {
+  try { localStorage.removeItem('ws_unliked:' + key); return true; } catch { return false; }
+}
+function showLike(key, on) {
+  updateBadge();
+  // The reader might have switched editions while the write was pending.
+  const card = articles.find(a => savedKey(a) === key);
+  const btn = card && document.getElementById('lb-' + card.id);
+  if (btn) {
+    btn.className = on ? 'act liked' : 'act';
+    if (on) btn.innerHTML = atlasIcon.bookmark + '<span>Saved</span>';
+    else requestAnimationFrame(() => {
+      if (!liked.has(key)) btn.innerHTML = atlasIcon.bookmark + '<span>Save</span>';
+    });
+  }
+  if (document.getElementById('lp')?.classList?.contains('open')) renderLikedList();
+}
+function removeLike(key) {
+  if (pendingLikes.has(key)) return pendingLikes.get(key);
+  const old = liked.get(key); if (!old) return true;
+  return waitForLike(key, IDB.delete(key), removed => {
+    // If the mirror is offline, remember this deletion before removing the
+    // local copy. An old IDB row must not bring the article back on reload.
+    if (!removed && !lsSet('ws_unliked:' + key, true)) return likeFailed();
+    const next = new Map(liked); next.delete(key);
+    if (saveLiked(next) === false) {
+      // A save made only in IndexedDB may have no local copy to remove.
+      const stored = lsGet('ws_liked');
+      if (Array.isArray(stored) && stored.some(a => a?.url && savedKey(a) === key)) {
+        if (removed) IDB.put(old);
+        else clearRemoval(key);
+        return likeFailed();
+      }
+    }
+    liked.delete(key);
+    showLike(key, false);
+    return true;
+  });
 }
 function updateBadge() {
   const n = liked.size;
@@ -2155,9 +2240,30 @@ function setReadingTextSize(size) {
 function setDimImages(value) {
   dimImages = value === true; saveSettings(); syncAllToggles(); applyReadingPreferences();
 }
-// Turning mature topics off also clears them from the cards waiting in line.
-function setMature(value) { showMature = value === true; if (!showMature) queue = queue.filter(a => !hiddenMature(a)); saveSettings(); syncAllToggles(); }
-function setImageless(value) { showImageless = value === true; if (!showImageless) queue = queue.filter(a => !hiddenImageless(a)); saveSettings(); syncAllToggles(); }
+// A preference change also applies to cards already rendered ahead of us.
+// Leave the visible card and earlier scroll positions in place.
+function filterUpcoming(hidden) {
+  const queued = queue.length;
+  queue = queue.filter(a => !hidden(a));
+  const current = getCurrentFeedCard();
+  const removed = new Set();
+  for (let card = current?.nextElementSibling; card; ) {
+    const next = card.nextElementSibling;
+    const article = articles.find(a => a.id === card.dataset.id);
+    if (article && hidden(article)) {
+      removed.add(article.id);
+      card.remove();
+    }
+    card = next;
+  }
+  if (removed.size) articles = articles.filter(a => !removed.has(a.id));
+  if (removed.size || queue.length !== queued) {
+    ensureFeedAhead();
+    preloadQueueImages();
+  }
+}
+function setMature(value) { showMature = value === true; if (!showMature) filterUpcoming(hiddenMature); saveSettings(); syncAllToggles(); }
+function setImageless(value) { showImageless = value === true; if (!showImageless) filterUpcoming(hiddenImageless); saveSettings(); syncAllToggles(); }
 function setAmbient(val) { ambientEnabled=val; if(!val)closeAmbient(); window.dispatchEvent(new Event('ambient-preference-change')); saveSettings(); syncAllToggles(); }
 function setSwipe(val) { swipeEnabled=val; saveSettings(); syncAllToggles(); }
 
@@ -2572,6 +2678,20 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (end) feed.scrollTo({top: feedCardTop(end), behavior: reducedMotion?.matches ? 'instant' : 'smooth'});
       return;
     }
+    // A right swipe confirms the save before letting this card go. Only a
+    // local-storage failure requires waiting for the IndexedDB fallback.
+    if (dir > 0 && !liked.has(feedKey(card.dataset.id))) {
+      const saved = toggleLike(card.dataset.id);
+      if (saved === false) { springBack(card); return; }
+      if (saved?.then) {
+        springBack(card);
+        saved.then(ok => {
+          if (ok && !d && !flyLock && card.isConnected && card === curCard() &&
+              !feedInputBlocked() && liked.has(feedKey(card.dataset.id))) flyOff(card, dir, vel, 0);
+        });
+        return;
+      }
+    }
     window.WSDiscoveryHint?.learned('swipe');
     const generation = fillGeneration;
     flyLock = true;
@@ -2583,10 +2703,6 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const other = dir > 0 ? si : li;
     if (other) other.style.opacity = '0';
     if (stamp) stamp.style.transition = 'none';
-
-    // Like on right: saves, never un-saves an already saved card. Guarded so
-    // nothing about liking can ever jam flyLock.
-    if (dir > 0 && !liked.has(feedKey(card.dataset.id))) { try { toggleLike(card.dataset.id); } catch(err) { console.error(err); } }
 
     // Geometry (single upfront read pass — none inside the loop)
     const startX = fromDx || 0;
@@ -2861,7 +2977,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   let lt=0,lx=0,ly=0,zoomed=false;
   const unzoom=()=>setTimeout(()=>{zoomed=false;},1200);
   if(window.visualViewport){window.visualViewport.addEventListener('resize',()=>{if(window.visualViewport.scale>1.05){zoomed=true;lt=0;unzoom();}});}
-  document.addEventListener('touchstart',ev=>{
+  document.addEventListener('touchstart',async ev=>{
     if(ev.touches.length>1){zoomed=true;lt=0;unzoom();return;}
     if(zoomed){lt=0;return;}
     const card=ev.target.closest('.card');
@@ -2870,10 +2986,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if(now-lt<340&&Math.hypot(x-lx,y-ly)<40){
       ev.preventDefault();
       // Double-tap only ever saves; the bookmark confirms it, like the swipe.
-      if(!liked.has(feedKey(card.dataset.id)))toggleLike(card.dataset.id);
+      lt=0;
+      if(!liked.has(feedKey(card.dataset.id)) && !await toggleLike(card.dataset.id))return;
+      if(!card.isConnected)return;
       const h=document.createElement('div');h.className='heart';h.innerHTML=uiIcon('bookmark');
       h.style.cssText=`left:${x}px;top:${y}px`;
-      document.body.appendChild(h);setTimeout(()=>h.remove(),750);lt=0;
+      document.body.appendChild(h);setTimeout(()=>h.remove(),750);
     }else{lt=now;lx=x;ly=y;}
   },{passive:false});
 })();
@@ -3104,7 +3222,7 @@ function rollTodaySurprise() {
   if (cardsSinceToday < TODAY_MIN_GAP || Math.random() >= TODAY_CHANCE) return null;
   const info = todayData(); if (!info) return null;
   const shown = todayShown(info.md);
-  const pick = shuffled(info.seeds).find(a => !feedSeen.has(a.id) && !shown.has(a.id) && !articles.some(x => x.id === a.id));
+  const pick = shuffled(info.seeds).find(a => !feedSeen.has(a.id) && !shown.has(a.id) && !hiddenMature(a) && !articles.some(x => x.id === a.id));
   if (!pick) return null;
   feedSeen.add(pick.id); shown.add(pick.id);
   lsSet('ws_today_shown', {md: info.md, lang: curLang, ids: [...shown].slice(-200)});
@@ -3147,15 +3265,15 @@ function revealToday(card) {
 // Record each viewed card once per session so history remains useful.
 const _viewedIds = new Set();
 function markViewed(card) {
-  const id = card?.dataset?.id;
-  if (!id || _viewedIds.has(id)) return;
-  _viewedIds.add(id);
-  bumpStat(id.startsWith('v') ? 'how' : 'wiki');
-  const a = articles.find(x => x.id === id);
-  if (a) trackHistory(a);
+  const a = articles.find(x => x.id === card?.dataset?.id);
+  if (!a) return;
+  const key = savedKey(a);
+  if (_viewedIds.has(key)) return;
+  _viewedIds.add(key);
+  bumpStat(a.id.startsWith('v') ? 'how' : 'wiki');
+  trackHistory(a);
 }
 function trackScrollView() {
-  const feed = document.getElementById('feed');
   const card = getCurrentFeedCard();
   if (card) { markViewed(card); revealToday(card); }
 }
@@ -3178,11 +3296,6 @@ updateOfflineBanner();
 boot();
 // Auto-focus feed so arrow keys work immediately on desktop
 requestAnimationFrame(() => document.getElementById('feed').focus());
-// Count the first card as viewed once it's rendered
-setTimeout(() => {
-  const first = document.querySelector('#feed .card');
-  if (first) { markViewed(first); revealToday(first); }
-}, 1500);
 
 // Clone a build-rendered shell and scope its ID references to this instance.
 // A closing dialog may still be fading while a new one opens.

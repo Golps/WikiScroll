@@ -371,15 +371,20 @@ test('a build much smaller than the live library is not published', async () => 
   assert.equal(ok.status, 0); assert.match(ok.stdout, /as large as the live one/);
   const small = run(write('small.json', {sets: {'wiki-en-3': 100}}, false));
   assert.equal(small.status, 1); assert.match(small.stderr, /^Not uploading: /); assert.match(small.stderr, /"force"/);
-  const first = spawnSync(process.execPath, ['scripts/library-size.mjs', path.join(dir, 'absent.json'), liveFile], {encoding: 'utf8'});
+  const compare = file => spawnSync(process.execPath, ['scripts/library-size.mjs', file, liveFile], {encoding: 'utf8'});
+  const first = compare('-');
   assert.equal(first.status, 0); assert.match(first.stdout, /No live build/);
+  assert.equal(compare(path.join(dir, 'absent.json')).status, 1, 'a failed live download is not a first build');
+  for (const value of [null, {}, {sets: []}, {sets: {}}, {sets: {good: 5, broken: 'unknown'}}]) {
+    assert.equal(compare(write('bad.json', value, true)).status, 1, 'a malformed live manifest stops the upload');
+  }
   assert.equal(run(path.join(dir, 'absent.json')).status, 1, 'an unreadable new manifest is never published');
   // The upload step runs it before anything is written, except on a forced run.
   const workflow = fs.readFileSync(new URL('../.github/workflows/card-library.yml', import.meta.url), 'utf8');
   const upload = workflow.match(/- name: Upload, then switch the site to the new build\n[\s\S]*?(?=\n {6}- name:)/)[0];
   const check = upload.indexOf('node scripts/library-size.mjs');
   assert.ok(check > 0 && check < upload.indexOf('aws s3 sync') && check < upload.indexOf('echo "{\\"writes\\"'));
-  assert.match(upload, /if \[ "\$\{\{ inputs\.force \}\}" != "true" \]; then\n\s+aws s3 cp "s3:\/\/\$R2_BUCKET\/\$prefix\/current\.json"/);
+  assert.match(upload, /if \[ "\$\{\{ inputs\.force \}\}" != "true" \]; then\s+liveFile=-\s+if \[ "\$hasLive" = true \]; then\s+liveFile=.*\n\s+aws s3 cp "s3:\/\/\$R2_BUCKET\/\$prefix\/current\.json"[^|\n]*\n/);
 });
 
 test('a failed shard upload is retried, and a build that still fails is removed before the switch', () => {

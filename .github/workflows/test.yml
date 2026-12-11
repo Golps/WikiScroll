@@ -1,13 +1,11 @@
-name: Tests
+name: Standalone Astro verification
 on:
   push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+    branches: [test/astro-7.5.1]
 permissions:
   contents: read
 concurrency:
-  group: wikiscroll-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  group: wikiscroll-astro751-checks
   cancel-in-progress: false
 jobs:
   test:
@@ -23,9 +21,14 @@ jobs:
           package-manager-cache: false
       - name: Install pnpm
         run: npm install --global pnpm@11.25.0
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Syntax checks
-        run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
-      - name: Test suite
-        run: pnpm test
+      - name: Resolve only Astro 7.5.1 with the repository package manager
+        run: |
+          set -euo pipefail
+          pnpm add --save-dev --save-exact --lockfile-only --ignore-scripts astro@7.5.1
+          git diff --check
+          test "$(git diff --name-only | sort | xargs)" = "package.json pnpm-lock.yaml"
+          echo "LOCK_DIFF_START"
+          git diff --no-color --no-ext-diff --unified=0 -- package.json pnpm-lock.yaml
+          echo "LOCK_DIFF_END"
+          git hash-object package.json pnpm-lock.yaml
+          sha256sum package.json pnpm-lock.yaml

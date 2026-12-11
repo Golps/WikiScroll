@@ -43,3 +43,24 @@ jobs:
       - name: Measure the reader in WebKit with touch
         if: always()
         run: VERIFY=1 NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs webkit
+      - name: Read only the reviewed Astro 7.5.1 dependency files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6853019e360d46fbe5b246be590cdf9e84a4cc51
+          persist-credentials: false
+          path: astro-upgrade
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /pnpm-lock.yaml
+      - name: Repeat build and suite with reviewed Astro 7.5.1 in a separate scratch tree
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/reader-astro"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/reader-astro"
+          cp astro-upgrade/package.json astro-upgrade/pnpm-lock.yaml "$RUNNER_TEMP/reader-astro/"
+          cd "$RUNNER_TEMP/reader-astro"
+          node -e 'require("node:assert/strict").equal(require("./package.json").devDependencies.astro,"7.5.1")'
+          pnpm install --frozen-lockfile
+          pnpm check | tee "$RUNNER_TEMP/reader-astro.log"
+          grep -Eq '^# skipped 0$' "$RUNNER_TEMP/reader-astro.log"

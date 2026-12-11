@@ -10,7 +10,7 @@ const browser=await require('playwright')[engine].launch(engine==='chromium'?{ch
 try {
  const ctx=await browser.newContext({viewport:{width:382,height:580},reducedMotion:'reduce',hasTouch:true,isMobile:true,deviceScaleFactor:1,serviceWorkers:'block'});
  const page=await ctx.newPage();
- const errors=[]; page.on('pageerror',e=>{errors.push(e.message.slice(0,90))});
+ const errors=[]; page.on('pageerror',e=>{console.log('PAGE ERROR',engine,page.url(),page.viewportSize(),e.message.slice(0,90));errors.push(e.message.slice(0,90))});
  const root='http://127.0.0.1:8787';
  await page.route('**/*',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
@@ -75,6 +75,13 @@ try {
    if(!map)console.log('MISSING MAP',d.size);d.map=map;
    if(i===8)await snap('travel'+d.size);
  }
+ await page.evaluate(()=>finishImageFallback(getCurrentFeedCard().querySelector('.art-img')));
+ for(const i of [8,2,0]){
+   await resize(profiles[i]);const d=await measure('image-fallback');
+   const ok=await page.evaluate(()=>{const c=getCurrentFeedCard(),e=c.querySelector('.map-btn'),r=e.getBoundingClientRect(),img=c.querySelector('.art-media').getBoundingClientRect(),title=c.querySelector('.art-title').getBoundingClientRect();return (img.right<=title.left+1||img.bottom<=title.top+1)&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+   if(i===8)await snap('missing-image');
+   d.map=ok;if(!ok)console.log('MISSING FALLBACK',d.size);
+ }
  await page.locator('#wBtn').tap({timeout:4000});await wait(420);
  await page.evaluate(()=>{localStorage.setItem('ws_settings',JSON.stringify({readingTextSize:'larger',lightMode:true}))});await load('de');
  for(const i of [0,2,4,6,8]){await resize(profiles[i]);let d=await measure('large-de');if(i===0||i===8)await snap('de'+d.size)}
@@ -98,6 +105,7 @@ try {
  await page.evaluate(()=>{getCurrentFeedCard().querySelector('.art-media')?.remove()});
  for(const i of [8,6,10,2,4]){
    await resize(profiles[i]);let d=await measure('text-only');if(i===8)await snap('text-only');
+   if([8,10,2].includes(i))assert.ok(d.ttl[2]>profiles[i][0]*.85,'text-only card must fill the row');
  }
  const collectionTest=async()=>{
   await page.evaluate(()=>{

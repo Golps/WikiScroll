@@ -377,13 +377,13 @@ body.light .art-body {
   border-color: var(--accent);
 }
 
-.panel:not(:has(.art-img)) {
+.panel:not(:has(> .art-media)) {
   grid-template-columns: 1fr;
   max-width: 720px;
   height: auto;
 }
 
-.panel:not(:has(.art-img)) > :is(.chip, .meta-row, .art-title, .art-body, .acts, .deeper-row) {
+.panel:not(:has(> .art-media)) > :is(.chip, .meta-row, .art-title, .art-body, .acts, .deeper-row) {
   grid-column: 1;
 }
 

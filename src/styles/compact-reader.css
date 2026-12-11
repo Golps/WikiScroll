@@ -10,7 +10,7 @@
   .card, body.light .card {
     padding: 118px 18px calc(16px + env(safe-area-inset-bottom));
   }
-  .panel, body.light .panel { height: 100%; max-height: 100%; }
+  .card .panel, body.light .panel { height: 100%; max-height: 100%; }
   .panel > .art-media { max-height: 28%; }
   .panel > .art-title, .panel > .meta-row { margin-bottom: 6px; }
   .panel > .art-body { margin-bottom: 8px; }
@@ -41,7 +41,6 @@
     grid-template-rows: auto auto auto minmax(0, 1fr) auto;
     column-gap: 16px;
   }
-  .panel:not(:has(> .art-media)) { grid-template-columns: minmax(0, 1fr); }
   .panel > .art-media {
     height: 100%;
     max-height: 100%;
@@ -67,6 +66,10 @@
   .panel > .acts > .act.cta > .atlas-icon { display: none; }
 }
 
+/* A failed photo still owns a media column with a map or fallback icon.
+   Only articles without a figure should span the width in both themes. */
+.card .panel:not(:has(> .art-media)) { grid-template-columns: minmax(0, 1fr); }
+
 /* Align the first-run hint with the picture column, clear of the title. */
 @media (540px <= width <= 767px) and (height <= 550px),
        (768px <= width <= 1100px) and (height <= 800px) {
@@ -85,7 +88,7 @@
 /* Open landscape with a short tab strip or multiple tabs. */
 @media (768px <= width <= 1100px) and (height <= 660px) {
   .card, body.light .card { padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
-  .panel, body.light .panel { height: 100%; max-height: 100%; }
+  .card .panel, body.light .panel { height: 100%; max-height: 100%; }
   .panel > .acts {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr);
   }

@@ -2482,7 +2482,16 @@ document.querySelectorAll('[data-help-type]').forEach(button => button.addEventL
 }));
 document.querySelectorAll('.help-types-all').forEach(button => button.addEventListener('click', () => setHelpTypes(HELP_TYPE_IDS)));
 document.querySelectorAll('.help-seg').forEach(group => {
-  if (typeof ResizeObserver === 'function') new ResizeObserver(() => fitHelpChoices(group)).observe(group);
+  if (typeof ResizeObserver === 'function') {
+    // Stacking changes the group's height. Only remeasure for a new width,
+    // and write outside the observer's layout pass.
+    let width;
+    new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === width) return;
+      width = entry.contentRect.width;
+      requestAnimationFrame(() => fitHelpChoices(group));
+    }).observe(group);
+  }
   group.addEventListener('click', ev => { const b = ev.target.closest('[data-help-choice]'); if (b) setHelpMode(b.dataset.helpChoice); });
   // Radio-group keys: arrows move and select, focus follows the choice.
   group.addEventListener('keydown', ev => {

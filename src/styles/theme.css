@@ -270,7 +270,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   padding: 7px;
 }
 
-.panel:not(:has(.art-img)) {
+.panel:not(:has(> .art-media)) {
   grid-template-columns: 1fr;
   max-width: 900px;
 }
@@ -883,7 +883,7 @@ body.light, body.light.how {
   padding-top: 20px;
 }
 
-.panel:not(:has(.art-img)) > * {
+.panel:not(:has(> .art-media)) > * {
   grid-column: 1;
 }
 

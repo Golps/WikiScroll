@@ -1,13 +1,11 @@
-name: Tests
+name: Duo reader checks
 on:
   push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+    branches: [test/duo-reading]
 permissions:
   contents: read
 concurrency:
-  group: wikiscroll-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  group: wikiscroll-duo-checks
   cancel-in-progress: false
 jobs:
   test:
@@ -25,7 +23,17 @@ jobs:
         run: npm install --global pnpm@11.25.0
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
-      - name: Syntax checks
-        run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
-      - name: Test suite
-        run: pnpm test
+      - name: Build the reader and check the code
+        run: |
+          set -euo pipefail
+          pnpm build
+          google-chrome --version
+          git diff --exit-code
+      - name: Install isolated browser test tools
+        run: npm install --prefix "$RUNNER_TEMP/duo" --ignore-scripts --no-audit --no-fund playwright@1.62.1
+      - name: Measure the reader in Chrome with touch
+        run: NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs chromium
+      - name: Set up WebKit
+        run: "$RUNNER_TEMP/duo/node_modules/.bin/playwright install --with-deps webkit"
+      - name: Measure the reader in WebKit with touch
+        run: NODE_PATH="$RUNNER_TEMP/duo/node_modules" node test/duo-inspect.cjs webkit

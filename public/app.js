@@ -3451,6 +3451,8 @@ function decorateToday(card) {
   else card.querySelector('.meta-row')?.prepend(badge);
   card.classList.add('is-today');
   if (card === getCurrentFeedCard()) revealToday(card);
+  // The feed's focus observer watches new cards, not late badge insertions.
+  else if (canExplain) badge.tabIndex = -1;
 }
 function revealToday(card) {
   if (card?.classList.contains('is-today') && !card.classList.contains('today-revealed')) card.classList.add('today-revealed');

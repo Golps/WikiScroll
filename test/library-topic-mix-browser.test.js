@@ -47,9 +47,10 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   t.after(async()=>{if(child.exitCode===null&&!launchError){child.kill();await Promise.race([once(child,'exit'),sleep(2000)]);}await rm(profile,{recursive:true,force:true,maxRetries:4});});
   const targets=await eventually(async()=>{
     if(launchError)throw launchError;
+    if(child.exitCode!==null||child.signalCode)throw Error('Chrome exited during startup ('+(child.signalCode||child.exitCode)+')');
     const port=(await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0];
     return (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
-  },x=>Array.isArray(x)&&x.some(p=>p.type==='page'),'Chrome startup',12000);
+  },x=>Array.isArray(x)&&x.some(p=>p.type==='page'),'Chrome startup',20000);
   const ws=new WebSocket(targets.find(p=>p.type==='page').webSocketDebuggerUrl);
   t.after(()=>ws.close());
   await once(ws,'open');

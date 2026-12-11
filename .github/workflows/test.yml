@@ -32,16 +32,14 @@ jobs:
         run: |
           set -euo pipefail
           pnpm test | tee "$RUNNER_TEMP/locked.log"
-          grep -Eq '^# skipped 0$|^ℹ skipped 0
- "$RUNNER_TEMP/locked.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/locked.log"
           mv dist "$RUNNER_TEMP/locked-dist"
       - name: Test Astro 7.5.1 in the disposable checkout
         run: |
           set -euo pipefail
           pnpm add --save-dev --save-exact astro@7.5.1
           pnpm test | tee "$RUNNER_TEMP/candidate.log"
-          grep -Eq '^# skipped 0$|^ℹ skipped 0
- "$RUNNER_TEMP/candidate.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/candidate.log"
       - name: Compare reader HTML, stylesheets and offline asset lists
         run: |
           diff -qr "$RUNNER_TEMP/locked-dist" dist || echo "::warning::Generated files differ between Astro versions. Review before adopting the candidate."

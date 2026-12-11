@@ -1,13 +1,12 @@
-name: Tests
+name: Reader compatibility tests
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [test/reader-astro-7.5.1]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: wikiscroll-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  group: wikiscroll-reader-comparison
   cancel-in-progress: false
 jobs:
   test:
@@ -27,5 +26,23 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Syntax checks
         run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
-      - name: Test suite
-        run: pnpm test
+      - name: Require browser coverage
+        run: google-chrome --version
+      - name: Test the locked build
+        run: |
+          set -euo pipefail
+          pnpm test | tee "$RUNNER_TEMP/locked.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0
+ "$RUNNER_TEMP/locked.log"
+          mv dist "$RUNNER_TEMP/locked-dist"
+      - name: Test Astro 7.5.1 in the disposable checkout
+        run: |
+          set -euo pipefail
+          pnpm add --save-dev --save-exact astro@7.5.1
+          pnpm test | tee "$RUNNER_TEMP/candidate.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0
+ "$RUNNER_TEMP/candidate.log"
+      - name: Compare reader HTML, stylesheets and offline asset lists
+        run: |
+          diff -qr "$RUNNER_TEMP/locked-dist" dist || echo "::warning::Generated files differ between Astro versions. Review before adopting the candidate."
+

@@ -159,8 +159,19 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await setOffline(false);
   await shared('es');
   await eventually(()=>run(`!!document.querySelector('${article} button.today-badge[aria-haspopup=dialog]')`),Boolean,'Today badge on the shared article');
-  await run(`document.querySelector('${article} button.today-badge').click()`);
+  const point=await eventually(()=>run(`(()=>{
+    const badge=document.querySelector('${article} button.today-badge');
+    const rect=badge.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+    return Number(getComputedStyle(badge).opacity)===1 && badge.contains(document.elementFromPoint(x,y)) && {x,y};
+  })()`),Boolean,'Visible and clickable anniversary badge');
+  for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   assert.equal(await run("document.querySelector('#todayDialog[open] .today-explanation')?.textContent"),todayText);
+  assert.equal(await run("document.activeElement.id"),'todayClose');
+  const press=async(key,code)=>{for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code});};
+  await press('Escape',27);
+  await eventually(()=>run(`document.activeElement.matches('${article} button.today-badge')`),Boolean,'Return focus to the badge');
+  await press('Enter',13);
+  await eventually(()=>run("document.querySelector('#todayDialog').open"),Boolean,'Reopen by keyboard');
   await run("document.querySelector('#todayDialog button').click()");
   await eventually(()=>run("document.querySelector('#todayDialog').open"),open=>open===false,'Today explanation dismissed');
   await run(`document.querySelector('${article} .acts button').click()`);

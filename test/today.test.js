@@ -152,6 +152,48 @@ function client({random, topics = [], depth = 3, mode = 'wiki', help = false}) {
   return {c, run, store};
 }
 
+function anniversaryBadge(lang, match) {
+  const {c} = client({random: () => 1});
+  const article = {id: 'w7', title: 'Example', url: 'https://' + lang + '.wikipedia.org/wiki/Example'};
+  const parts = {};
+  const dialog = {querySelector: key => parts[key] ??= {}, showModal() { this.open = true; }};
+  let badge;
+  const card = {dataset: {id: 'w7'}, classList: {contains: () => false, add() {}},
+    querySelector: key => key === '.meta-row' ? {prepend(el) { badge = el; }} : null};
+  Object.assign(c, {article, articles: [article], match, URL, uiIcon: () => '', getCurrentFeedCard: () => null,
+    document: {getElementById: id => id === 'todayDialog' ? dialog : null,
+      createElement: tag => ({tag, querySelector: () => ({}), append() {},
+        setAttribute(key, value) { this[key] = value; }, addEventListener(key, fn) { this[key] = fn; }})}});
+  vm.runInContext(app.slice(app.indexOf('function articleLang('), app.indexOf('function wireId(')) +
+    'todayInfo.matches.w7 = match;', c);
+  c.decorateToday(card);
+  return {badge, dialog, parts};
+}
+
+test('a shared article from another edition never gets a same-ID anniversary badge', () => {
+  assert.equal(anniversaryBadge('es', {k: 'event', text: 'English anniversary'}).badge, undefined);
+});
+
+test('older and blank anniversaries stay readable without an empty explanation action', () => {
+  for (const text of [undefined, '', '   ']) {
+    const {badge} = anniversaryBadge('en', {k: 'born', y: 1900, text});
+    assert.equal(badge.tag, 'span');
+    assert.equal(badge.click, undefined);
+  }
+});
+
+test('the anniversary button opens a plain-text explanation for the matched article', () => {
+  const text = 'A & B <test>';
+  const {badge, dialog, parts} = anniversaryBadge('en', {k: 'event', y: 1969, text});
+  assert.equal(badge.tag, 'button');
+  assert.equal(badge['aria-haspopup'], 'dialog');
+  badge.click();
+  assert.equal(dialog.open, true);
+  assert.equal(parts['.today-explanation'].textContent, text);
+  assert.equal(parts['.today-year'].textContent, '1969');
+  assert.equal(parts['.today-source'].href, 'https://en.wikipedia.org/?curid=7');
+});
+
 test('after a failed load the browser asks again instead of settling on no data', async () => {
   const timers = [], responses = [{ok: false, status: 503}, {ok: true, json: async () => ({matches: {w7: {k: 'born', y: 1900}}, seeds: []})}];
   const c = vm.createContext({curLang: 'en', Date, fetch: async () => responses.shift(), setTimeout: fn => timers.push(fn), validReserveArticle: () => true,

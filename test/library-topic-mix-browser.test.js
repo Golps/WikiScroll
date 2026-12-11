@@ -167,7 +167,13 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   assert.equal(await run("document.querySelector('#todayDialog[open] .today-explanation')?.textContent"),todayText);
   assert.equal(await run("document.activeElement.id"),'todayClose');
-  const press=async(key,code)=>{for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code});};
+  // Chrome emits the native keypress for Enter only if the key carries its text.
+  const press=async(key,code)=>{
+    const event={key,code:key,windowsVirtualKeyCode:code};
+    if(key==='Enter')await send('Input.dispatchKeyEvent',{...event,type:'keyDown',text:'\r',unmodifiedText:'\r'});
+    else await send('Input.dispatchKeyEvent',{...event,type:'rawKeyDown'});
+    await send('Input.dispatchKeyEvent',{...event,type:'keyUp'});
+  };
   await press('Escape',27);
   await eventually(()=>run(`document.activeElement.matches('${article} button.today-badge')`),Boolean,'Return focus to the badge');
   await press('Enter',13);

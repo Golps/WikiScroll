@@ -21,19 +21,60 @@ jobs:
           package-manager-cache: false
       - name: Install pnpm
         run: npm install --global pnpm@11.25.0
-      - name: Resolve only Astro 7.5.1 with the repository package manager
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 64af8bed106b934714584bab79f84c4f04503f61
+          path: candidate
+          persist-credentials: false
+      - name: Fresh install of the exact two-file candidate
+        working-directory: candidate
         run: |
           set -euo pipefail
-          pnpm add --save-dev --save-exact --lockfile-only --ignore-scripts astro@7.5.1
-          git diff --check
-          # pnpm add can propose age exceptions for new releases. Keep the repository policy intact.
-          git diff --stat
-          git show HEAD:pnpm-workspace.yaml > pnpm-workspace.yaml
-          test "$(git diff --name-only | sort | xargs)" = "package.json pnpm-lock.yaml"
-          echo "LOCK_DIFF_START"
-          git diff --no-color --no-ext-diff --unified=0 -- package.json pnpm-lock.yaml
-          echo "LOCK_DIFF_END"
-          git hash-object package.json pnpm-lock.yaml
-          sha256sum package.json pnpm-lock.yaml
+          test "$(git rev-parse HEAD)" = "64af8bed106b934714584bab79f84c4f04503f61"
+          echo '3cebe22d8157afa354926fadcdf58c9e6e3861b544485a85b2774b17665bd441  package.json' | sha256sum --check
+          echo '6a41ad222310d1b7a09c6b00c499ad586651d453bb76aae44ee7551f483b7453  pnpm-lock.yaml' | sha256sum --check
           pnpm install --frozen-lockfile
-          git diff --exit-code -- pnpm-workspace.yaml
+          git diff --exit-code
+          node -e "require('node:assert/strict').equal(require('./node_modules/astro/package.json').version,'7.5.1')"
+      - name: Check the updated reader and Worker in Chrome
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          google-chrome --version
+          for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
+          pnpm check | tee "$RUNNER_TEMP/candidate.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/candidate.log"
+          git diff --exit-code
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7c97ee53339aa1f38d0490aef630db916f70da22
+          path: prior-reader
+          persist-credentials: false
+      - name: Compare static output against main on 7.4.14
+        run: |
+          set -euo pipefail
+          (cd prior-reader && pnpm install --frozen-lockfile && pnpm build)
+          diff -qr prior-reader/dist candidate/dist
+      - name: Reopen an existing offline library on the Astro-only update
+        run: |
+          set -euo pipefail
+          UPGRADE_DIST=candidate/dist node --test test/astro-update-offline.mjs | tee "$RUNNER_TEMP/profile.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/profile.log"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 019145f0a03184d0070e4c6f6fb445716a9e9991
+          path: reader-fixes
+          persist-credentials: false
+      - name: Test the same exact dependency files with the separate reader fixes
+        working-directory: reader-fixes
+        run: |
+          set -euo pipefail
+          cp ../candidate/package.json ../candidate/pnpm-lock.yaml .
+          pnpm install --frozen-lockfile
+          pnpm check | tee "$RUNNER_TEMP/combined.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/combined.log"
+      - name: Reopen an existing offline library with both changes
+        run: |
+          set -euo pipefail
+          UPGRADE_DIST=reader-fixes/dist node --test test/reader-update-offline.mjs | tee "$RUNNER_TEMP/combined-profile.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/combined-profile.log"

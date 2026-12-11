@@ -66,8 +66,8 @@ test('upgrade from main with an existing library and service worker', {skip:!chr
     const n=++id;const timer=setTimeout(()=>{pending.delete(n);reject(Error(method+' timed out'));},5000);
     pending.set(n,{resolve,reject,timer});ws.send(JSON.stringify({id:n,method,params}));
   });
-  const run=async expression=>{
-    const r=await send('Runtime.evaluate',{expression,returnByValue:true});
+  const run=async (expression,awaitPromise=false)=>{
+    const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise});
     if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);
     return r.result?.value;
   };
@@ -131,15 +131,16 @@ test('upgrade from main with an existing library and service worker', {skip:!chr
   assert.deepEqual(await openList(),[...prior.titles].reverse());
   const cacheName=async()=> (await readFile(join(root,'sw.js'),'utf8')).match(/const CACHE='([^']+)';/)[1];
   const oldCache=await cacheName();
-  await run("caches.keys().then(keys=>window.priorCaches=keys);void 0");
-  await eventually(()=>run("window.priorCaches"),keys=>keys?.includes(oldCache),'Old shell');
+  const cachesNow=()=>run("caches.keys()",true);
+  await eventually(cachesNow,keys=>keys?.includes(oldCache),'Old shell');
   root=resolve(process.env.UPGRADE_DIST);
   const newCache=await cacheName();
   assert.notEqual(oldCache,newCache);
   await run("navigator.serviceWorker.addEventListener('controllerchange',()=>window.updated=true,{once:true});navigator.serviceWorker.ready.then(r=>r.update()).catch(e=>window.failed=e.message);void 0");
   await eventually(()=>run("window.updated||window.failed"),ok=>ok===true,'New service worker takes control',20000);
-  await run("caches.keys().then(keys=>window.upgradedCaches=keys);void 0");
-  await eventually(()=>run("window.upgradedCaches"),keys=>keys?.includes(newCache)&&!keys.includes(oldCache),'Replace the old cache');
+  // A controller can change before activate finishes its cache cleanup.
+  await eventually(()=>run("navigator.serviceWorker.controller?.state"),state=>state==='activated','New controller activated',15000);
+  await eventually(cachesNow,keys=>keys?.includes(newCache)&&!keys.includes(oldCache),'Replace the old cache',15000);
   await send('Page.reload');
   await eventually(()=>run("document.readyState==='complete' && !!document.querySelector('script[src*=\"app.js?v=121\"]') && !window.updated && typeof liked!=='undefined' && liked.size===2"),Boolean,'New page loads existing library',15000);
   assert.deepEqual(await state(),prior);

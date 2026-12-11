@@ -118,7 +118,10 @@ jobs:
               echo "date=$date" >> "$GITHUB_OUTPUT"
               # A forced rebuild of a live dump gets its own folder: shards are cached
               # for a year, so changed cards must never reuse a published path.
-              if [ "${{ inputs.force }}" = "true" ]; then echo "build=$date-${{ github.run_number }}" >> "$GITHUB_OUTPUT"; else echo "build=$date" >> "$GITHUB_OUTPUT"; fi
+              if [ "${{ inputs.force }}" = "true" ]; then
+                # Re-running a forced job must also get a fresh immutable path.
+                printf 'build=%s-%s%04d\n' "$date" "${{ github.run_id }}" "${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+              else echo "build=$date" >> "$GITHUB_OUTPUT"; fi
               printf '%s\n' $files > "$RUNNER_TEMP/files.txt"
               echo "Dump $date: $(wc -l < "$RUNNER_TEMP/files.txt") files."
               exit 0

@@ -64,6 +64,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error('Not uploading: could not read a valid live or new manifest.');
     process.exit(1);
   }
+  // A transient failure in the early HEAD check may have let an already
+  // published dump reach this point. Shuffling it again would change the
+  // contents of immutable shard URLs, even if the file count is unchanged.
+  const published = live?.source?.cirrus || live?.build;
+  if (published && (published === (next.source?.cirrus || next.build) || (live.build && live.build === next.build))) {
+    console.error('Not uploading: this dump is already live. A forced rebuild needs a fresh path.');
+    process.exit(1);
+  }
   const reasons = shrunk(live, next);
   if (reasons.length) {
     console.error('Not uploading: the new build is much smaller than the live one, keeping the current library.\n' + reasons.join('\n') + '\nIf the smaller library is intended, run the workflow by hand with "force".');

@@ -42,7 +42,7 @@ test('the upload step stops before writing to R2 when any guard cannot be verifi
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r2-inventory-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   fs.mkdirSync(path.join(dir, 'library'));
-  fs.writeFileSync(path.join(dir, 'library/current.json'), '{"sets":{"wiki-en-3":55}}');
+  fs.writeFileSync(path.join(dir, 'library/current.json'), '{"build":"20261210","sets":{"wiki-en-3":55}}');
   fs.writeFileSync(path.join(dir, 'aws'), `#!/bin/bash
 set -eu
 if [[ "$1 $2" = "s3api list-objects-v2" ]]; then
@@ -54,7 +54,9 @@ elif [[ "$3" = "-" ]]; then
 elif [[ "$3" = */current.json ]]; then
   if [[ "$MODE" = denied ]]; then exit 1; fi
   if [[ "$MODE" = corrupt ]]; then echo '{' > "$4"; exit; fi
-  echo '{"sets":{"wiki-en-3":60}}' > "$4"
+  if [[ "$MODE" = live ]]; then echo '{"build":"20261210","sets":{"wiki-en-3":60}}' > "$4"; exit; fi
+  if [[ "$MODE" = rebuilt ]]; then echo '{"build":"20261210-42","source":{"cirrus":"20261210"},"sets":{"wiki-en-3":60}}' > "$4"; exit; fi
+  echo '{"build":"20261203","sets":{"wiki-en-3":60}}' > "$4"
 elif [[ "$3" = */writes-2026-12.json ]]; then
   if [[ "$MODE" = timeout ]]; then exit 1; fi
   echo '{"writes":12}'
@@ -74,7 +76,20 @@ fi
   };
   assert.deepEqual(run('first'), {status: 0, writes: 2001});
   assert.deepEqual(run('existing'), {status: 0, writes: 2013});
-  for (const args of [['unavailable'], ['timeout'], ['denied'], ['corrupt'], ['existing', '2012'], ['existing', '3000', '1']]) {
+  for (const args of [['live'], ['rebuilt'], ['unavailable'], ['timeout'], ['denied'], ['corrupt'], ['existing', '2012'], ['existing', '3000', '1']]) {
     assert.deepEqual(run(...args), {status: 1, writes: null}, args.join(' '));
   }
+});
+
+test('a rerun of a forced build uses another immutable path with a valid numeric suffix', () => {
+  const workflow = fs.readFileSync(new URL('../.github/workflows/card-library.yml', import.meta.url), 'utf8');
+  const format = workflow.split('\n').find(line => line.includes('printf \'build='));
+  const forced = attempt => {
+    const command = format.replace('${{ github.run_id }}','42').replace('${{ github.run_attempt }}',String(attempt));
+    const result = spawnSync('bash',['-c', 'set -eu\ndate=20261210 GITHUB_OUTPUT=/dev/stdout\n'+command], {encoding:'utf8'});
+    assert.equal(result.status,0);
+    assert.match(result.stdout.trim(),/^build=20261210-\d+$/);
+    return result.stdout.trim();
+  };
+  assert.notEqual(forced(1),forced(2));
 });

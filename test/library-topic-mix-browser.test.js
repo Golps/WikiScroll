@@ -28,7 +28,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   let fixtureScript='';
   const server=createServer(async(req,res)=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
-    const file=resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
+    const file=resolve(root,'.'+(pathname.endsWith('/')?pathname+'index.html':pathname));
     try{
       if(!file.startsWith(root+sep))throw Error('Not a static asset');
       let bytes=await readFile(file);
@@ -82,10 +82,13 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
     window.fetch=async (request,init)=>{
       const url=new URL(typeof request==='string'?request:request.url||request,location.href);
       if(url.hostname==='cards.wikiscroll.com'){
+        if(!navigator.onLine)throw new TypeError('Offline');
         const [,v,lang,base,set]=url.pathname.split('/');
         if(base==='current.json'){
           const names=[...topics.map(t=>'topic-'+lang+'-'+t+'-3'),'wiki-'+lang+'-3','how-'+lang];
-          return Response.json({v:1,base:'fixture/',build:'fixture',sets:Object.fromEntries(names.map(set=>[set,2]))});
+          const sets=Object.fromEntries(names.map(set=>[set,2]));
+          sets['how-'+lang+'-heritage']=1;
+          return Response.json({v:1,base:'fixture/',build:'fixture',tripStyles:2,sets});
         }
         seen.push(set);
         const topic=topics.find(t=>set.includes('-'+t+'-'))||'default',travel=set.startsWith('how-');
@@ -120,5 +123,24 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await eventually(titles,x=>x?.length>=8&&x.slice(0,8).every(s=>s.startsWith('zh/food/')),'Single-topic feed');
   await run("document.querySelector('#hBtn').click();");
   await eventually(()=>run("document.querySelectorAll('#feed .card.how[data-id]').length"),n=>n>=8,'Travel feed');
+  // A style can have only one shard. Revisit it after the whole first
+  // download completes, including the guides waiting in the queue.
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
+  await run("const form=document.querySelector('.travel-filters'); form.elements.style.value='heritage'; form.requestSubmit()");
+  const styleReady=()=>eventually(()=>run("wikiTestRequests.filter(s=>s==='how-zh-heritage').length+':'+!!document.querySelector('#feed .card.how[data-id]')+':'+travelExhausted"),x=>x?.endsWith(':true:true'),'One-shard style');
+  assert.equal(await styleReady(),'1:true:true');
+  await run("document.querySelector('#wBtn').click()");
+  await eventually(()=>run("document.querySelectorAll('#feed .card:not(.how)[data-id]').length"),n=>n>0,'Return to Wikipedia');
+  await run("document.querySelector('#hBtn').click()");
+  assert.equal(await styleReady(),'2:true:true');
+  // Save on a phone-sized page, then open the actual installed shell offline.
+  const saved=await run("const button=document.querySelector('#feed .card .acts button');button.click();JSON.parse(localStorage.ws_liked)[0].id");
+  assert.match(saved,/^zh:v[0-9]+$/);
+  await send('Network.setBypassServiceWorker',{bypass:false});
+  await run("navigator.serviceWorker.ready.then(()=>{window.shellReady=true});void 0");
+  await eventually(()=>run("window.shellReady"),Boolean,'Service worker activation',15000);
+  await send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+  await send('Page.reload');
+  await eventually(()=>run("!navigator.onLine && document.readyState==='complete' && typeof liked!=='undefined' && liked.has("+JSON.stringify(saved)+") && !!document.querySelector('link[rel=stylesheet]')?.sheet && typeof button==='undefined'"),Boolean,'Offline saved library and stylesheet',15000);
   assert.deepEqual(exceptions,[]);
 });

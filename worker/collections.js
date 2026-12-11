@@ -3,16 +3,21 @@ import {createWork} from './runtime.js';
 import {LANGS as languages} from './languages.js';
 export const encodeCollection=c=>btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(c)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// v1 links included untrusted titles and excerpts. Continue accepting them, but
+// keep all newly shared links independent of verified text and image lengths.
+const reference=({id,lang})=>({id,lang});
 export function decodeCollection(encoded) {
   if (!encoded || encoded.length>12000 || !/^[\w-]+$/.test(encoded)) throw Error('Invalid collection');
   const value=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0))));
-  if(value.v!==1 || typeof value.name!=='string' || !value.name.trim() || value.name.length>80 || !Array.isArray(value.items) || !value.items.length || value.items.length>30) throw Error('Invalid collection');
+  if(![1,2].includes(value?.v) || typeof value.name!=='string' || !value.name.trim() || value.name.length>80 || !Array.isArray(value.items) || !value.items.length || value.items.length>30) throw Error('Invalid collection');
   const seen=new Set();
   for(const a of value.items){
-    if(!/^[wv][1-9]\d{0,11}$/.test(a.id)||!languages.has(a.lang)||typeof a.title!=='string'||!a.title.trim()||a.title.length>160||typeof a.body!=='string'||a.body.length>240||seen.has(a.lang+a.id)) throw Error('Invalid article');
+    if(typeof a?.id!=='string'||!/^[wv][1-9]\d{0,11}$/.test(a.id)||!languages.has(a.lang)||seen.has(a.lang+a.id)) throw Error('Invalid article');
+    if(value.v===1&&(typeof a.title!=='string'||!a.title.trim()||a.title.length>160||typeof a.body!=='string'||a.body.length>240)) throw Error('Invalid article');
     seen.add(a.lang+a.id);
   }
-  return {v:1,name:value.name.trim(),items:value.items.map(({id,lang,title,body})=>({id,lang,title,body}))};
+  const items=value.v===2?value.items.map(reference):value.items.map(({id,lang,title,body})=>({id,lang,title,body}));
+  return {v:value.v,name:value.name.trim(),items};
 }
 
 export async function collectionResponse(request,ctx,env,work=createWork(env,ctx)){
@@ -31,7 +36,7 @@ export async function collectionResponse(request,ctx,env,work=createWork(env,ctx
   console.warn('Collection verification:',error.message);return new Response('These articles cannot be verified right now. Please retry shortly.',{status:503,headers:{'Retry-After':String(work.retrySeconds()),'Cache-Control':'no-store'}});}
  if(u.pathname==='/api/collection')return Response.json(c,{headers:{'Cache-Control':'no-store'}});
  const omitted=c.omitted|0;
- encoded=encodeCollection({v:1,name:c.name,items:c.items});
+ encoded=encodeCollection({v:2,name:c.name,items:c.items.map(reference)});
  const canonical='https://wikiscroll.com/collection?c='+encoded, image='https://wikiscroll.com/collection.png?v=46&c='+encoded;
 
  const description=`${c.items.length} articles to explore: ${c.items.slice(0,3).map(a=>a.title).join(', ').replace(/\s*—\s*/g, ', ')}${c.items.length>3?', and more.':'.'}`.slice(0,300);

@@ -184,7 +184,7 @@ Every asynchronous step records the generation it started in and checks it again
 
 *`worker/collections.js`, `worker/verified.js`, `worker/index.js`: `renderUnfurl`*
 
-A shared collection is a base64url snapshot in the link: a name and up to 30 article IDs. Before it's used, the Worker applies these checks:
+A shared collection is a base64url snapshot in the link: a name and up to 30 article IDs with language codes. The Worker accepts older links with titles and excerpts, and generates compact links using only the references when a reader saves a copy. Before it's used, the Worker applies these checks:
 
 1. **Strict decoding.** At most 12,000 characters, a name of at most 80 characters, and 1 to 30 unique items. Each ID must match `^[wv][1-9]\d{0,11}$` and use a supported language. Any other properties are dropped.
 2. **Verification.** Metadata is fetched in groups of five from each Wikimedia edition. Up to three upstream calls run concurrently; verified progress is cached for the selection. Only articles in the main namespace are accepted, and images only from `upload.wikimedia.org` or `thumb.wikimedia.org`. If Wikimedia doesn't answer for an article, the page returns `503` instead of showing the text from the link. An article Wikimedia answers for but no longer has (deleted, or moved out of the main namespace) is left out, and the page says how many are missing; a collection with none left returns `404`.

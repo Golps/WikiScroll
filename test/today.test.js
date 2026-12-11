@@ -80,7 +80,7 @@ const todaySection = app.slice(app.indexOf('// ── ON THIS DAY'), app.indexOf
 function client({random, topics = [], depth = 3, mode = 'wiki', help = false}) {
   const store = {};
   const c = vm.createContext({curMode: mode, curLang: 'en', depthLevel: depth, curTopics: new Set(topics), helpOnly: () => help,
-    articles: [{id: 'w90'}, {id: 'w91'}, {id: 'w92'}], feedSeen: new Set(), shuffled: a => [...a], lsGet: k => store[k] ?? null, lsSet: (k, v) => { store[k] = v; },
+    articles: [{id: 'w90'}, {id: 'w91'}, {id: 'w92'}], feedSeen: new Set(), hiddenMature: a => a.mature === 1, shuffled: a => [...a], lsGet: k => store[k] ?? null, lsSet: (k, v) => { store[k] = v; },
     Math: Object.assign(Object.create(Math), {random}), Date, fetch: () => new Promise(() => {}), setTimeout, validReserveArticle: () => true});
   vm.runInContext(todaySection + `;todayInfo={md:monthDay(),lang:'en',matches:{w7:{k:'born',y:1900}},seeds:[{id:'w7',title:'Seed'},{id:'w8',title:'Seed two'}]};`, c);
   const run = n => vm.runInContext(`withTodaySurprises(Array.from({length:${n}},(_,i)=>({id:'w'+(1000+i)})))`, c).map(a => a.id);
@@ -106,6 +106,13 @@ test('surprises roll per card: never before the minimum gap, never twice in a ro
   const ids = run(40);
   const positions = ids.map((id, i) => ['w7', 'w8'].includes(id) ? i : -1).filter(i => i >= 0);
   assert.deepEqual([...positions], [9, 20], 'with a guaranteed roll, surprises land exactly at the minimum gap');
+});
+
+test('a surprise rechecks eligibility when a preference changed after loading', () => {
+  const {c, run, store} = client({random: () => 0});
+  vm.runInContext('todayInfo.seeds[0].mature = 1', c);
+  assert.equal(run(10)[9], 'w8');
+  assert.deepEqual([...store.ws_today_shown.ids], ['w8']);
 });
 
 test('a failed roll inserts nothing, and each surprise appears once per day', () => {

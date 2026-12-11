@@ -1,4 +1,7 @@
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {LANGS} from '../worker/languages.js';
 import assert from 'node:assert/strict';
 import {decodeCollection,collectionResponse} from '../worker/collections.js';
 const c={v:1,name:'A curious weekend',items:[{id:'w123',lang:'en',title:'Mountains & sea',body:'A place to explore.'}]};
@@ -30,7 +33,7 @@ async function withWikimedia(source,run){
  const oldFetch=globalThis.fetch,oldCaches=globalThis.caches,store=edgeCache();
  globalThis.fetch=source.fetcher;globalThis.caches=store;
  const tasks=[],ctx={waitUntil:p=>tasks.push(p)},env={WORK_LIMIT:{limit:async()=>({success:true})}};
- try{return await run(path=>collectionResponse(new Request('https://wikiscroll.com'+path+'?c='+encode(shared)),ctx,env),async()=>{await Promise.all(tasks);});}
+ try{return await run((path,code=encode(shared))=>collectionResponse(new Request('https://wikiscroll.com'+path+'?c='+code),ctx,env),async()=>{await Promise.all(tasks);});}
  finally{globalThis.fetch=oldFetch;globalThis.caches=oldCaches;}
 }
 test('a collection with a deleted article shows the rest and says one is missing',async()=>{
@@ -41,7 +44,7 @@ test('a collection with a deleted article shows the rest and says one is missing
   assert.match(html,/Alder/);assert.match(html,/Cedar/);assert.doesNotMatch(html,/Supplied/);
   assert.match(html,/2 DISCOVERIES/);assert.match(html,/One article from this list is no longer on Wikipedia or Wikivoyage and is not shown\./);
   const link=html.match(/importCollection=([\w-]+)/)[1];
-  assert.deepEqual(decodeCollection(link).items.map(a=>a.id),['w11','w33'],'the saved copy holds only the articles shown');
+  assert.deepEqual(decodeCollection(link),{v:2,name:shared.name,items:[{id:'w11',lang:'en'},{id:'w33',lang:'en'}]},'old links produce a compact import for just the remaining articles');
   const before=source.calls.length;
   const data=await (await get('/api/collection')).json();await settle();
   assert.deepEqual(data.items.map(a=>a.id),['w11','w33']);assert.equal(data.omitted,1);
@@ -69,4 +72,48 @@ test('a collection whose every article is gone answers 404, and an unanswered lo
   const response=await get('/collection');await settle();
   assert.equal(response.status,503);assert.ok(response.headers.has('Retry-After'));
  });
+});
+
+test('a 30-article multilingual collection shares, previews and imports using only its name and references',async()=>{
+ const name='世界の発見'.repeat(16);
+ const items=[...LANGS].flatMap(lang=>[{id:'w123',lang},{id:lang==='en'?'v456':'w456',lang}]);
+ const liked=new Map(items.map(({id,lang})=>{
+  const key=lang==='en'?id:lang+':'+id;
+  return [key,{id:key,title:'Saved title',body:'本'.repeat(240),url:'https://'+lang+(id[0]==='v'?'.wikivoyage.org/':'.wikipedia.org/')}];
+ }));
+ const features=readFileSync(new URL('../public/features.js',import.meta.url),'utf8');
+ const box={replaceChildren(){},append(...nodes){this.preview=nodes.find(node=>node.href);}};
+ const document={getElementById:()=>box,createElement:()=>({})};
+ runInNewContext(features.slice(0,features.indexOf('\n}',features.indexOf('function renderCollectionShare('))+2)+'\nrenderCollectionShare();',{
+  document,activeCollection:0,collections:[{name,ids:[...liked.keys()]}],liked,
+  URL,TextEncoder,btoa,wireId:key=>key.split(':').at(-1),
+ });
+ assert.ok(box.preview,'the reader must offer the full collection for sharing');
+ const code=new URL(box.preview.href,'https://wikiscroll.com').searchParams.get('c');
+ assert.deepEqual(JSON.parse(Buffer.from(code,'base64url')),{v:2,name,items});
+ const sourcePage=id=>({...page(id,'Verified '+id),extract:'文'.repeat(240),thumbnail:{source:'https://upload.wikimedia.org/'+('x'.repeat(150))+'.jpg'}});
+ await withWikimedia(wikimedia({123:sourcePage(123),456:sourcePage(456)}),async(get,settle)=>{
+  const response=await get('/collection',code);await settle();
+  assert.equal(response.status,200);const html=await response.text();
+  assert.match(html,/30 DISCOVERIES/);
+  assert.ok(html.includes('rel="canonical" href="https://wikiscroll.com/collection?c='+code+'"'));
+  assert.equal(html.match(/collection\.png\?v=\d+&amp;c=([\w-]+)/)[1],code);
+  const link=html.match(/importCollection=([\w-]+)/)[1];
+  assert.equal(link,code,'verified titles, excerpts and image URLs must not inflate the import link');
+  const imported=await get('/api/collection',link);await settle();
+  assert.equal(imported.status,200);const data=await imported.json();
+  assert.deepEqual(data.items.map(({id,lang})=>({id,lang})),items);
+  assert.ok(data.items.every(a=>a.title.startsWith('Verified ')&&a.body.length===240&&a.img));
+ });
+});
+
+test('compact links enforce the same edition, page ID, size and uniqueness limits',()=>{
+ const item={id:'w123',lang:'en'};
+ const snapshot={v:2,name:'A list',items:[item]};
+ for(const items of [[],[item,item],[{...item,lang:'zz'}],[{...item,id:'w0'}],Array.from({length:31},(_,i)=>({...item,id:'w'+(i+1)}))]){
+  assert.throws(()=>decodeCollection(encode({...snapshot,items})));
+ }
+ assert.throws(()=>decodeCollection(encode({...snapshot,v:3})));
+ assert.throws(()=>decodeCollection(encode({...snapshot,v:1})));
+ assert.deepEqual(decodeCollection(encode({...snapshot,items:[{...item,title:'Ignored',body:'Ignored'}]})),snapshot);
 });

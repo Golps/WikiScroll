@@ -43,7 +43,7 @@ test('Hebrew is optional, translates controls, and returns to English',()=>{
 
 test('messages shown after an action are translated in every language, including collection names and counts',()=>{
  const w=harness(),api=w.WSI18n,langs=Object.keys(w.WS_TRANSLATIONS);
- const messages=['Link copied!','✨ Feed refreshed','📎 Opened shared article','Could not share. Open the article to copy its link.','Collection deleted',
+ const messages=['Could not save changes. Device storage is full or unavailable. Try again.','Enter one to three places separated by commas.','Link copied!','✨ Feed refreshed','📎 Opened shared article','Could not share. Open the article to copy its link.','Collection deleted',
   'No articles in this collection yet. Add some from the "All" tab.',"Swipe right or press Save to keep articles here. They'll be available offline too.",
   'Articles you view will appear here so you can find them again.','Waiting for Wikipedia','Waiting for Wikivoyage','We’ll retry automatically.','Your saved articles are still available.',
   "You're offline. Reconnect and try again. Your saved articles are still available.",

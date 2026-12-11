@@ -58,6 +58,8 @@ Topic feeds sample 6 random branches of a topic's category tree, go down 2 or 3 
 
 Live sampling never uses likes, saves or history. Apart from the ephemeral opening draw and batch slot, the browser sends only the settings it displays; `test/randomness.test.js` checks that reader actions do not personalize live discovery or its requests. The offline startup fallback orders cached cards on the device to avoid reopening a recently read card when an unread one is available; that history is never sent to the server. Filtered travel retains its destination-aware pagination rather than skipping guides to manufacture uniqueness.
 
+**On this day.** The Worker samples up to 120 distinct eligible pages across the full daily list. Each candidate has the same chance of inclusion. Deaths can still receive a badge but never become surprise cards. A badge matches the page ID and edition. When present, its explanation comes from the same Wikimedia entry and is limited to 240 Unicode code points. Opening it makes no request. Older responses without text still produce a label.
+
 ## 3. Depth from real readership
 
 *`worker/pageviews.js`, `worker/vital.js`, `worker/index.js`: `selectArticles`*
@@ -183,6 +185,8 @@ Every asynchronous step records the generation it started in and checks it again
 ## 8. Shared links and collections
 
 *`worker/collections.js`, `worker/verified.js`, `worker/index.js`: `renderUnfurl`*
+
+An article link opens the requested Wikimedia edition and page ID. A missing language means English. When live resolution fails, the reader checks the matching save, allowing up to two seconds for IndexedDB to load. A missing copy leaves the reader on a retry screen until they choose to retry or continue. A shared card stays out of the normal feed reserve, even when it is the only card visible offline.
 
 A shared collection is a base64url snapshot in the link: a name and up to 30 article IDs with language codes. The Worker accepts older links with titles and excerpts, and generates compact links using only the references when a reader saves a copy. Before it's used, the Worker applies these checks:
 

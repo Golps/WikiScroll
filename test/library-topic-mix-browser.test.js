@@ -47,9 +47,10 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   t.after(async()=>{if(child.exitCode===null&&!launchError){child.kill();await Promise.race([once(child,'exit'),sleep(2000)]);}await rm(profile,{recursive:true,force:true,maxRetries:4});});
   const targets=await eventually(async()=>{
     if(launchError)throw launchError;
+    if(child.exitCode!==null||child.signalCode)throw Error('Chrome exited during startup ('+(child.signalCode||child.exitCode)+')');
     const port=(await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0];
     return (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
-  },x=>Array.isArray(x)&&x.some(p=>p.type==='page'),'Chrome startup',12000);
+  },x=>Array.isArray(x)&&x.some(p=>p.type==='page'),'Chrome startup',20000);
   const ws=new WebSocket(targets.find(p=>p.type==='page').webSocketDebuggerUrl);
   t.after(()=>ws.close());
   await once(ws,'open');
@@ -74,6 +75,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await send('Network.enable');
   await send('Network.setBypassServiceWorker',{bypass:true});
   // Serve fixture shards inside a clean browser. No live API calls or writes.
+  const todayText='The city opened its first public library on this date.';
   fixtureScript=`(()=>{
     const topics=${JSON.stringify(topics)},editions=${JSON.stringify(editions)};
     const fetchReal=window.fetch.bind(window);
@@ -81,6 +83,15 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
     window.wikiTestRequests=seen;
     window.fetch=async (request,init)=>{
       const url=new URL(typeof request==='string'?request:request.url||request,location.href);
+      if(url.origin===location.origin&&url.pathname==='/api/today'&&url.searchParams.get('lang')==='es'&&navigator.onLine){
+        return Response.json({matches:{w123:{k:'event',y:1901,text:${JSON.stringify(todayText)}}},seeds:[]});
+      }
+      if(['es.wikipedia.org','fr.wikipedia.org'].includes(url.hostname)&&url.pathname==='/w/api.php'&&url.searchParams.get('pageids')==='123'){
+        if(!navigator.onLine)throw new TypeError('Offline');
+        const lang=url.hostname.split('.')[0];
+        return Response.json({query:{pages:{123:{pageid:123,ns:0,title:lang+' shared article',
+          extract:'A shared article with enough text to read offline.',fullurl:url.origin+'/wiki/Shared'}}}});
+      }
       if(url.hostname==='cards.wikiscroll.com'){
         if(!navigator.onLine)throw new TypeError('Offline');
         const [,v,lang,base,set]=url.pathname.split('/');
@@ -139,8 +150,55 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await send('Network.setBypassServiceWorker',{bypass:false});
   await run("navigator.serviceWorker.ready.then(()=>{window.shellReady=true});void 0");
   await eventually(()=>run("window.shellReady"),Boolean,'Service worker activation',15000);
-  await send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+  const setOffline=offline=>send('Network.emulateNetworkConditions',{offline,latency:0,downloadThroughput:0,uploadThroughput:0});
+  await setOffline(true);
   await send('Page.reload');
   await eventually(()=>run("!navigator.onLine && document.readyState==='complete' && typeof liked!=='undefined' && liked.has("+JSON.stringify(saved)+") && !!document.querySelector('link[rel=stylesheet]')?.sheet && typeof button==='undefined'"),Boolean,'Offline saved library and stylesheet',15000);
+  // Open and save a shared article using the installed shell on a phone.
+  const shared=lang=>send('Page.navigate',{url:origin+'/?a=w123&lang='+lang});
+  const article='#feed .card[data-id=w123]';
+  await setOffline(false);
+  await shared('es');
+  await eventually(()=>run(`!!document.querySelector('${article} button.today-badge[aria-haspopup=dialog]')`),Boolean,'Today badge on the shared article');
+  const point=await eventually(()=>run(`(()=>{
+    const badge=document.querySelector('${article} button.today-badge');
+    const rect=badge.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+    return Number(getComputedStyle(badge).opacity)===1 && badge.contains(document.elementFromPoint(x,y)) && {x,y};
+  })()`),Boolean,'Visible and clickable anniversary badge');
+  for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+  assert.equal(await run("document.querySelector('#todayDialog[open] .today-explanation')?.textContent"),todayText);
+  assert.equal(await run("document.activeElement.id"),'todayClose');
+  // Chrome emits the native keypress for Enter only if the key carries its text.
+  const press=async(key,code)=>{
+    const event={key,code:key,windowsVirtualKeyCode:code};
+    if(key==='Enter')await send('Input.dispatchKeyEvent',{...event,type:'keyDown',text:'\r',unmodifiedText:'\r'});
+    else await send('Input.dispatchKeyEvent',{...event,type:'rawKeyDown'});
+    await send('Input.dispatchKeyEvent',{...event,type:'keyUp'});
+  };
+  await press('Escape',27);
+  await eventually(()=>run(`document.activeElement.matches('${article} button.today-badge')`),Boolean,'Return focus to the badge');
+  await press('Enter',13);
+  await eventually(()=>run("document.querySelector('#todayDialog').open"),Boolean,'Reopen by keyboard');
+  await run("document.querySelector('#todayDialog button').click()");
+  await eventually(()=>run("document.querySelector('#todayDialog').open"),open=>open===false,'Today explanation dismissed');
+  await run(`document.querySelector('${article} .acts button').click()`);
+  await eventually(()=>run("JSON.parse(localStorage.ws_liked).some(a=>a.id==='es:w123')"),Boolean,'Spanish article saved');
+
+  // A page ID from another edition must not open this Spanish copy.
+  await setOffline(true);
+  await shared('fr');
+  await eventually(()=>run("!navigator.onLine && !!document.querySelector('.shared-error .shared-retry')"),Boolean,'Retry for a missing French article');
+  assert.deepEqual(await titles(),[]);
+  await setOffline(false);
+  await eventually(()=>run('navigator.onLine'),Boolean,'Back online');
+  await run("document.querySelector('.shared-error .shared-retry').click()");
+  await eventually(titles,x=>x?.[0]==='fr shared article','Retry in the requested edition');
+  assert.equal(await run("!!document.querySelector('.shared-error')"),false);
+
+  await setOffline(true);
+  await shared('es');
+  await eventually(titles,x=>x?.[0]==='es shared article','Exact saved article offline');
+  assert.ok(await run(`!navigator.onLine && !!document.querySelector('${article} .acts .liked')`));
+  assert.equal(await run(`document.querySelector('${article} .art-body').textContent`),'A shared article with enough text to read offline.');
   assert.deepEqual(exceptions,[]);
 });

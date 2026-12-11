@@ -280,7 +280,7 @@ async function handle(request,env,ctx,work) {
         const lang=voyageLang(requested);
         // Many readers ask for the same destination and style: complete result
         // pages are shared from the edge cache for an hour, before any upstream work.
-        const key=new Request(`${url.origin}/api/travel?v=12&lang=${lang}&place=${encodeURIComponent(places.map(fold).join('|'))}&style=${style}&offset=${cursor.map(c=>c??'-').join('.')}`),cache=work.cache;
+        const key=new Request(`${url.origin}/api/travel?v=13&lang=${lang}&place=${encodeURIComponent(places.map(fold).join('|'))}&style=${style}&offset=${cursor.map(c=>c??'-').join('.')}`),cache=work.cache;
         expireJobs(travelPending);
         try{const hit=await cache?.match(key);if(hit)return json(await hit.json(),200,{'X-Cache':'HIT'});}catch{}
         if(travelPending.has(key.url))return replay(await travelPending.get(key.url));
@@ -303,7 +303,7 @@ async function handle(request,env,ctx,work) {
         const identityTask=(async()=>{
           if(!places.length)return new Map();
           const identities=await placesResolver.resolve(lang,places,upstream);
-          await placesResolver.annotate(lang,found,new Set([...identities.values()].filter(Boolean)),upstream);
+          if(![...identities.values()].includes('ambiguous'))await placesResolver.annotate(lang,found,new Set([...identities.values()].filter(Boolean)),upstream);
           return identities;
         })();
         // Guides whose introduction misses the budget are left out of this page.
@@ -317,6 +317,8 @@ async function handle(request,env,ctx,work) {
         const preparation=Promise.all([texts,identityTask,pictures]);work.keep(preparation);
         await within(preparation,Math.max(0,TRAVEL_BUDGET_MS-(Date.now()-started)));
         const identities=await within(identityTask,0)||new Map();
+        const ambiguous=places.find(place=>identities.get(place)==='ambiguous');
+        if(ambiguous)return json({articles:[],next:null,ambiguous},200,{'X-Cache':'MISS'});
         // Keep guides that are about the place: named in the title or introduction.
         const ready=searches.map(s=>s.pages.filter(p=>{
           if(p.voyageImagePending||!guideReadable(strip(p.extract)))return false;

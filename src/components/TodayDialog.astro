@@ -1,0 +1,12 @@
+---
+import CloseIcon from "./CloseIcon.astro";
+---
+<dialog id="todayDialog" class="source-dialog today-dialog" aria-labelledby="todayEvent todayTitle" aria-describedby="todayExplanation" data-nosnippet>
+  <form method="dialog">
+    <button type="submit" id="todayClose" class="modal-close" aria-label="Close"><CloseIcon /></button>
+  </form>
+  <div id="todayEvent"><span class="today-label"></span><span class="today-year" hidden></span></div>
+  <h2 id="todayTitle" dir="auto"></h2>
+  <p id="todayExplanation" class="today-explanation" dir="auto"></p>
+  <a class="today-source" target="_blank" rel="noopener">Wikipedia <span aria-hidden="true">↗</span></a>
+</dialog>

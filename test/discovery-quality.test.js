@@ -29,16 +29,16 @@ test('category labels follow the head noun of the short description', () => {
 });
 
 function deepLink(search, pages) {
-  const requests = [], toasts = [];
-  const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],
-    URLSearchParams, AbortSignal, console,
+  const requests = [];
+  const c = vm.createContext({URL, AbortController, setTimeout, clearTimeout,
+    navigator: {onLine: true}, fillGeneration: 0, supplyControllers: new Set(),
+    liked: new Map(), savedReady: Promise.resolve(),
     LANGS: [{c: 'en'}, {c: 'fr'}, {c: 'de'}], curLang: 'de',
-    window: {location: {search, pathname: '/'}, history: {replaceState() {}}},
-    stripHtml: s => String(s || '').replace(/<[^>]+>/g, ''), toast: m => toasts.push(m),
+    stripHtml: s => String(s || '').replace(/<[^>]+>/g, ''),
     fetch: async url => { requests.push(new URL(url)); return Response.json({query: {pages}}); },
   });
-  vm.runInContext(slice('async function resolveDeepLink()', 'async function boot()'), c);
-  return {run: () => c.resolveDeepLink(), requests};
+  vm.runInContext(slice('async function resolveDeepLink(', 'async function boot()'), c);
+  return {run: async () => (await c.resolveDeepLink(new URLSearchParams(search), 0))?.article ?? null, requests};
 }
 test('shared links without a language resolve on English Wikipedia, not the reader language', async () => {
   const h = deepLink('?a=w12288061', {12288061: {pageid: 12288061, ns: 0, title: 'Adalrich, Duke of Alsace', extract: 'Adalrich was the Duke of Alsace and founder of the Etichonids.', description: 'Frankish duke'}});

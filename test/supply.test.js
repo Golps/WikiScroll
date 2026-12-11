@@ -40,7 +40,7 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
   const hint={style:{}}, spinner={remove(){}};
   const context = vm.createContext({
     console, Date, URLSearchParams, AbortController, shuffled:items=>[...items],
-    history:[],savedKey:a=>new URL(a.url).hostname+'|'+a.id,
+    history:[],_viewedIds:new Set(),savedKey:a=>new URL(a.url).hostname+'|'+a.id,
     Image:class {},
     navigator:{onLine:true},
     window:{addEventListener(){}},
@@ -213,6 +213,32 @@ test('offline startup reshuffles the exact reserve and puts recently unread card
   assert.equal(h.state().articles[0],'w24');
   assert.equal(h.state().queue.at(-1),'w25');
   assert.equal(h.starterRequests,0);assert.equal(h.state().articles.length+h.state().queue.length,25);
+});
+
+test('an offline shared opening preserves the existing reserve in the reader’s own edition',async()=>{
+  const h=harness();
+  h.change("curLang='es'");
+  const spanish=batch(16).map(a=>({...a,url:a.url.replace('en.wikipedia','es.wikipedia')}));
+  h.add(spanish);h.persist();
+  h.change('pendingDeepGeneration=fillGeneration');
+  h.context.navigator.onLine=false;
+  Object.assign(h.context,{toast(){},resolveDeepLink:async()=>({article:article(80),saved:true})});
+  h.run(source.slice(source.indexOf('async function openSharedArticle('),source.indexOf('async function sharedPage(')));
+  await h.run('openSharedArticle({},fillGeneration)');
+  assert.deepEqual(h.state().articles,['w80']);
+  h.persist();
+  assert.equal(h.run('restoreFeedReserve().length'),16,'a shared card alone never replaces the reserve');
+  const restore=async()=>{
+    const pending=h.run('startStartupFallback(fillGeneration)');
+    await h.fire(0);await pending;
+    h.persist();
+  };
+  await restore();
+  assert.deepEqual(h.state().articles.slice(0,2),['w80','w1']);
+  h.change('');
+  await restore();
+  assert.deepEqual([...h.state().articles,...h.state().queue],spanish.map(a=>a.id));
+  assert.ok(h.run("restoreFeedReserve().every(a=>a.url.startsWith('https://es.wikipedia.org/'))"));
 });
 
 test('a delayed starter response cannot enter a switched feed or replace live cards',async()=>{
@@ -463,6 +489,30 @@ const PLACES=placeIndex({
   cards:new Map([[2,guide(2,'Kyoto',['heritage'])],[3,guide(3,'Osaka',['city'])],[5,guide(5,'Florence',['heritage'])]]),
 },()=>0).files;
 
+test('a bare alias cannot pick the larger region and a qualified search keeps its guides',async()=>{
+  const titles=new Map([[1,'Georgia (country)'],[2,'Georgia (U.S. state)'],[3,'Tbilisi'],[4,'Atlanta'],[5,'Savannah']]);
+  const parents=new Map([[3,1],[4,2],[5,2]]);
+  const cards=new Map([3,4,5].map(id=>[id,guide(id,titles.get(id),['heritage'])]));
+  const {files}=placeIndex({titles,parents,cards});
+  const h=harness({librarySets:LIBRARY_SETS,places:files});
+  h.run('let travelInvalid=false;');
+  const ask=async place=>{
+    h.context.place=place;
+    h.change("curMode='how';travelInvalid=false;travelExhausted=false;travelFilters={place,style:'heritage'};");
+    return h.run('fetchLibraryTravel(fillGeneration)');
+  };
+  assert.deepEqual([...await ask('Georgia')],[]);
+  assert.equal(h.run('travelExhausted&&travelInvalid.name'),'Georgia');
+  assert.deepEqual([...h.run('travelInvalid.choices')],['Georgia (U.S. state)','Georgia (country)']);
+  assert.deepEqual([...await ask('Georgia (country)')].map(a=>a.title),['Tbilisi']);
+  assert.deepEqual([...await ask('Georgia (U.S. state)')].map(a=>a.title).sort(),['Atlanta','Savannah']);
+  files[0].georgia=files[0]['georgia (u.s. state)'];
+  assert.equal(await ask('Georgia'),null,'an old guess falls back to live search');
+  titles.set(6,'Georgia');cards.set(6,guide(6,'Georgia'));
+  const exact=placeIndex({titles,parents,cards}).files[0].georgia;
+  assert.deepEqual(exact.cards.map(a=>a.title),['Georgia'],'an exact bare title wins');
+});
+
 test('the place index stands in for travel search, alternating between places', async () => {
   const h=harness({librarySets:LIBRARY_SETS,places:PLACES});
   h.change("curMode='how';travelFilters={place:'Japan or Tuscany',style:''};");
@@ -636,4 +686,137 @@ test('places take turns among eligible guides even with different style matches 
   h.change("curMode='how';travelFilters={place:'Japan, Tuscany',style:'heritage'};");
   const cards=await h.run('fetchLibraryTravel(fillGeneration)');
   assert.deepEqual([...cards].map(a=>a.title),['Kyoto','Florence','Nara','Pisa']);
+});
+
+// An indexed place and an unknown one share a feed, not a live cursor.
+function mixedPlaces(live,place='Japan, Netherlands',index={}){
+  const places=[{japan:{cards:[guide(1,'Kyoto',['heritage']),guide(2,'Nara',['heritage'])]},...index}];
+  const h=harness({librarySets:LIBRARY_SETS,places});
+  h.change("curMode='how';travelFilters={style:'heritage',place:"+JSON.stringify(place)+"};");
+  const features=fs.readFileSync(new URL('../public/features.js',import.meta.url),'utf8');
+  h.run("let travelInvalid=false, travelOffset=0;"+features.slice(features.indexOf('const travelFromLibrary='),features.indexOf('// When a travel filter runs out')));
+  const get=h.context.fetch;
+  h.context.fetch=async(url,options)=>url.startsWith('/api/travel?')?live(new URL(url,'https://example.invalid').searchParams,options):get(url,options);
+  h.next=async()=>{
+    const cards=await h.run('fetchFilteredTravel()');
+    h.add(cards);
+    return Array.from(cards,a=>a.title);
+  };
+  return h;
+}
+
+test('a mixed search pages only the missing destination, taking turns and skipping repeats',async()=>{
+  const queries=[];
+  const h=mixedPlaces(params=>{
+    queries.push([params.get('place'),params.get('style'),params.get('offset')]);
+    return params.get('offset')==='0'
+      ? Response.json({articles:[guide(1,'Kyoto'),guide(3,'Amsterdam')],next:30})
+      : Response.json({articles:[guide(3,'Amsterdam'),guide(4,'Delft')],next:null});
+  });
+  const first=await h.next();
+  assert.equal(h.run('travelExhausted'),false);
+  assert.deepEqual([...first,...await h.next()],['Kyoto','Amsterdam','Nara','Delft']);
+  assert.deepEqual(queries,[['Netherlands','heritage','0'],['Netherlands','heritage','30']]);
+  assert.equal(h.run('travelExhausted'),true);
+});
+
+test('one unsafe alias from an old index never discards other indexed places',async()=>{
+  const queries=[];
+  const h=mixedPlaces(params=>{
+    queries.push(params.get('place'));
+    return Response.json({articles:[],next:null});
+  },'Japan, Georgia',{georgia:{title:'Georgia (U.S. state)',cards:[guide(6,'Atlanta',['heritage'])]}});
+  assert.deepEqual(await h.next(),['Kyoto','Nara']);
+  assert.deepEqual(queries,['Georgia']);
+  assert.equal(h.run('travelExhausted'),true);
+});
+
+test('a partial live page gets another turn before draining the indexed destination',async()=>{
+  let calls=0;
+  const h=mixedPlaces(()=>Response.json(++calls===1?{articles:[guide(3,'Amsterdam')],retry:0,next:null}
+    :{articles:[guide(3,'Amsterdam'),guide(4,'Delft')],next:null}),
+    'Japan, Netherlands',{japan:{cards:['Kyoto','Nara','Osaka','Tokyo'].map((name,i)=>guide(i+10,name,['heritage']))}});
+  assert.deepEqual(await h.next(),['Kyoto','Amsterdam','Nara']);
+  h.run('libraryTravel.rows[1].retryAt=Date.now()+60000;');
+  assert.deepEqual(await h.next(),[]);
+  assert.equal(calls,1);
+  h.run('libraryTravel.rows[1].retryAt=0;');
+  assert.deepEqual(await h.next(),['Delft','Osaka','Tokyo']);
+  assert.equal(h.run('travelExhausted'),true);
+});
+
+test('choosing a qualified guide preserves the other destination and the trip style',async()=>{
+  const names=['Georgia (country)','Georgia (U.S. state)'];
+  const h=mixedPlaces(()=>assert.fail('no live request needed'),'Japan, Georgia',{georgia:{choices:names}});
+  assert.deepEqual(await h.next(),[]);
+  const buttons=[],feed={querySelector:()=>null,appendChild(){}};
+  const fields={'.err-ttl':{},'.err-msg':{},'.travel-end-filter':{append(){}},'.travel-end-actions':{append:b=>buttons.push(b)}};
+  let reset=0;
+  Object.assign(h.context,{document:{getElementById:()=>feed,createElement:()=>({querySelector:k=>fields[k]})},
+    uiIcon:()=>'',openTravelFilters(){},syncTravel(){},resetFeed(){reset++;}});
+  const features=fs.readFileSync(new URL('../public/features.js',import.meta.url),'utf8');
+  h.run(features.slice(features.indexOf('const TRAVEL_STYLE_LABELS='),features.indexOf('function continueTravel(')));
+  h.run('showTravelEnd()');
+  assert.deepEqual(buttons.map(b=>b.textContent),[...names,'Change filters']);
+  buttons[1].onclick();
+  assert.equal(reset,1);
+  assert.deepEqual(JSON.parse(h.storage.get('ws_travel_filters')),{place:'Japan, Georgia (U.S. state)',style:'heritage'});
+});
+
+test('an indexed empty destination is not searched again',async()=>{
+  let calls=0;
+  const h=mixedPlaces(()=>{calls++;},'Japan, Netherlands',{netherlands:{cards:[]}});
+  assert.deepEqual(await h.next(),['Kyoto','Nara']);
+  assert.equal(h.run('travelExhausted'),true);
+  assert.equal(calls,0);
+});
+
+test('a cooldown leaves the indexed result usable and the missing place retryable',async()=>{
+  let calls=0;
+  const h=mixedPlaces(()=>++calls===1?new Response('',{status:429,headers:{'Retry-After':'60'}})
+    :Response.json({articles:[guide(3,'Amsterdam')],next:null}));
+  const first=await h.next();
+  assert.equal(first[0],'Kyoto');
+  assert.equal(h.run('travelExhausted'),false);
+  const second=await h.next();
+  assert.equal(calls,1);
+  h.run("workerCooldownUntil=0;libraryTravel.rows[1].retryAt=0;");
+  assert.deepEqual([...first,...second,...await h.next()],['Kyoto','Nara','Amsterdam']);
+  assert.equal(h.run('travelExhausted'),true);
+});
+
+test('a mixed search discards an old reply after a feed change',async()=>{
+  let started,release;
+  const ready=new Promise(r=>started=r);
+  const h=mixedPlaces(()=>new Promise(r=>{release=r;started();}));
+  const pending=h.next();
+  await ready;
+  h.change("curMode='wiki';libraryTravel.key='';");
+  release(Response.json({articles:[guide(3,'Amsterdam')],next:null}));
+  assert.deepEqual(await pending,[]);
+  assert.equal(h.run('travelExhausted'),false);
+  assert.equal(h.run('supplyControllers.size'),0);
+});
+
+test('two missing destinations keep separate cursors and respect the shared refill budget',async()=>{
+  const calls=[];
+  const h=mixedPlaces(params=>{
+    const name=params.get('place'),offset=params.get('offset');
+    calls.push([name,offset]);
+    if(name==='France')return Response.json({articles:[guide(4,'Paris')],next:null});
+    return Response.json(offset==='0'?{articles:[guide(3,'Amsterdam')],retry:10,next:null}
+      :{articles:[guide(3,'Amsterdam'),guide(5,'Delft')],next:null});
+  },'Japan, Netherlands, France');
+  h.run('fillBudget={remaining:2}');
+  const first=await h.next();
+  assert.deepEqual(first.slice(0,3),['Kyoto','Amsterdam','Paris']);
+  assert.equal(h.run('travelExhausted'),false);
+  h.run('libraryTravel.rows[1].retryAt=0;');
+  const waiting=await h.next();
+  assert.equal(calls.length,2);
+  h.run('fillBudget={remaining:2}');
+  const last=await h.next();
+  assert.deepEqual(calls,[['Netherlands','0'],['France','0'],['Netherlands','10']]);
+  assert.equal(h.run('travelExhausted'),true);
+  assert.deepEqual([...first,...waiting,...last],['Kyoto','Amsterdam','Paris','Nara','Delft']);
 });

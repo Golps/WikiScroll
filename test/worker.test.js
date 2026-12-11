@@ -516,6 +516,26 @@ test('travel search keeps guides about the place, in relevance order, alternatin
     assert.deepEqual(searches,[['Japan','20','15']],'a finished place is not searched again');
   });
 });
+test('travel distinguishes ambiguous names from missing places and resolves qualified titles',async()=>{
+  const searched=[];
+  await mocked(async url=>{
+    const p=new URL(url).searchParams;
+    if(p.has('titles')){
+      const title=p.get('titles');
+      return data([page(1,{title,pageprops:title==='Georgia'?{disambiguation:''}:{}})]);
+    }
+    if(!p.has('generator'))return data([]);
+    searched.push(JSON.parse(p.get('gsrsearch')));
+    return data([page(2,{title:'Tbilisi',pageprops:{'geocrumb-is-in':'1'}})]);
+  },async(api,jobs)=>{
+    const ask=async place=>(await api.fetch(new Request('https://wikiscroll.com/api/travel?lang=en&place='+encodeURIComponent(place)),env,jobs)).json();
+    assert.deepEqual(await ask('Georgia'),{articles:[],next:null,ambiguous:'Georgia'});
+    const qualified=await ask('Georgia (country)');
+    assert.deepEqual(qualified.articles.map(a=>a.title),['Tbilisi']);
+    assert.deepEqual(searched,['Georgia','Georgia (country)']);
+  });
+});
+
 test('a misspelled place that finds nothing comes back with a suggestion',async()=>{
   await mocked(async url=>{
     const p=new URL(url).searchParams;
@@ -542,7 +562,7 @@ test('a travel guide without an introduction is found through its opening text',
     assert.match(body.articles[0].body,/^Japón está formado por cuatro islas/);
     assert.deepEqual(asked,['2577'],'only the guide without an introduction reads its full text');
   },cache);
-  assert.ok([...cache.entries.keys()].some(k=>k.includes('/api/travel?v=12')),'a complete page is cached');
+  assert.ok([...cache.entries.keys()].some(k=>k.includes('/api/travel?v=13')),'a complete page is cached');
 });
 test('random and searched Wikivoyage feeds leave out phrasebooks in any language',async()=>{
   const seen=[];

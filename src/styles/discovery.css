@@ -9,6 +9,12 @@
   background: var(--surface); border: 1px solid var(--rule);
   box-shadow: 0 3px 12px #0003; white-space: nowrap;
 }
+button.today-badge { cursor: pointer; pointer-events: auto; min-height: 34px; }
+button.today-badge .today-label { overflow: hidden; text-overflow: ellipsis; }
+button.today-badge::after { content: ""; width: 6px; height: 6px; flex: none; border-block-start: 1.5px solid; border-inline-end: 1.5px solid; transform: rotate(45deg); }
+.rtl-ui button.today-badge::after { transform: rotate(-45deg); }
+button.today-badge:is(:hover,:focus-visible) { border-color: var(--accent); }
+.card button.today-badge:focus-visible { opacity: 1; transform: none; animation: none; outline: 2px solid var(--accent); outline-offset: 2px; }
 .today-year { color: var(--accent); font-variant-numeric: tabular-nums; }
 .today-year::before { content: "·"; color: var(--muted); margin-inline-end: 6px; }
 .art-media > .today-badge {
@@ -25,6 +31,12 @@
 .card.today-revealed .today-badge { animation: today-badge-in var(--motion-open) var(--ease-spring) 240ms both; }
 .card.today-revealed .today-sheen { animation: today-sheen 1100ms cubic-bezier(.45, 0, .2, 1) 420ms both; }
 .card.today-revealed .today-ico { display: inline-block; animation: today-ico 520ms var(--ease-spring) 560ms both; }
+.today-dialog { width: min(440px, 100vw - 32px); overflow-wrap: anywhere; }
+#todayClose { position: absolute; top: 10px; inset-inline-end: 10px; }
+#todayEvent { display: flex; align-items: center; gap: 6px; padding-inline-end: 36px; color: var(--accent); font: 600 14px/1.4 var(--sans); }
+#todayTitle { margin: 14px 0; font-size: clamp(24px, 5vw, 32px); }
+#todayExplanation { color: var(--ink); font: 400 calc(17px * var(--reading-scale, 1))/1.55 var(--serif); margin: 0; }
+.today-source { display: inline-block; margin-top: 16px; padding: 6px 0; color: var(--accent); font: 600 14px/1.5 var(--sans); }
 @keyframes today-badge-in { to { opacity: 1; transform: none; } }
 @keyframes today-sheen { 0% { opacity: 1; transform: translateX(-130%); } 100% { opacity: 1; transform: translateX(130%); } }
 @keyframes today-ico { 0% { transform: scale(1); } 45% { transform: scale(1.28) rotate(-8deg); } 100% { transform: none; } }

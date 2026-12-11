@@ -34,8 +34,20 @@ export function cardImage(p) {
   return thumb.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1960px-$2$3');
 }
 
-export function parseToday(feed, lang) {
+const SEED_LIMIT = 120;
+// Keep Wikimedia's explanation separate from the article introduction. A
+// missing explanation leaves the original kind/year badge intact.
+function explanation(value) {
+  if (typeof value !== 'string' || /<(?:script|style)\b/i.test(value)) return '';
+  const text = strip(value.replace(/<\/?(?:br|p|div)\b[^>]*>/gi, ' '));
+  if (/[<>]/.test(text)) return '';
+  const chars = Array.from(text);
+  return chars.length <= 240 ? text : chars.slice(0, 239).join('').trimEnd() + '…';
+}
+
+export function parseToday(feed, lang, random = Math.random) {
   const matches = {}, seeds = [];
+  let eligible = 0;
   for (const [group, kind] of Object.entries(KINDS)) {
     for (const entry of Array.isArray(feed?.[group]) ? feed[group] : []) {
       const p = entry?.pages?.[0];
@@ -45,15 +57,22 @@ export function parseToday(feed, lang) {
       // A page listed twice (e.g. selected and events) keeps its first reading.
       if (matches[id]) continue;
       matches[id] = year === null || kind === 'holiday' ? {k: kind} : {k: kind, y: year};
+      const text = explanation(entry.text);
+      if (text) matches[id].text = text;
       const title = strip(p.titles?.normalized || p.title?.replace(/_/g, ' '));
       const body = strip(p.extract), img = cardImage(p), url = p.content_urls?.desktop?.page;
       // Surprise appearances: births, events and holidays with a photo and a
       // real introduction. Deaths are labelled when they occur naturally only.
-      if (kind !== 'died' && title && !BAD_TITLE.test(title) && body.length >= 80 && img && /^https:\/\//.test(url || ''))
-        seeds.push({id, src: 'wiki', title, body, img, url, ...(p.description ? {desc: strip(p.description).slice(0, 160)} : {})});
+      if (kind !== 'died' && title && !BAD_TITLE.test(title) && body.length >= 80 && img && /^https:\/\//.test(url || '')) {
+        // Reservoir sampling gives every eligible page the same chance,
+        // including births and holidays at the end of a long list.
+        eligible++;
+        const slot = eligible <= SEED_LIMIT ? eligible - 1 : Math.floor(random() * eligible);
+        if (slot < SEED_LIMIT) seeds[slot] = {id, src: 'wiki', title, body, img, url, ...(p.description ? {desc: strip(p.description).slice(0, 160)} : {})};
+      }
     }
   }
-  return {lang, matches, seeds: seeds.slice(0, 120)};
+  return {lang, matches, seeds};
 }
 
 export async function todayResponse(url, ctx, {langs, permit, limited, env, feed = fetchFeed,work}) {

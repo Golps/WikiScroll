@@ -1,6 +1,6 @@
 /* Close buttons: a plain drawn X with no box. Hover lights it up the way Settings
    rows do. Phones keep the "Done" text buttons on Saved, History and Topics. */
-html body :is(#mapClose, #spClose, #ambientClose, #imageClose, #aboutClose, #privacyClose, #sourceDialog .modal-close) {
+html body :is(#mapClose, #spClose, #ambientClose, #imageClose, #todayClose, #aboutClose, #privacyClose, #sourceDialog .modal-close) {
   display: grid; place-items: center; flex: none;
   width: 44px; height: 44px; min-height: 0; padding: 0;
   border: 0; border-radius: 12px; box-shadow: none;
@@ -17,9 +17,9 @@ html body :is(#mapClose, #spClose, #ambientClose, #imageClose, #aboutClose, #pri
   }
 }
 .close-x { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-html body :is(#mapClose, #spClose, #ambientClose, #imageClose, #aboutClose, #privacyClose, #sourceDialog .modal-close, #lp .lp-x, #hp .hp-x, #topicSheet .topic-close):active { transform: scale(.92); }
+html body :is(#mapClose, #spClose, #ambientClose, #imageClose, #todayClose, #aboutClose, #privacyClose, #sourceDialog .modal-close, #lp .lp-x, #hp .hp-x, #topicSheet .topic-close):active { transform: scale(.92); }
 @media (hover: hover) {
-  html body :is(#mapClose, #spClose, #ambientClose, #imageClose, #aboutClose, #privacyClose, #sourceDialog .modal-close, #lp .lp-x, #hp .hp-x, #topicSheet .topic-close):hover {
+  html body :is(#mapClose, #spClose, #ambientClose, #imageClose, #todayClose, #aboutClose, #privacyClose, #sourceDialog .modal-close, #lp .lp-x, #hp .hp-x, #topicSheet .topic-close):hover {
     color: var(--ink);
     background: color-mix(in srgb, var(--ink) 9%, transparent);
   }

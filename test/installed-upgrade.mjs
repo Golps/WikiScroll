@@ -135,14 +135,13 @@ test('upgrade from main with an existing library and service worker', {skip:!chr
   await eventually(cachesNow,keys=>keys?.includes(oldCache),'Old shell');
   root=resolve(process.env.UPGRADE_DIST);
   const newCache=await cacheName();
-  assert.notEqual(oldCache,newCache);
-  await run("navigator.serviceWorker.addEventListener('controllerchange',()=>window.updated=true,{once:true});navigator.serviceWorker.ready.then(r=>r.update()).catch(e=>window.failed=e.message);void 0");
-  await eventually(()=>run("window.updated||window.failed"),ok=>ok===true,'New service worker takes control',20000);
-  // A controller can change before activate finishes its cache cleanup.
-  await eventually(()=>run("navigator.serviceWorker.controller?.state"),state=>state==='activated','New controller activated',15000);
-  await eventually(cachesNow,keys=>keys?.includes(newCache)&&!keys.includes(oldCache),'Replace the old cache',15000);
+  // Static output, including sw.js, is unchanged in the Astro-only update.
+  assert.equal(oldCache,newCache);
+  await run("navigator.serviceWorker.ready.then(async r=>{await r.update(); return r.active.state;})",true);
+  assert.deepEqual(await cachesNow(),[newCache]);
+  await run("window.beforeReload=true");
   await send('Page.reload');
-  await eventually(()=>run("document.readyState==='complete' && !!document.querySelector('script[src*=\"app.js?v=121\"]') && !window.updated && typeof liked!=='undefined' && liked.size===2"),Boolean,'New page loads existing library',15000);
+  await eventually(()=>run("document.readyState==='complete' && !!document.querySelector('script[src*=\"app.js?v=122\"]') && !window.beforeReload && typeof liked!=='undefined' && liked.size===2"),Boolean,'New page loads existing library',15000);
   assert.deepEqual(await state(),prior);
   assert.deepEqual(await openList(),[...prior.titles].reverse());
   const link=await run("document.querySelector('#collectionShare a').href");

@@ -427,13 +427,22 @@ export function placeIndex({titles, parents, cards}, random = Math.random) {
       kept.push(card);
       for (const style of card.styles) counts.set(style, (counts.get(style) || 0) + 1);
     }
-    keys.set(key, {title, cards: kept, size: list.length});
+    const entry = {title, cards: kept};
+    keys.set(key, entry);
     const bare = fold(title.replace(/\s*\([^)]*\)$/, ''));
-    if (bare !== key && (!base.has(bare) || base.get(bare).size < list.length)) base.set(bare, keys.get(key));
+    if (bare && bare !== key) {
+      if (!base.has(bare)) base.set(bare, []);
+      base.get(bare).push(entry);
+    }
   }
-  for (const [key, entry] of base) if (!keys.has(key)) keys.set(key, entry);
+  // A real unqualified title wins. Never break a tie by guide count.
+  for (const [key, entries] of base) {
+    if (keys.has(key)) continue;
+    keys.set(key, entries.length === 1 ? {...entries[0], uniqueAlias: true}
+      : {choices: entries.map(entry => entry.title).sort().slice(0, 3)});
+  }
   const files = Math.max(1, Math.ceil(keys.size / PLACE_KEYS_PER_FILE)), out = Array.from({length: files}, () => ({}));
-  for (const [key, entry] of keys) out[placeHash(key, files)][key] = {title: entry.title, cards: entry.cards};
+  for (const [key, entry] of keys) out[placeHash(key, files)][key] = entry;
   return {files: out, places: members.size, keys: keys.size};
 }
 // PageImages skips Wikivoyage's banners, so about a quarter of guides arrive

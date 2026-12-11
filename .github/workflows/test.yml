@@ -1,12 +1,11 @@
-name: Reader compatibility tests
+name: Verify Astro 7.5.1 on the released WikiScroll reader
 on:
   push:
     branches: [test/reader-astro-7.5.1]
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: wikiscroll-reader-comparison
+  group: wikiscroll-reader-astro-release
   cancel-in-progress: false
 jobs:
   test:
@@ -22,44 +21,47 @@ jobs:
           package-manager-cache: false
       - name: Install pnpm
         run: npm install --global pnpm@11.25.0
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Syntax checks
-        run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
-      - name: Require browser coverage
-        run: google-chrome --version
-      - name: Test the locked build
+      - name: Confirm the reviewed files and require a fresh install
         run: |
           set -euo pipefail
-          pnpm test | tee "$RUNNER_TEMP/locked.log"
-          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/locked.log"
-          mv dist "$RUNNER_TEMP/locked-dist"
-      - name: Test Astro 7.5.1 in the disposable checkout
+          echo '3cebe22d8157afa354926fadcdf58c9e6e3861b544485a85b2774b17665bd441  package.json' | sha256sum --check
+          echo '6a41ad222310d1b7a09c6b00c499ad586651d453bb76aae44ee7551f483b7453  pnpm-lock.yaml' | sha256sum --check
+          node -e "require('node:assert/strict').equal(require('./package.json').devDependencies.astro, '7.5.1')"
+          pnpm install --frozen-lockfile
+          git diff --exit-code
+          node -e "require('node:assert/strict').equal(require('./node_modules/astro/package.json').version,'7.5.1')"
+          google-chrome --version
+      - name: Check syntax and run the complete production build and test suite
         run: |
           set -euo pipefail
-          pnpm add --save-dev --save-exact astro@7.5.1
-          pnpm test | tee "$RUNNER_TEMP/candidate.log"
-          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/candidate.log"
-      - name: Compare reader HTML, stylesheets and offline asset lists
+          for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
+          pnpm check | tee "$RUNNER_TEMP/reader.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/reader.log"
+      - name: Test a small phone and a large phone with Chrome touch input
         run: |
-          diff -qr "$RUNNER_TEMP/locked-dist" dist
-
-      - name: Check out the unchanged starting point
+          set -euo pipefail
+          WIDTH=320 HEIGHT=640 node --test test/mobile-release.mjs | tee "$RUNNER_TEMP/compact.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/compact.log"
+          WIDTH=412 HEIGHT=915 node --test test/mobile-release.mjs | tee "$RUNNER_TEMP/large.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/large.log"
+      - name: Check out the baseline from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7c97ee53339aa1f38d0490aef630db916f70da22
+          ref: ec4d33c8224e3ef94fa1b5506780fcb938a4f49a
           path: prior-reader
           persist-credentials: false
-      - name: Build the original 7.4.14 reader
+      - name: Build the baseline
         working-directory: prior-reader
         run: |
           pnpm install --frozen-lockfile
           pnpm build
-      - name: Upgrade an existing Chrome profile from main and reopen its library offline
+      - name: Require identical static output and verify unchanged dependency policy
         run: |
           set -euo pipefail
-          for target in "$RUNNER_TEMP/locked-dist" dist; do
-            echo "Upgrading main to $target"
-            UPGRADE_DIST="$target" node --test test/installed-upgrade.mjs | tee "$RUNNER_TEMP/upgrade.log"
-            grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/upgrade.log"
-          done
+          cmp pnpm-workspace.yaml prior-reader/pnpm-workspace.yaml
+          diff -qr prior-reader/dist dist
+      - name: Reopen the same service worker, saved articles and collections offline
+        run: |
+          set -euo pipefail
+          UPGRADE_DIST=dist node --test test/installed-upgrade.mjs | tee "$RUNNER_TEMP/upgrade.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/upgrade.log"

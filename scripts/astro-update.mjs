@@ -11,6 +11,9 @@ import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
 export const MIN_AGE_DAYS = 3;
+// Keep this release pinned during the reader rollout. An explicitly reviewed
+// version bump releases the hold. New majors are still reported as usual.
+const HELD_VERSION = '7.4.14';
 const DAY = 86_400_000;
 
 const parse = v => {
@@ -30,7 +33,7 @@ export function pickUpdate(current, times, now = Date.now(), minAgeDays = MIN_AG
     if (v[0] === base[0]) { if (!update || newer(v, update) > 0) update = v; }
     else if (!major || newer(v, major) > 0) major = v;
   }
-  return {update: update ? update.join('.') : '', major: major ? major.join('.') : ''};
+  return {update: current !== HELD_VERSION && update ? update.join('.') : '', major: major ? major.join('.') : ''};
 }
 
 export function pinnedAstro(pkg) {

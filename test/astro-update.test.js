@@ -26,3 +26,9 @@ test('the Astro update needs an exact pin', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.match(pinnedAstro(pkg), /^\d+\.\d+\.\d+$/);
 });
+
+test('hold 7.4.14 until a reviewed bump while still reporting majors', () => {
+  const times = {'7.4.15': ago(7), '7.5.0': ago(6), '7.5.1': ago(5), '8.0.0': ago(4)};
+  assert.deepEqual(pickUpdate('7.4.14', times, now), {update: '', major: '8.0.0'});
+  assert.equal(pickUpdate('7.5.0', times, now).update, '7.5.1');
+});

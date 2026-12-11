@@ -69,6 +69,8 @@ Astro patch and minor releases are installed automatically. The daily *Astro upd
 
 ### Automatic production deployment
 
+The automated Astro updater holds version 7.4.14 during reader verification. Review new releases, including security fixes, manually while the hold is active. An explicit update to the pinned dependency and lockfile restores the normal daily policy.
+
 Connect the **existing** `wikiscroll` Worker, rather than creating another application:
 
 1. In Cloudflare, open Workers & Pages → wikiscroll → Settings → Builds → Connect.

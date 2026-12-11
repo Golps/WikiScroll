@@ -38,6 +38,71 @@ function cacheStore() { const m = new Map(); return {m, async match(k) { return 
 const options = (source, calls) => ({langs: new Set(['en', 'ja', 'es']), permit: async () => true, limited: () => new Response('', {status: 429}), env: {},
   feed: async url => { calls.push(url); return source(url); }});
 
+test('anniversary explanations come only from the first matching entry, never from the article', () => {
+  const {matches, seeds} = parseToday({
+    selected: [{year: 1958, text: '  <b>東京</b>タワーが<br> 完成。 ', pages: [page(1), page(2)]}],
+    events: [{year: 1990, text: '別の出来事', pages: [page(1)]}, {text: '🌸'.repeat(241), pages: [page(3)]}],
+    deaths: [{year: 2012, text: '作家が死去。', pages: [page(4)]}],
+    holidays: [{text: '文化の日', pages: [page(5)]}],
+  }, 'ja');
+  assert.deepEqual(matches.w1, {k: 'event', y: 1958, text: '東京タワーが 完成。'});
+  assert.equal(matches.w2, undefined);
+  assert.equal(matches.w3.text, '🌸'.repeat(239) + '…');
+  assert.deepEqual(matches.w4, {k: 'died', y: 2012, text: '作家が死去。'});
+  assert.deepEqual(matches.w5, {k: 'holiday', text: '文化の日'});
+  assert.deepEqual(seeds.map(s => s.id), ['w1', 'w3', 'w5']);
+  assert.equal(seeds[0].body, page(1).extract.trim());
+  assert.equal(seeds[0].text, undefined, 'the explanation is shared through matches');
+  for (const text of [null, false, {}, '  ', '<br>', '<style>body {}</style>', '<unfinished']) {
+    assert.deepEqual(parseToday({events: [{text, pages: [page(1)]}]}, 'en').matches.w1, {k: 'event'});
+  }
+});
+
+test('all 121 eligible pages can be the one omitted by the 120-page cap', () => {
+  const events = Array.from({length: 120}, (_, i) => ({pages: [page(i + 1)]}));
+  const omitted = new Set();
+  // Exercise every equally likely interval of the final draw without relying on chance.
+  for (let i = 0; i <= 120; i++) {
+    const {matches, seeds} = parseToday({events, holidays: [{pages: [page(121)]}]}, 'en', () => (i + 0.5) / 121);
+    const ids = new Set(seeds.map(s => s.id));
+    assert.equal(seeds.length, 120);
+    assert.equal(ids.size, 120);
+    assert.equal(Object.keys(matches).length, 121);
+    omitted.add(Object.keys(matches).find(id => !ids.has(id)));
+  }
+  assert.equal(omitted.size, 121);
+});
+
+test('only unique eligible candidates count toward the sample, even after the cap', () => {
+  const events = Array.from({length: 120}, (_, i) => ({pages: [page(i + 1)]}));
+  const draws = [0, 0.5];
+  const {matches, seeds} = parseToday({
+    events, births: [{pages: [page(1)]}, {pages: [page(121, {thumbnail: null})]}, {pages: [page(122)]}],
+    deaths: [{pages: [page(123)]}], holidays: [{pages: [page(124)]}],
+  }, 'en', () => draws.shift());
+  assert.equal(draws.length, 0);
+  assert.equal(seeds.length, 120);
+  assert.equal(seeds[0].id, 'w122');
+  assert.equal(seeds[61].id, 'w124');
+  assert.equal(matches.w1.k, 'event');
+  assert.equal(matches.w123.k, 'died');
+  assert.ok(!seeds.some(s => ['w121', 'w123'].includes(s.id)));
+});
+
+test('explanations use the same feed and cache as badges, including older badge-only responses', async () => {
+  const calls = [], cache = cacheStore();
+  const opts = {...options(() => ({events: [{text: 'Se inaugura el museo.', pages: [page(1)]}]}), calls),
+    work: {cache, timeLeft: () => 10000}};
+  const get = async md => (await todayResponse(new URL('https://w.test/api/today?lang=es&md=' + md), {}, opts)).json();
+  const fresh = await get('09-23');
+  assert.equal(fresh.matches.w1.text, 'Se inaugura el museo.');
+  assert.deepEqual(await get('09-23'), fresh);
+  const old = {lang: 'es', matches: {w1: {k: 'event', y: 1999}}, seeds: []};
+  cache.m.set('https://wikiscroll.com/__today/v4/es/09-22', Response.json(old));
+  assert.deepEqual(await get('09-22'), old);
+  assert.deepEqual(calls, ['https://es.wikipedia.org/api/rest_v1/feed/onthisday/all/09/23']);
+});
+
 test('the endpoint validates input and caches each language and date', async () => {
   const original = globalThis.caches, cache = cacheStore(); globalThis.caches = {default: cache};
   try {
@@ -86,6 +151,54 @@ function client({random, topics = [], depth = 3, mode = 'wiki', help = false}) {
   const run = n => vm.runInContext(`withTodaySurprises(Array.from({length:${n}},(_,i)=>({id:'w'+(1000+i)})))`, c).map(a => a.id);
   return {c, run, store};
 }
+
+function anniversaryBadge(lang, match, current = true) {
+  const {c} = client({random: () => 1});
+  const article = {id: 'w7', title: 'Example', url: 'https://' + lang + '.wikipedia.org/wiki/Example'};
+  const parts = {};
+  const dialog = {querySelector: key => parts[key] ??= {}, showModal() { this.open = true; }};
+  let badge;
+  const card = {dataset: {id: 'w7'}, classList: {contains: () => false, add() {}},
+    querySelector: key => key === '.meta-row' ? {prepend(el) { badge = el; }} : null};
+  Object.assign(c, {articles: [article], match, URL, uiIcon: () => '', getCurrentFeedCard: () => current ? card : null,
+    document: {getElementById: id => id === 'todayDialog' ? dialog : null,
+      createElement: tag => ({tag, querySelector: () => ({}), append() {},
+        setAttribute(key, value) { this[key] = value; }, addEventListener(key, fn) { this[key] = fn; }})}});
+  vm.runInContext(app.slice(app.indexOf('function articleLang('), app.indexOf('function wireId(')) +
+    'todayInfo.matches.w7 = match;', c);
+  c.decorateToday(card);
+  return {badge, dialog, parts};
+}
+
+test('a shared article from another edition never gets a same-ID anniversary badge', () => {
+  assert.equal(anniversaryBadge('es', {k: 'event', text: 'English anniversary'}).badge, undefined);
+});
+
+test('older and blank anniversaries stay readable without an empty explanation action', () => {
+  for (const text of [undefined, '', '   ']) {
+    const {badge} = anniversaryBadge('en', {k: 'born', y: 1900, text});
+    assert.equal(badge.tag, 'span');
+    assert.equal(badge.click, undefined);
+  }
+});
+
+test('a late anniversary cannot pull keyboard focus onto an upcoming card', () => {
+  const match = {k: 'event', text: 'Anniversary'};
+  assert.equal(anniversaryBadge('en', match, false).badge.tabIndex, -1);
+  assert.notEqual(anniversaryBadge('en', match).badge.tabIndex, -1);
+});
+
+test('the anniversary button opens a plain-text explanation for the matched article', () => {
+  const text = 'A & B <test>';
+  const {badge, dialog, parts} = anniversaryBadge('en', {k: 'event', y: 1969, text});
+  assert.equal(badge.tag, 'button');
+  assert.equal(badge['aria-haspopup'], 'dialog');
+  badge.click();
+  assert.equal(dialog.open, true);
+  assert.equal(parts['.today-explanation'].textContent, text);
+  assert.equal(parts['.today-year'].textContent, '1969');
+  assert.equal(parts['.today-source'].href, 'https://en.wikipedia.org/?curid=7');
+});
 
 test('after a failed load the browser asks again instead of settling on no data', async () => {
   const timers = [], responses = [{ok: false, status: 503}, {ok: true, json: async () => ({matches: {w7: {k: 'born', y: 1900}}, seeds: []})}];

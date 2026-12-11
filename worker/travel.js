@@ -13,8 +13,11 @@ export function parsePlaces(input, lang = 'en') {
   const parts = String(input || '').replace(/[’‘`´]/g, "'").split(new RegExp(`[,;/|、，；،]|\\s(?:${words})\\s`, 'iu'));
   const seen = new Set(), places = [];
   for (const part of parts) {
-    const clean = part.replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim();
-    if (clean && !seen.has(fold(clean))) { seen.add(fold(clean)); places.push(clean); }
+    // Keep a single trailing Wikivoyage qualifier, including titles like Georgia (U.S. state).
+    const name=part.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}\s'.()-]/gu,' ').replace(/\s+/g,' ').trim();
+    const clean=/^[^()]+\([^()]+\)$/u.test(name)?name:name.replace(/[().]/g,' ').replace(/\s+/g,' ').trim();
+    const key=fold(clean);
+    if (key && !seen.has(key)) { seen.add(key); places.push(clean); }
   }
   return places.slice(0, MAX_PLACES);
 }
@@ -139,8 +142,10 @@ export function createPlaceResolver() {
     if(!data?.query)return result;
     const rows=Object.values(data.query.pages||{}),aliases=new Map([...(data?.query?.normalized||[]),...(data?.query?.redirects||[])].map(a=>[fold(a.from),fold(a.to)]));
     for(const place of missing){let name=fold(place);for(let i=0;i<8&&aliases.has(name);i++)name=aliases.get(name);
-     const p=rows.find(p=>fold(p.title)===name&&p.ns===0&&p.pageid>0&&!Object.hasOwn(p.pageprops||{},'disambiguation'));
-     const id=p?.pageid||null;result.set(place,id);if(p)remember(lang,p);
+     const p=rows.find(p=>fold(p.title)===name&&p.ns===0&&p.pageid>0);
+     // Distinguish a known disambiguation from an unknown place eligible for text matching.
+     const id=p&&isDisambiguation(p)?'ambiguous':p?.pageid||null;
+     result.set(place,id);if(p&&id!=='ambiguous')remember(lang,p);
      if(data?.query)put(identities,lang+'|'+fold(place),id);
     }
    }

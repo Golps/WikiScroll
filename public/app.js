@@ -771,8 +771,10 @@ function persistFeedReserve() {
     const nodes=Array.from(feed.querySelectorAll('.card[data-id]'));
     const start=Math.max(0,nodes.indexOf(current));
     const ids=new Set(nodes.slice(start).map(c=>c.dataset.id));
-    // Outage stand-ins belong to other settings: never save them as this feed's reserve.
-    const remaining=[...articles.filter(a=>ids.has(a.id)),...queue].filter(a=>!a.outage).slice(0,160);
+    // A shared opening can belong to another edition or filter. It must
+    // neither enter the reserve nor evict it while the feed is empty.
+    const remaining=[...articles.filter(a=>ids.has(a.id)),...queue].filter(a=>!a.outage&&!a.sharedOpening).slice(0,160);
+    if(!remaining.length&&(pendingDeepGeneration===gen||articles.some(a=>a.sharedOpening)))return;
     const stored=lsGet('ws_feed_reserves')||{};
     // An empty context must not evict another context's reserve.
     if(!remaining.length){if(stored[key]){delete stored[key];lsSet('ws_feed_reserves',stored);}return;}
@@ -1111,13 +1113,15 @@ async function fetchLibraryTravel(gen,retried=false){
       // A failed index download would turn into a short, finished result:
       // leave the search to the live/retry path until every file arrives.
       if(files.some(file=>!file||file.missing))return null;
+      const lists=[];
       for(const [i,place] of places.entries()){
         const entry=files[i][place];
         if(Array.isArray(entry?.choices))return ambiguousTravel(travelPlaceNames(travelFilters.place)[i],entry.choices);
-        // An older index may have guessed a region for an ambiguous bare name.
-        if(entry?.title&&!entry.uniqueAlias&&travelFold(entry.title)!==place)return null;
+        // An older index may have guessed a region. Recheck only that
+        // name live and keep other destinations from the same index.
+        const guess=entry?.title&&!entry.uniqueAlias&&travelFold(entry.title)!==place;
+        lists.push(guess?undefined:entry?.cards);
       }
-      const lists=places.map((place,i)=>files[i][place]?.cards);
       if(lists.every(list=>!Array.isArray(list))){libraryTravel.key='';return null;}
       // An indexed empty list really is empty. Only absent keys need a
       // Worker lookup. Keep the original spelling in the search query.
@@ -1139,11 +1143,15 @@ async function fetchLibraryTravel(gen,retried=false){
       const {data,invalid}=await travelPage(gen,lang,row.place,style,row.offset);
       if(gen!==fillGeneration||libraryTravel.key!==key)return [];
       if(invalid){travelInvalid=true;travelExhausted=true;return [];}
-      if(!data){row.retryAt=Date.now()+1000;continue;}
+      if(!data){row.holdTurn=false;row.retryAt=Date.now()+1000;continue;}
       if(data.ambiguous)return ambiguousTravel(data.ambiguous);
       row.cards=(data.articles||[]).filter(a=>a?.src==='how');
       row.pos=0;
       row.offset=data.retry??data.next??null;
+      // Wait one turn for an unfinished page. Repeated partial replies
+      // for the same cursor must not starve the available destinations.
+      row.holdTurn=data.retry!=null&&row.lastRetry!==data.retry;
+      row.lastRetry=data.retry;
       row.retryAt=data.retry!=null?Date.now()+800:0;
     }
     const page=[],ids=new Set();
@@ -1152,7 +1160,8 @@ async function fetchLibraryTravel(gen,retried=false){
     let idle=0;
     while(page.length<30&&idle<rows.length){
       const row=rows[libraryTravel.turn];
-      if(row.pos===row.cards.length&&row.offset!==null&&page.length&&Date.now()>=Math.max(row.retryAt,workerCooldownUntil))break;
+      if(row.pos===row.cards.length&&row.offset!==null&&Date.now()>=workerCooldownUntil
+        &&(row.holdTurn||page.length&&Date.now()>=row.retryAt))break;
       libraryTravel.turn=(libraryTravel.turn+1)%rows.length;
       idle++;
       while(row.pos<row.cards.length){
@@ -1209,12 +1218,15 @@ function startStartupFallback(gen,outage=false) {
   if(!outage&&navigator.onLine!==false)return Promise.resolve();
   return new Promise(resolve=>setTimeout(async()=>{
     try {
-      if(gen!==fillGeneration||articles.length)return;
+      // An offline reserve can follow a shared opening. The pending link
+      // gate still holds these cards until the link resolves or is dismissed.
+      const needsFeed=()=>gen===fillGeneration&&!articles.some(a=>!a.sharedOpening);
+      if(!needsFeed())return;
       let backup=restoreFeedReserve(),standIn=false;
       if(!backup.length&&outage){backup=restoreOutageReserve();standIn=true;}
       if(!backup.length)backup=await loadStarterLibrary(gen,outage);
       if(standIn)backup=backup.map(a=>({...a,outage:true}));
-      if(gen!==fillGeneration||articles.length)return;
+      if(!needsFeed())return;
       const recent=new Set(history.map(savedKey));
       const shuffledBackup=shuffled(backup);
       const unseen=shuffledBackup.filter(a=>!recent.has(savedKey(a)));
@@ -1621,6 +1633,7 @@ async function openSharedArticle(params, gen, card) {
   }
   card?.remove();
   const {article} = result;
+  Object.defineProperty(article, 'sharedOpening', {value:true});
   queue = queue.filter(a => a.id !== article.id);
   feedSeen.add(article.id);
   articles.unshift(article);
@@ -1656,7 +1669,7 @@ async function boot() {
     // Keep the target in this startup's retry action even after URL cleanup.
     try { window.history.replaceState({}, '', window.location.pathname); } catch {}
   }
-  const fallback=deepRequested?Promise.resolve():startStartupFallback(gen);
+  const fallback=startStartupFallback(gen);
   const supply=fillQueue();
   try {
     if(deepRequested){

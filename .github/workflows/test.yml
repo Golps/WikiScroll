@@ -34,6 +34,13 @@ jobs:
           for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
           pnpm check | tee "$RUNNER_TEMP/reader.log"
           grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/reader.log"
+      - name: Test a small phone and a large phone with Chrome touch input
+        run: |
+          set -euo pipefail
+          WIDTH=320 HEIGHT=640 node --test test/mobile-release.mjs | tee "$RUNNER_TEMP/compact.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/compact.log"
+          WIDTH=412 HEIGHT=915 node --test test/mobile-release.mjs | tee "$RUNNER_TEMP/large.log"
+          grep -Eq '^# skipped 0$|^ℹ skipped 0$' "$RUNNER_TEMP/large.log"
       - name: Check out the baseline from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

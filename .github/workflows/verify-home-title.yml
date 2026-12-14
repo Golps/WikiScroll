@@ -8,12 +8,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Read the published homepage as HTML
+      - name: Verify the public homepage document in a fresh Chrome profile
         run: |
+          set -euo pipefail
+          google-chrome --version
+          timeout 50s google-chrome --headless --no-first-run --user-data-dir="$RUNNER_TEMP/test-profile" --dump-dom https://wikiscroll.com/ > "$RUNNER_TEMP/page.html" 2>"$RUNNER_TEMP/chrome.log"
           python3 - <<'PY'
-          from urllib.request import Request, urlopen
-          from urllib.error import HTTPError, URLError
-          import re
           from html.parser import HTMLParser
           class Head(HTMLParser):
               def __init__(self):
@@ -46,17 +46,9 @@ jobs:
               for key in ('application-name','apple-mobile-web-app-title'):
                   assert head.meta[key] == ['WikiScroll']
               assert head.canonical == ['https://wikiscroll.com/']
-          url = 'https://wikiscroll.com/'
-          try:
-              with urlopen(Request(url,headers={'Accept':'text/html','Cache-Control':'no-cache'}),timeout=20) as response:
-                  print('Public URL',response.url)
-                  print('HTTP',response.status,response.headers.get_content_type())
-                  assert response.status==200 and response.url==url and response.headers.get_content_type()=='text/html'
-                  body=response.read().decode('utf-8')
-                  print('Live title markup', re.findall(r'<title>[^<]*</title>',body.split('</head>',1)[0]))
-                  verify(body)
-                  print('Public checks passed')
-          except (HTTPError, URLError) as e:
-              print(type(e).__name__,str(e)[:100])
-              raise SystemExit(2)
+          import os, pathlib, re
+          body = (pathlib.Path(os.environ['RUNNER_TEMP'])/'page.html').read_text()
+          print('Live title markup',re.findall(r'<title>[^<]*</title>',body.split('</head>',1)[0]))
+          verify(body)
+          print('Public checks passed')
           PY

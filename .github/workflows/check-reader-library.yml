@@ -1,0 +1,70 @@
+name: Isolated reader and library verification
+on:
+  push:
+    branches: [test/reader-library-guards-ca1dc385]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: baseline
+            revision: ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb
+          - name: gestures
+            revision: bbc477d377ce0e38367b19cb75189029bf012a32
+    name: Verify ${{ matrix.name }}
+    defaults:
+      run:
+        working-directory: site
+    env:
+      ASTRO_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: checks
+          sparse-checkout: verification
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: site
+          ref: ${{ matrix.revision }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: site/.nvmrc
+          package-manager-cache: false
+      - name: Check exact revision and install locked dependencies
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+          google-chrome --version
+      - name: Syntax checks
+        run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
+      - name: Build original release for reproduction
+        if: matrix.name == 'baseline'
+        run: pnpm build
+      - name: Production build and repository suite
+        if: matrix.name != 'baseline'
+        run: pnpm test
+      - name: Set up disposable browser checks outside the checkout
+        if: matrix.name != 'publisher'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
+          "$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit
+      - name: Chrome and WebKit on local assets with intercepted requests
+        if: matrix.name != 'publisher'
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
+          status=0
+          for engine in chromium webkit; do
+            node ../checks/verification/reader.cjs "$engine" '${{ matrix.name }}' || status=1
+          done
+          exit "$status"

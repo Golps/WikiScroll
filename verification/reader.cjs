@@ -189,6 +189,59 @@ try {
  await page.reload({waitUntil:'load'});
  await page.waitForFunction(()=>!!getCurrentFeedCard());await wait(100);
  assert.deepEqual((await snapshot()).saved.sort(),[third.id,guide.id].sort());
+ // These checks run after the before/after replay and persistence checks.
+ await wait(420);
+ const savedBeforeExtra=(await snapshot()).saved;
+ const img=await page.evaluate(()=>{
+   const img=getCurrentFeedCard().querySelector('.art-img');
+   if(!img?.naturalWidth)return null;
+   const r=img.getBoundingClientRect(),x=r.left+.4*r.width,y=r.top+.55*r.height;
+   return document.elementFromPoint(x,y)===img?{x,y}:null;
+ });
+ assert.ok(img,'fixture must have a visible photo');
+ await tap(img);await page.locator('#imageDialog[open]').waitFor();
+ await page.locator('#imageClose').click();await wait(140);
+ assert.deepEqual((await snapshot()).saved,savedBeforeExtra);
+ console.log('PHOTO PASS',engine);
+ const long=await page.evaluate(async()=>{
+   const el=getCurrentFeedCard().querySelector('.art-title'),r=el.getBoundingClientRect();
+   const p={identifier:3,target:el,clientX:r.x+20,clientY:r.y+10};
+   const send=type=>{
+     const e=new Event('touch'+type,{bubbles:true,cancelable:true});
+     Object.defineProperties(e,{touches:{value:type==='end'?[]:[p]},changedTouches:{value:[p]}});el.dispatchEvent(e);
+   };
+   send('start');await new Promise(done=>setTimeout(done,730));send('end');
+   return !!document.querySelector('#ambientOverlay.open');
+ });
+ assert.equal(long,true);await page.locator('#ambientClose').click();await wait(400);
+ assert.deepEqual((await snapshot()).saved,savedBeforeExtra);console.log('LONG PRESS PASS',engine);
+ const changeSwipe=async value=>{
+   await page.locator('#burgerBtn').click();
+   await page.evaluate(()=>document.getElementById('swipeToggle').click());
+   await page.locator('#burgerDone').click();await wait(430);
+   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.ws_settings).swipe),value);
+ };
+ await changeSwipe(false);
+ const start=await snapshot();
+ await swipe(start,-155);await swipe(start,-155);await wait(450);
+ const end=await snapshot();assert.equal(end.id,start.id);assert.deepEqual(end.saved,savedBeforeExtra);
+ await tap(end);await tap(end);assert.ok((await snapshot()).saved.includes(end.id));
+ await changeSwipe(true);
+ console.log('DISABLED SWIPE PASS',engine);
+ // Repeat the left gesture inside the 340 ms window with normal animations.
+ // When the first flight is still locked the second swipe can be ignored.
+ const held=await snapshot();await swipe(held,-155);await settled(held.next);await wait(400);
+ const normal=await snapshot();assert.ok(!normal.saved.includes(normal.id));
+ await swipe(normal,-155);
+ await page.waitForTimeout(125);
+ await swipe(normal,-155);
+ const pair=await trace();
+ await wait(1200);
+ const next=await snapshot();
+ console.log('NORMAL RAPID',engine,JSON.stringify({id:normal.id,after:next.id,events:pair}));
+ assert.notEqual(next.id,normal.id);assert.deepEqual(next.saved,normal.saved);
+ const times=pair.filter(e=>e.type==='touchstart').map(e=>e.at);
+ assert.equal(times.length,2);assert.ok(times[1]-times[0]<340,'normal repeat must exercise the rapid interval');
  assert.deepEqual(errors,[]);console.log('BROWSER PASS',engine,'native taps, skip, cancellation, right swipe, actions, source switch, fold, vertical scroll and saved state');
 }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

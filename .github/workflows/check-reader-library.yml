@@ -12,9 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: baseline
-            revision: ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb
-          - name: gestures
+          - name: publisher
+            revision: dab4ad58c1d2c79c035c449672f51b33745c80f5
+          - name: both-in-scratch
             revision: bbc477d377ce0e38367b19cb75189029bf012a32
     name: Verify ${{ matrix.name }}
     defaults:
@@ -33,6 +33,23 @@ jobs:
           persist-credentials: false
           path: site
           ref: ${{ matrix.revision }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.name == 'both-in-scratch'
+        with:
+          persist-credentials: false
+          path: publishing
+          ref: dab4ad58c1d2c79c035c449672f51b33745c80f5
+      - name: Check the two review diffs together in the disposable checkout
+        if: matrix.name == 'both-in-scratch'
+        run: |
+          set -euo pipefail
+          test "$(git -C ../publishing rev-parse HEAD)" = "dab4ad58c1d2c79c035c449672f51b33745c80f5"
+          for f in scripts/library-size.mjs .github/workflows/card-library.yml test/r2-inventory.test.js docs/CARD-LIBRARY.md scripts/build-library.mjs test/library.test.js; do
+            cp "../publishing/$f" "$f"
+          done
+          git diff --check
+          git diff --stat
+          test "$(git diff --name-only | wc -l)" = "6"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: site/.nvmrc
@@ -47,11 +64,7 @@ jobs:
           google-chrome --version
       - name: Syntax checks
         run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
-      - name: Build original release for reproduction
-        if: matrix.name == 'baseline'
-        run: pnpm build
       - name: Production build and repository suite
-        if: matrix.name != 'baseline'
         run: pnpm test
       - name: Set up disposable browser checks outside the checkout
         if: matrix.name != 'publisher'

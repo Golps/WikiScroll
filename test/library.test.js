@@ -6,7 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {spawnSync} from 'node:child_process';
 import crypto from 'node:crypto';
-import {readLocalFiles,trustedUploads,thumbURL,sqlRows,readTable,readPageProps,readLinkTargets,readCategoryLinks,readPages,topicCategories,cirrusReader,libraryCard,voyageCard,guideBanner,guidePhotoGaps,fillGuidePhoto,cardNeeds,cardSets,dailyViews,vitalLevels,buildLibrary,averageDailyViews,emptyProps,shorten,SETS,TOPICS,HELP,SHARD_SIZE,MINIMUM,MAX_FILES,MAX_BYTES,SLICE_CAP,BODY_CHARS,translateTitles,localRoots,placeIndex,placeHash,PLACE_CAP,PLACE_STYLE_CAP,voyageItems} from '../scripts/build-library.mjs';
+import {readLocalFiles,trustedUploads,thumbURL,sqlRows,readTable,readPageProps,readLinkTargets,readCategoryLinks,readPages,topicCategories,cirrusReader,libraryCard,voyageCard,guideBanner,guidePhotoGaps,fillGuidePhoto,cardNeeds,cardSets,dailyViews,vitalLevels,buildLibrary,packSet,averageDailyViews,emptyProps,shorten,SETS,TOPICS,HELP,SHARD_SIZE,MINIMUM,MAX_FILES,MAX_BYTES,SLICE_CAP,BODY_CHARS,translateTitles,localRoots,placeIndex,placeHash,PLACE_CAP,PLACE_STYLE_CAP,voyageItems} from '../scripts/build-library.mjs';
 import {LIMITS} from '../scripts/r2-guards.mjs';
 import {roots,bands} from '../worker/topics.js';
 import {availableHelpTypes} from '../worker/needs.js';
@@ -209,6 +209,26 @@ test('a full build shuffles every card into exactly one shard per set and writes
   const order=[...seen['wiki-en-3']].map(id=>Number(id.slice(1)));
   assert.ok(order.some((id,i)=>i&&id<order[i-1]),'cards are shuffled, not in dump order');
  }finally{Object.assign(MINIMUM,minimum);fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a shard cannot be empty or mix Wikipedia and Wikivoyage editions', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'library-edition-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const out = path.join(dir, 'out');
+  const wiki = {src: 'wiki', url: 'https://en.wikipedia.org/wiki/Island'};
+  const guide = {src: 'how', url: 'https://en.wikivoyage.org/wiki/Island'};
+  const pack = (set, cards) => {
+    fs.mkdirSync(path.join(dir, set), {recursive: true});
+    fs.writeFileSync(path.join(dir, set, '0.ndjson.gz'), zlib.gzipSync(cards.map(c => JSON.stringify(c)).join('\n')));
+    return packSet(dir, set, out);
+  };
+  await assert.rejects(pack('wiki-en-3', [wiki, {...wiki, url: 'https://it.wikipedia.org/wiki/Isola'}]), /wrong-edition/);
+  await assert.rejects(pack('how-en-city', [guide, wiki]), /wrong-edition/);
+  await assert.rejects(pack('topic-en-geo-3', [guide]), /wrong-edition/);
+  assert.equal(fs.existsSync(out), false);
+  assert.equal((await pack('how-en-beach', [])).count, 0, 'an unused set needs no shard');
+  assert.equal((await pack('how-en', [guide])).cards, 1);
+  assert.equal((await pack('wiki-en-3', [wiki])).cards, 1);
 });
 
 test('a thin build fails before anything is written for upload',async()=>{

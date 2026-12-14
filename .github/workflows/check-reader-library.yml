@@ -76,3 +76,5 @@ jobs:
           sha256sum dist/app.js dist/sw.js
       - name: Upgrade a disposable warmed profile and read offline
         run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/upgrade.cjs "$RUNNER_TEMP/previous/dist"
+      - name: Desktop with mouse and keyboard on the same reader
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/desktop.cjs chromium release

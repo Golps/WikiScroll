@@ -2971,12 +2971,46 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   // ── TOUCH ──
   let startX=0, startY=0, swiping=false, lpTimer=null, touchCard=null;
+  // A second touch might be another skip. Only pair completed, stationary
+  // taps on the same card, using the original start-to-start window.
+  let tap = null, lastTap = null, zoomUntil = 0;
+  function clearTaps() { tap = lastTap = null; }
+  function pauseTaps() { clearTaps(); zoomUntil = performance.now() + 1200; }
+  window.visualViewport?.addEventListener('resize', () => {
+    if (window.visualViewport.scale > 1.05) pauseTaps();
+  });
+  feed.addEventListener('scroll', clearTaps, {passive:true});
+  window.addEventListener('resize', clearTaps);
+
+  async function finishTap(ev) {
+    const end = ev.changedTouches?.[0];
+    if (tap.card !== touchCard || swiping || feedMotionLocked || ev.touches.length ||
+        !end || end.identifier !== tap.id || Math.hypot(end.clientX - tap.x, end.clientY - tap.y) > 10 ||
+        performance.now() - tap.time >= 340 || feedInputBlocked() || tap.card !== curCard()) return clearTaps();
+    const {card, x, y, time} = tap;
+    if (lastTap?.card !== card || time - lastTap.time >= 340 || Math.hypot(x - lastTap.x, y - lastTap.y) >= 40) {
+      lastTap = tap; tap = null;
+      return;
+    }
+    clearTaps();
+    if (ev.cancelable) ev.preventDefault();
+    // Double-tap only ever saves; the bookmark confirms it, like the swipe.
+    if (!await saveArticle(articles.find(a => a.id === card.dataset.id)) || !card.isConnected) return;
+    const h = document.createElement('div'); h.className = 'heart'; h.innerHTML = uiIcon('bookmark');
+    h.style.cssText = `left:${x}px;top:${y}px`;
+    document.body.appendChild(h); setTimeout(() => h.remove(), 750);
+  }
+
   document.addEventListener('touchstart', ev => {
-    if (ev.touches.length>1 || flyLock || feedInputBlocked()) return;
+    if (ev.touches.length > 1) { cancelTouch(); pauseTaps(); return; }
+    if (flyLock || feedInputBlocked()) return clearTaps();
     const card = ev.target.closest('.card');
-    if (!card || !feed.contains(card) || ev.target.closest('button,.acts,a')) return;
+    if (!card || !feed.contains(card) || ev.target.closest('button,.acts,a')) return clearTaps();
     startX=ev.touches[0].clientX; startY=ev.touches[0].clientY;
     swiping=false; touchCard=card;
+    const time = performance.now();
+    if (time < zoomUntil || ev.target.closest('.cbg,[data-image-inspect]')) clearTaps();
+    else tap = {card, time, x:startX, y:startY, id:ev.touches[0].identifier};
     velReset(startX);
     if(ambientEnabled)lpTimer = setTimeout(()=>{ if(ambientEnabled&&!swiping){ openAmbient(card); touchCard=null; } lpTimer=null; },620);
   },{passive:true});
@@ -2985,6 +3019,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (flyLock) { if (feed.contains(ev.target) && ev.cancelable) ev.preventDefault(); return; }
     if (!touchCard) return;
     const dx=ev.touches[0].clientX-startX, dy=ev.touches[0].clientY-startY;
+    if (tap && Math.hypot(dx, dy) > 10) clearTaps();
     if (!swiping) {
       if (Math.abs(dy)>Math.abs(dx)+8) { clearTimeout(lpTimer); touchCard=null; return; }
       if (Math.abs(dx)>10) { swiping=true; clearTimeout(lpTimer); if (swipeEnabled) dragStart(touchCard); }
@@ -2994,8 +3029,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (swipeEnabled && ev.cancelable) { dragMove(dx); ev.preventDefault(); }
   },{passive:false});
 
-  document.addEventListener('touchend', ()=>{
+  document.addEventListener('touchend', ev => {
     clearTimeout(lpTimer);
+    if (tap) finishTap(ev);
     if (!touchCard || !swiping || flyLock) { touchCard=null; swiping=false; return; }
     const card = touchCard; touchCard=null; swiping=false;
     const dx = d?.dx || 0;
@@ -3004,20 +3040,18 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const vel = velGet();
     if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx);
     else springBack(card);
-  },{passive:true});
+  },{passive:false});
 
-  document.addEventListener('touchcancel', () => {
+  function cancelTouch() {
+    clearTaps();
     clearTimeout(lpTimer);
     if (d) springBack(d.card);
     dragEndInternal();
     touchCard = null;
     swiping = false;
-  }, {passive:true});
-  window.addEventListener('feed-reset', () => {
-    clearTimeout(lpTimer);
-    touchCard = null;
-    swiping = false;
-  });
+  }
+  document.addEventListener('touchcancel', cancelTouch, {passive:true});
+  window.addEventListener('feed-reset', cancelTouch);
 
   // ── DESKTOP: mouse dragging (non-touch devices) ──
   if (!HAS_TOUCH) {
@@ -3146,30 +3180,6 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   new MutationObserver(() => {
     if (!kbBarEnabled) bar.classList.remove('show');
   }).observe(bar, {attributes:true, attributeFilter:['class']});
-})();
-
-// ── DOUBLE-TAP TO SAVE ──────────────────────────────────────────────────────
-(function() {
-  let lt=0,lx=0,ly=0,zoomed=false;
-  const unzoom=()=>setTimeout(()=>{zoomed=false;},1200);
-  if(window.visualViewport){window.visualViewport.addEventListener('resize',()=>{if(window.visualViewport.scale>1.05){zoomed=true;lt=0;unzoom();}});}
-  document.addEventListener('touchstart',async ev=>{
-    if(ev.touches.length>1){zoomed=true;lt=0;unzoom();return;}
-    if(zoomed){lt=0;return;}
-    const card=ev.target.closest('.card');
-    if(!card||ev.target.closest('button,.acts,.cbg,[data-image-inspect]')){lt=0;return;}
-    const now=Date.now(),x=ev.touches[0].clientX,y=ev.touches[0].clientY;
-    if(now-lt<340&&Math.hypot(x-lx,y-ly)<40){
-      ev.preventDefault();
-      // Double-tap only ever saves; the bookmark confirms it, like the swipe.
-      lt=0;
-      if(!await saveArticle(articles.find(a=>a.id===card.dataset.id)))return;
-      if(!card.isConnected)return;
-      const h=document.createElement('div');h.className='heart';h.innerHTML=uiIcon('bookmark');
-      h.style.cssText=`left:${x}px;top:${y}px`;
-      document.body.appendChild(h);setTimeout(()=>h.remove(),750);
-    }else{lt=now;lx=x;ly=y;}
-  },{passive:false});
 })();
 
 // ── MAP EXPLORER (Wikivoyage) ─────────────────────────────────────────────

@@ -7,7 +7,7 @@ const savedKeys = (src => src.slice(src.indexOf('// Page IDs repeat across editi
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const geometry = source.slice(source.indexOf('// ── FEED GEOMETRY'), source.indexOf('// ── BOOT'));
 const navigationStart = source.indexOf('(function() {', source.indexOf('// rAF-driven swipe engine'));
-const navigation = source.slice(navigationStart, source.indexOf('// ── KEYBOARD BAR', navigationStart));
+const navigation = source.slice(navigationStart, source.indexOf('// ── MAP EXPLORER', navigationStart));
 
 function harness(count, height = 700, anims = null) {
   const handlers = {document: new Map(), window: new Map(), feed: new Map()};
@@ -48,7 +48,7 @@ function harness(count, height = 700, anims = null) {
     return overlays.get(id);
   };
   const doc = {
-    getElementById: id => id === 'feed' ? feed : namedElement(id),
+    getElementById: id => id === 'feed' ? feed : id === 'kbBar' ? null : namedElement(id),
     querySelector: selector => selector.split(',').map(part => part.trim()).map(part => {
       if (part === 'dialog[open]') return [...overlays.values()].find(el => el.dialog && el.open);
       const match = part.match(/^#([\w-]+)\.open$/);
@@ -62,7 +62,7 @@ function harness(count, height = 700, anims = null) {
     console, document: doc, travelExhausted: false,
     window: {innerWidth: 1000, innerHeight: 800, addEventListener: listen('window')},
     navigator: {maxTouchPoints: 0},
-    performance: {now: () => now},
+    performance: {now: () => now}, Date: {now: () => now + 1000},
     requestAnimationFrame: callback => { const id = nextRaf++; raf.set(id, callback); return id; },
     cancelAnimationFrame: id => raf.delete(id),
     setTimeout: () => 1, clearTimeout() {},
@@ -107,6 +107,97 @@ function harness(count, height = 700, anims = null) {
     reset() { context.fillGeneration++; dispatch('window', 'feed-reset'); cards = []; addCard(1000); feed.scrollTop = 0; },
   };
 }
+
+function finger(h, card = h.cards[0], control = '') {
+  const target = {closest: selector => selector === '.card' ? card : selector.split(',').includes(control) ? target : null};
+  return (type, x = 220, y = 310, identifier = 1) => {
+    const point = {clientX: x, clientY: y, identifier};
+    const touches = type === 'end' || type === 'cancel' ? [] : [point];
+    return h.dispatch('document', 'touch' + type, {target, touches, changedTouches: [point]});
+  };
+}
+
+test('two left swipes 330 ms apart skip two cards without saving either one', () => {
+  const h = harness(4);
+  for (let i = 0; i < 2; i++) {
+    const touch = finger(h, h.cards[i]);
+    touch('start');
+    assert.deepEqual(h.likes, [], 'starting another gesture must never save');
+    h.step(40); touch('move', 65); touch('end', 65);
+    h.step(270); h.step(20);
+    assert.equal(h.current(), 'w' + (i + 2));
+  }
+  assert.deepEqual(h.likes, []);
+});
+
+test('two completed taps on the same card save once, even with a little finger jitter', () => {
+  const h = harness(3), touch = finger(h);
+  touch('start'); h.step(40); touch('move', 223); touch('end', 222);
+  h.step(180);
+  assert.equal(touch('start', 231).prevented, false);
+  assert.deepEqual(h.likes, []);
+  h.step(50); assert.equal(touch('end', 234).prevented, true);
+  assert.deepEqual(h.likes, ['w1']);
+  assert.equal(h.current(), 'w1');
+});
+
+test('tap timing and distance limits still apply, and a flight ignores touches', () => {
+  for (const [delay, x] of [[340, 220], [180, 260]]) {
+    const h = harness(3), touch = finger(h);
+    touch('start'); touch('end'); h.step(delay); touch('start', x); touch('end', x);
+    assert.deepEqual(h.likes, []);
+  }
+  const h = harness(3), touch = finger(h);
+  touch('start'); touch('move', 65); touch('end', 65); h.step(100);
+  touch('start'); touch('end'); h.step(); h.step();
+  assert.equal(h.current(), 'w2');
+  assert.deepEqual(h.likes, []);
+});
+
+test('a tap cannot turn a following swipe into a save or double a right-swipe save', () => {
+  for (const x of [65, 375]) {
+    const h = harness(3), touch = finger(h);
+    touch('start'); touch('end'); h.step(150);
+    touch('start'); h.step(40); touch('move', x); touch('end', x);
+    h.step(); h.step();
+    assert.deepEqual(h.likes, x < 220 ? [] : ['w1']);
+    assert.equal(h.current(), 'w2');
+  }
+});
+
+test('discard interrupted taps, scrolls, long presses and drags that return to their start', () => {
+  for (const interrupt of [
+    (h, touch) => touch('cancel'),
+    (h, touch) => touch('move', 220, 280),
+    (h, touch) => { touch('move', 198); touch('move'); },
+    (h, touch) => touch('end', 185), // No intermediate move event.
+    (h, touch) => touch('end', 220, 310, 2),
+    h => h.dispatch('feed', 'scroll'),
+    h => h.dispatch('window', 'resize'),
+    h => h.dispatch('window', 'feed-reset'),
+    h => h.dispatch('document', 'touchstart', {touches: [{}, {}]}),
+    h => h.step(620),
+  ]) {
+    const h = harness(3), touch = finger(h);
+    touch('start'); touch('end'); h.step(100); touch('start');
+    interrupt(h, touch); touch('end');
+    assert.deepEqual(h.likes, [], String(interrupt));
+  }
+});
+
+test('double taps never span cards, controls, an overlay or a cancelled first touch', () => {
+  for (const control of ['button', '.acts', 'a', '.cbg', '[data-image-inspect]']) {
+    const h = harness(3), tap = finger(h), blocked = finger(h, h.cards[0], control);
+    tap('start'); tap('end'); blocked('start'); blocked('end'); tap('start'); tap('end');
+    assert.deepEqual(h.likes, [], control);
+  }
+  const h = harness(3), tap = finger(h), next = finger(h, h.cards[1]);
+  tap('start'); tap('cancel'); tap('start'); tap('end');
+  h.feed.scrollTop = h.feed.clientHeight;
+  next('start'); next('end');
+  h.overlay('burgerMenu'); next('start'); next('end');
+  assert.deepEqual(h.likes, []);
+});
 
 test('a swipe at an empty tail retains the current card and asks for supply', () => {
   const h = harness(1);

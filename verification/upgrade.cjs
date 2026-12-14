@@ -42,10 +42,18 @@ const cachedShell=async(page,version,app)=>{
   assert.equal(target.digest,sum(await fs.readFile(path.join(root,'app.js'))));
   assert.equal(target.controlled,'activated');assert.ok(target.home);assert.equal(target.app,'/app.js?v='+app);assert.equal(target.online,!offline);
 };
-const expectControl=(page,ver,timeout=15000)=>page.waitForFunction(async ver=>{
-  const names=(await caches.keys()).filter(k=>k.startsWith('wikiscroll-'));
-  return navigator.serviceWorker.controller?.state==='activated'&&names.length===1&&names[0].startsWith('wikiscroll-atlas-v'+ver+'-');
-},ver,{timeout});
+const expectControl=async(page,ver,timeout=15000)=>{
+  const deadline=Date.now()+timeout;
+  while(Date.now()<deadline){
+    const ok=await page.evaluate(async ver=>{
+      const names=(await caches.keys()).filter(k=>k.startsWith('wikiscroll-'));
+      return navigator.serviceWorker.controller?.state==='activated'&&names.length===1&&names[0].startsWith('wikiscroll-atlas-v'+ver+'-');
+    },ver);
+    if(ok)return;
+    await page.waitForTimeout(120);
+  }
+  const e=new Error('No active controller for v'+ver);e.name='TimeoutError';throw e;
+};
 const saved=page=>page.evaluate(async()=>{
   const request=indexedDB.open('wikiscroll');
   const mirror=await new Promise((resolve,reject)=>{

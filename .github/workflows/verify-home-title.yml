@@ -1,0 +1,102 @@
+name: Check homepage title
+on:
+  push:
+    branches: [test/home-title-ca1dc385]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          # pnpm is installed in a later step.
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@11.25.0
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Syntax checks
+        run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
+      - name: Build the unmodified production revision
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb"
+          test "$(git rev-parse HEAD^)" = "468e4f16983ab748e6aa499b4ecdc4569ee1a580"
+          git diff --check HEAD^ HEAD
+          git diff --numstat HEAD^ HEAD
+          test "$(git diff --name-only HEAD^ HEAD)" = "src/components/ReaderHead.astro"
+          git worktree add --detach "$RUNNER_TEMP/original" HEAD^
+          cd "$RUNNER_TEMP/original"
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build and run all tests on the precise title revision
+        run: |
+          set -euo pipefail
+          google-chrome --version
+          pnpm check | tee "$RUNNER_TEMP/test.log"
+          grep -Eq '^# skipped 0$' "$RUNNER_TEMP/test.log"
+          git diff --exit-code
+      - name: Check parsed metadata and compare every output file
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          class Head(HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.titles, self.meta, self.canonical, self.in_title = [], {}, [], False
+              def handle_starttag(self,tag,attrs):
+                  a = dict(attrs)
+                  if tag == 'title':
+                      self.in_title = True
+                      self.titles.append('')
+                  if tag == 'meta':
+                      self.meta.setdefault(a.get('property') or a.get('name'), []).append(a.get('content'))
+                  if tag == 'link' and a.get('rel') == 'canonical':
+                      self.canonical.append(a['href'])
+              def handle_endtag(self, tag):
+                  if tag == 'title': self.in_title = False
+              def handle_data(self, data):
+                  if self.in_title: self.titles[-1] += data
+          def verify(html):
+              head = Head()
+              head.feed(html.split('</head>',1)[0])
+              head.close()
+              print('HTML title',head.titles)
+              for key in ('og:title','twitter:title','application-name','apple-mobile-web-app-title'):
+                  print(key,head.meta.get(key))
+              print('Canonical',head.canonical)
+              assert head.titles == ['WikiScroll: Swipe Through Wikipedia & Wikivoyage']
+              for key in ('og:title','twitter:title'):
+                  assert head.meta[key] == ['WikiScroll: Replace doomscrolling with discovery']
+              for key in ('application-name','apple-mobile-web-app-title'):
+                  assert head.meta[key] == ['WikiScroll']
+              assert head.canonical == ['https://wikiscroll.com/']
+          from pathlib import Path
+          import re, os
+          a, b = Path(os.environ["RUNNER_TEMP"])/'original'/'dist', Path('dist')
+          html = (b/'index.html').read_text()
+          verify(html)
+          def files(dir):
+              return sorted(p.relative_to(dir) for p in dir.rglob('*') if p.is_file())
+          assert files(a) == files(b)
+          changed = [str(p) for p in files(a) if (a/p).read_bytes() != (b/p).read_bytes()]
+          print('Changed build output', changed)
+          assert changed == ['index.html','sw.js']
+          old = (a/'index.html').read_text()
+          assert old.count('<title>WikiScroll</title>') == 1
+          assert re.sub(r'<title>[^<]*</title>', '<title>WikiScroll</title>', html, count=1) == old
+          def normalized(file):
+              body, count = re.subn(rb"(const CACHE='wikiscroll-atlas-v[0-9]+-)[0-9a-f]{12}';", rb"\1HASH';", file.read_bytes())
+              assert count==1
+              return body
+          assert normalized(a/'sw.js') == normalized(b/'sw.js')
+          print('Only the homepage title and the generated offline cache hash changed across',len(files(a)),'output files')
+          PY

@@ -37,13 +37,14 @@ try {
  page.setDefaultTimeout(8000);
  await load('en');
  const cdp=engine==='chromium'?await ctx.newCDPSession(page):null;
- await page.evaluate(()=>{
+ const observe=()=>page.evaluate(()=>{
    window.events=[];
    for (const type of ['touchstart','touchend','touchcancel'])document.addEventListener(type,e=>{
      window.events.push({type,at:performance.now(),id:e.target.closest('.card')?.dataset.id,real:e.isTrusted,
        saved:JSON.parse(localStorage.ws_liked||'[]').map(a=>a.id),prevented:e.defaultPrevented});
    });
  });
+ await observe();
  const snapshot=()=>page.evaluate(()=>{
     const c=getCurrentFeedCard(),t=c.querySelector('.art-title'),r=t.getBoundingClientRect();
     const x=Math.round(r.left+r.width*.55),y=Math.round(r.top+r.height*.5);
@@ -187,6 +188,7 @@ try {
  await page.locator('#wBtn').click();await page.waitForFunction(()=>getCurrentFeedCard()?.dataset.id.startsWith('w'));await wait(410);
  await vertical();
  await page.reload({waitUntil:'load'});
+ await observe();
  await page.waitForFunction(()=>!!getCurrentFeedCard());await wait(100);
  assert.deepEqual((await snapshot()).saved.sort(),[third.id,guide.id].sort());
  // These checks run after the before/after replay and persistence checks.

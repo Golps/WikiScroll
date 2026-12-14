@@ -107,6 +107,22 @@ const guard=page=>page.on('pageerror',err=>{errors.push(err.message);console.log
     assert.equal(baseline.likes.length,1);assert.equal(baseline.likes[0].id,id);
     assert.deepEqual(baseline.mirror,baseline.likes);assert.deepEqual(baseline.collections,[{name:book,ids:[id]}]);
     console.log('WARM V145 PASS',browser.version(),'real Save, Collect, localStorage and IndexedDB, old shell controlled reload');
+    // The ambient reader fits whole sentences to the screen. Compare the
+    // rendered excerpt on the two revisions as well as every stored byte.
+    await ctx.setOffline(true);await p.waitForFunction(()=>!navigator.onLine);
+    await p.locator('#collTabs [data-cid="0"]').tap();
+    await p.locator('#likedList [data-read]').tap();
+    await p.locator('#ambientOverlay.open #ambientTitle').waitFor({state:'visible'});
+    assert.equal(await p.locator('#ambientTitle').textContent(),baseline.likes[0].title);
+    await p.evaluate(()=>document.fonts.ready.then(()=>true));await p.waitForTimeout(250);
+    const originalExcerpt=await p.locator('#ambientExcerpt').textContent();
+    assert.ok(originalExcerpt.length>90&&baseline.likes[0].body.startsWith(originalExcerpt));
+    assert.deepEqual(await saved(p),baseline);
+    const storedBytes=page=>page.evaluate(()=>[localStorage.ws_liked,localStorage.ws_collections]);
+    const originalBytes=await storedBytes(p);
+    console.log('OLD OFFLINE',originalExcerpt.length,'rendered of',baseline.likes[0].body.length,'stored characters');
+    await p.locator('#ambientClose').tap();
+    await ctx.setOffline(false);await p.waitForFunction(()=>navigator.onLine);
     root=release;
     await p.reload();
     let method='normal reload';
@@ -144,9 +160,13 @@ const guard=page=>page.on('pageerror',err=>{errors.push(err.message);console.log
     await q.locator('#likedList [data-read]').tap();
     await q.locator('#ambientOverlay.open #ambientTitle').waitFor({state:'visible'});
     assert.equal(await q.locator('#ambientTitle').textContent(),baseline.likes[0].title);
-    assert.equal(await q.locator('#ambientExcerpt').textContent(),baseline.likes[0].body);
+    await q.evaluate(()=>document.fonts.ready.then(()=>true));await q.waitForTimeout(250);
+    const upgradedExcerpt=await q.locator('#ambientExcerpt').textContent();
+    console.log('NEW OFFLINE',upgradedExcerpt.length,'rendered of',(await saved(q)).likes[0].body.length,'stored characters');
+    assert.equal(upgradedExcerpt,originalExcerpt);
+    assert.deepEqual(await storedBytes(q),originalBytes);
     assert.deepEqual(await saved(q),baseline);assert.equal(homeReads,reads);assert.deepEqual(errors,[]);
-    console.log('OFFLINE PASS new tab, server stopped, HTML and v124 from service worker, original collection, full saved title, text and IndexedDB mirror intact; zero page errors');
+    console.log('OFFLINE PASS new tab, server stopped, HTML and v124 from service worker, original collection, same fitted excerpt, full text and collection bytes plus IndexedDB mirror intact; zero page errors');
     await ctx.close();
   }finally{await browser.close()}
 })().catch(e=>{console.error('Diagnostics',JSON.stringify({swReads,misses:misses.slice(0,10),errors:errors.length}));console.error(e);process.exitCode=1}).finally(()=>{if(server.listening)server.close()});

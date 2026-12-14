@@ -8,20 +8,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: publisher
-            revision: dab4ad58c1d2c79c035c449672f51b33745c80f5
-          - name: both-in-scratch
-            revision: bbc477d377ce0e38367b19cb75189029bf012a32
-    name: Verify ${{ matrix.name }}
+    name: Check service worker transition
     defaults:
       run:
         working-directory: site
     env:
       ASTRO_TELEMETRY_DISABLED: '1'
+      WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,52 +25,54 @@ jobs:
         with:
           persist-credentials: false
           path: site
-          ref: ${{ matrix.revision }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: matrix.name == 'both-in-scratch'
-        with:
-          persist-credentials: false
-          path: publishing
-          ref: dab4ad58c1d2c79c035c449672f51b33745c80f5
-      - name: Check the two review diffs together in the disposable checkout
-        if: matrix.name == 'both-in-scratch'
-        run: |
-          set -euo pipefail
-          test "$(git -C ../publishing rev-parse HEAD)" = "dab4ad58c1d2c79c035c449672f51b33745c80f5"
-          for f in scripts/library-size.mjs .github/workflows/card-library.yml test/r2-inventory.test.js docs/CARD-LIBRARY.md scripts/build-library.mjs test/library.test.js; do
-            cp "../publishing/$f" "$f"
-          done
-          git diff --check
-          git diff --stat
-          test "$(git diff --name-only | wc -l)" = "6"
+          ref: bbc477d377ce0e38367b19cb75189029bf012a32
+          fetch-depth: 3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: site/.nvmrc
           package-manager-cache: false
-      - name: Check exact revision and install locked dependencies
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: publishing
+          ref: dab4ad58c1d2c79c035c449672f51b33745c80f5
+      - name: Verify exact prospective tree in the ephemeral workspace
         run: |
           set -euo pipefail
-          git rev-parse HEAD
-          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git rev-parse HEAD)" = "bbc477d377ce0e38367b19cb75189029bf012a32"
+          test "$(git rev-parse HEAD^)" = "ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb"
+          test "$(git -C ../publishing rev-parse HEAD)" = "dab4ad58c1d2c79c035c449672f51b33745c80f5"
+          for f in scripts/library-size.mjs .github/workflows/card-library.yml test/r2-inventory.test.js docs/CARD-LIBRARY.md scripts/build-library.mjs test/library.test.js; do
+            cp "../publishing/$f" "$f"
+            git add -- "$f"
+          done
+          git diff --cached --check ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb
+          git diff --cached --stat ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb
+          echo "Combined working tree $(git write-tree)"
+          test "$(git write-tree)" = "9210b04cd73933101b0f4a529279c859eff6755c"
+      - name: Build release assets with the locked packages
+        run: |
+          set -euo pipefail
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
-          google-chrome --version
-      - name: Syntax checks
-        run: for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f" || exit 1; done
-      - name: Production build and repository suite
-        run: pnpm test
-      - name: Set up disposable browser checks outside the checkout
-        if: matrix.name != 'publisher'
-        run: |
-          npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-          "$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit
-      - name: Chrome and WebKit on local assets with intercepted requests
-        if: matrix.name != 'publisher'
+          pnpm build
+          echo "f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38  dist/app.js" | sha256sum -c -
+          sha256sum dist/app.js dist/sw.js
+          git diff --exit-code
+      - name: Prepare temporary test-only browser tools
+        run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
+      - name: Build the previously deployed revision separately
         run: |
           set -euo pipefail
-          export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
-          status=0
-          for engine in chromium webkit; do
-            node ../checks/verification/reader.cjs "$engine" '${{ matrix.name }}' || status=1
-          done
-          exit "$status"
+          mkdir -p "$RUNNER_TEMP/previous"
+          git archive ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb | tar -x -C "$RUNNER_TEMP/previous"
+          cd "$RUNNER_TEMP/previous"
+          test "$(git hash-object --no-filters public/sw.js)" = "26250dc4c304e53a8511cbc45cd10c768a86c3a3"
+          test "$(git hash-object --no-filters public/app.js)" = "9c1ceec93bfc3b9055fa0d157899135ee7d14c87"
+          pnpm install --frozen-lockfile --offline
+          pnpm build
+          grep -Fq '/app.js?v=123' dist/index.html
+          grep -Fq 'wikiscroll-atlas-v145-' dist/sw.js
+          sha256sum dist/app.js dist/sw.js
+      - name: Upgrade a disposable warmed profile and read offline
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/upgrade.cjs "$RUNNER_TEMP/previous/dist"

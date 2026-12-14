@@ -77,6 +77,52 @@ try {
      touch('start',0);touch('move',.45);touch('move',1);touch(cancel?'cancel':'end',1);
    },{x,y,dx,dy,cancel});
  };
+ const vertical=async()=>{
+   await wait(420);
+   const base=await snapshot();
+   const pt=await page.evaluate(()=>{
+     const b=getCurrentFeedCard().querySelector('.art-body').getBoundingClientRect();
+     const x=Math.round(b.left+b.width*.52),y=Math.round(b.bottom-5);
+     const feed=document.querySelector('#feed');
+     return {x,y,hit:document.elementFromPoint(x,y).className,top:feed.scrollTop,height:feed.clientHeight};
+   });
+   if(cdp){
+     const send=(type,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x:pt.x,y,id:1}]});
+     await send('touchStart',pt.y);
+     for(let i=1;i<=10;i++){await page.waitForTimeout(15);await send('touchMove',Math.round(pt.y-(pt.y-25)*i/10));}
+     await send('touchEnd');
+   }else{
+     await swipe(pt,0,{dy:-75});await page.evaluate(()=>getCurrentFeedCard().nextElementSibling.scrollIntoView({block:'start',behavior:'instant'}));
+   }
+   await wait(800);
+   const after=await snapshot();
+   console.log('VERTICAL',engine,JSON.stringify({base,pt,after,trace:await trace()}));
+   assert.notEqual(after.id,base.id);
+   assert.deepEqual(after.saved,base.saved);
+ };
+ // In an engine with slow animation frames, also reproduce within the tap
+ // window while the first swipe is still in flight. Both starts go through
+ // the full document listeners in one synchronous in-page event sequence.
+ const inFlight=async()=>{
+   const a=await snapshot();
+   const result=await page.evaluate(()=>{
+     const c=getCurrentFeedCard(),title=c.querySelector('.art-title'),r=title.getBoundingClientRect();
+     const x=r.x+.55*r.width,y=r.y+.5*r.height;
+     const target=document.elementFromPoint(x,y);
+     const dispatch=(type,dx,id)=>{
+       const e=new Event('touch'+type,{bubbles:true,cancelable:true}),p={target,clientX:x+dx,clientY:y,identifier:id};
+       Object.defineProperties(e,{touches:{value:type==='end'?[]:[p]},changedTouches:{value:[p]}});
+       target.dispatchEvent(e);
+     };
+     for(const id of [51,52]){dispatch('start',0,id);dispatch('move',-155,id);dispatch('end',-155,id);}
+     return {locked:feedMotionLocked,saved:JSON.parse(localStorage.ws_liked||'[]').map(a=>a.id),events:window.events.slice(-4)};
+   });
+   console.log('IN-FLIGHT',engine,JSON.stringify({id:a.id,...result}));
+   assert.ok(result.locked);assert.ok(result.events[2].at-result.events[0].at<340);
+   assert.deepEqual(result.saved,before?[a.id]:[]);
+   const after=await settled(a.next);
+   assert.deepEqual(after.saved,result.saved);
+ };
  const rapid=async (label,synthetic=false)=>{
    const a=await snapshot();assert.ok(a.hit,JSON.stringify(a));
    await swipe(a,-155,{synthetic});
@@ -88,11 +134,15 @@ try {
    assert.equal(starts.length,2,JSON.stringify(log));
    const delta=Math.round(starts[1].at-starts[0].at);
    console.log('REPLAY',label,JSON.stringify({deltaMs:delta,ids:[a.id,b.id,c.id],real:starts.every(s=>s.real),savedAtStart:starts[1].saved,savedAfter:c.saved}));
-   if(label==='cover-reduced')assert.ok(delta<340,'must exercise the affected interval');
-   if(before){assert.deepEqual(starts[1].saved,[b.id]);assert.deepEqual(c.saved,[b.id]);}
+   if(label==='cover-reduced'&&cdp)assert.ok(delta<340,'must exercise the affected interval');
+   if(before&&delta<340){assert.deepEqual(starts[1].saved,[...a.saved,b.id]);assert.deepEqual(c.saved,[...a.saved,b.id]);}
    else {assert.deepEqual(starts[1].saved,a.saved);assert.deepEqual(c.saved,a.saved);}
  };
+ console.log('MEDIA',engine,await page.evaluate(()=>[matchMedia('(prefers-reduced-motion: reduce)').matches,document.visibilityState,typeof TouchEvent,typeof Touch]));
+ await inFlight();
+ await wait(420);
  await rapid('cover-reduced');
+ await vertical();
  if(before){assert.deepEqual(errors,[]);console.log('BASELINE REPRODUCED',engine);return;}
  for(const [w,h] of [[594,368],[951,585],[669,867],[382,580]]){
    await resize([w,h]);await rapid('reduced-'+w+'x'+h);
@@ -135,16 +185,7 @@ try {
  await resize([951,585]);const unfolded=await settled(guide.id);assert.equal(unfolded.mark,true);
  await resize([382,580]);assert.equal((await settled(guide.id)).mark,true);
  await page.locator('#wBtn').click();await page.waitForFunction(()=>getCurrentFeedCard()?.dataset.id.startsWith('w'));await wait(410);
- const base=await snapshot();
- if(cdp){
-   await swipe(base,0,{dy:-Math.min(300,base.y-20)});
-   await page.waitForFunction(id=>getCurrentFeedCard()?.dataset.id!==id,base.id,{timeout:3500});
- }else{
-   await swipe(base,0,{dy:-75});await page.evaluate(()=>getCurrentFeedCard().nextElementSibling.scrollIntoView({block:'start',behavior:'instant'}));
- }
- await wait(550);
- assert.notEqual((await snapshot()).id,base.id);
- assert.deepEqual((await snapshot()).saved,base.saved);
+ await vertical();
  await page.reload({waitUntil:'load'});
  await page.waitForFunction(()=>!!getCurrentFeedCard());await wait(100);
  assert.deepEqual((await snapshot()).saved.sort(),[third.id,guide.id].sort());

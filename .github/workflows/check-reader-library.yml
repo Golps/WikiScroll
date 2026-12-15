@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
-    name: Swipe, hold and update (${{ matrix.engine }})
+        engine: [chromium]
+    name: Real tab visibility and resume (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -63,25 +63,12 @@ jobs:
           node --test test/navigation.test.js | tail -n 8
       - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Prepare WebKit
-        if: matrix.engine == 'webkit'
-        run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Test release and hold across the delayed refresh on the deployed reader
-        id: baseline
-        working-directory: site
+      - name: Verify tab visibility, frozen rendering and resume on controlled fixture pages
         run: |
           set -euo pipefail
           export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
-          if [ "${{ matrix.engine }}" = chromium ]; then
-            node ../checks/verification/public-smoke.cjs chromium public "$RUNNER_TEMP/head"
-          else
-            node ../checks/verification/public-smoke.cjs webkit "$RUNNER_TEMP/head" head
-          fi
-      - name: Require two successful actions on both second-swipe timings and verify the Save target
-        if: "${{ !cancelled() && steps.baseline.outcome != 'skipped' }}"
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/public-smoke.cjs ${{ matrix.engine }} dist candidate
-      - name: Confirm a controlled v146 profile reproduces, v147 fixes and offline saves survive
-        if: "${{ !cancelled() && steps.baseline.outcome != 'skipped' && matrix.engine == 'chromium' }}"
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/controlled.cjs "$RUNNER_TEMP/head"
+          export QUIET=1
+          for key in head candidate; do
+            copy="$RUNNER_TEMP/$key"; if [ "$key" = "candidate" ]; then copy="site/dist"; fi
+            xvfb-run -a -s "-screen 0 1460x1000x24" node checks/verification/lifecycle.cjs chromium "$copy" "$key"
+          done

@@ -1,0 +1,233 @@
+--- a/public/app.js
++++ b/public/app.js
+@@ -1711,20 +1711,38 @@
+ {
+   const feed = document.getElementById('feed');
+   const ptr = document.getElementById('ptrIndicator');
+-  let ptrStartY = 0, ptrActive = false, ptrDist = 0;
++  let ptrStartX = 0, ptrStartY = 0, ptrActive = false, ptrDist = 0, ptrTimer = null;
+   const PTR_THRESHOLD = 80;
+ 
++  function dismissPull() {
++    if (!ptrActive && ptrTimer === null) return;
++    ptrActive = false;
++    clearTimeout(ptrTimer);
++    ptrTimer = null;
++    ptr.style.transition = 'transform .5s cubic-bezier(.34,1.56,.64,1)';
++    ptr.style.transform = 'translateX(-50%) translateY(-60px)';
++    ptr.classList.remove('ready','loading');
++  }
++
++  feed.addEventListener('touchcancel', dismissPull, {passive:true});
++  window.addEventListener('feed-reset', dismissPull);
+   feed.addEventListener('touchstart', ev => {
+-    if (feed.scrollTop > 5 || ev.touches.length > 1) return;
++    // A delayed refresh must never replace a newer interaction or source.
++    dismissPull();
++    if (feedMotionLocked || feed.scrollTop > 5 || ev.touches.length !== 1) return;
++    ptrStartX = ev.touches[0].clientX;
+     ptrStartY = ev.touches[0].clientY;
+     ptrActive = true;
+     ptrDist = 0;
+-    ptr.classList.remove('ready','loading');
+   }, {passive:true});
+ 
+   feed.addEventListener('touchmove', ev => {
+     if (!ptrActive) return;
++    if (feedMotionLocked || feed.scrollTop > 5 || ev.touches.length !== 1) return dismissPull();
++    const dx = Math.abs(ev.touches[0].clientX - ptrStartX);
+     const dy = ev.touches[0].clientY - ptrStartY;
++    // The feed sees this move before the document's horizontal swipe handler.
++    if (dx > 10 && Math.abs(dy) <= dx + 8) return dismissPull();
+     if (dy < 0) { ptrDist = 0; return; }
+     ptrDist = Math.min(dy, 140);
+     // Rubber-band: diminishing returns past threshold
+@@ -1735,23 +1753,19 @@
+     else ptr.classList.remove('ready');
+   }, {passive:true});
+ 
+-  feed.addEventListener('touchend', () => {
++  feed.addEventListener('touchend', ev => {
+     if (!ptrActive) return;
+-    ptrActive = false;
+-    ptr.style.transition = 'transform .5s cubic-bezier(.34,1.56,.64,1)';
+-    ptr.style.transform = 'translateX(-50%) translateY(-60px)';
+-    if (ptrDist >= PTR_THRESHOLD) {
+-      ptr.classList.remove('ready');
+-      ptr.classList.add('loading');
+-      // Hold spinner briefly then refresh
+-      setTimeout(() => {
+-        ptr.classList.remove('loading');
+-        resetFeed();
+-        toast('Feed refreshed');
+-      }, 600);
+-    } else {
+-      ptr.classList.remove('ready');
+-    }
++    dismissPull();
++    if (ev.touches.length || feedMotionLocked || feed.scrollTop > 5 || ptrDist < PTR_THRESHOLD) return;
++    ptr.classList.add('loading');
++    // Hold spinner briefly then refresh
++    ptrTimer = setTimeout(() => {
++      ptrTimer = null;
++      ptr.classList.remove('loading');
++      if (feedMotionLocked || feed.scrollTop > 5) return;
++      resetFeed();
++      toast('Feed refreshed');
++    }, 600);
+   }, {passive:true});
+ }
+ 
+--- a/public/sw.js
++++ b/public/sw.js
+@@ -1,5 +1,5 @@
+-const CACHE='wikiscroll-atlas-v146';
+-const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=53','/about/','/about.css?v=51','/about.js?v=49','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=23','/translations/es.js?v=23','/translations/fr.js?v=23','/translations/de.js?v=23','/translations/it.js?v=23','/translations/pt.js?v=23','/translations/ru.js?v=23','/translations/ja.js?v=23','/translations/zh.js?v=23','/translations/ar.js?v=23','/translations/hi.js?v=23','/translations/ko.js?v=23','/translations/nl.js?v=23','/translations/pl.js?v=23','/translations/he.js?v=23','/i18n.js?v=56','/features.js?v=77','/webmcp.js?v=2','/','/app.js?v=124','/atlas.js?v=58','/manifest.json','/images/icon-192.png','/images/icon-512.png',/* ASTRO_STYLES */];
++const CACHE='wikiscroll-atlas-v147';
++const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=53','/about/','/about.css?v=51','/about.js?v=49','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=23','/translations/es.js?v=23','/translations/fr.js?v=23','/translations/de.js?v=23','/translations/it.js?v=23','/translations/pt.js?v=23','/translations/ru.js?v=23','/translations/ja.js?v=23','/translations/zh.js?v=23','/translations/ar.js?v=23','/translations/hi.js?v=23','/translations/ko.js?v=23','/translations/nl.js?v=23','/translations/pl.js?v=23','/translations/he.js?v=23','/i18n.js?v=56','/features.js?v=77','/webmcp.js?v=2','/','/app.js?v=125','/atlas.js?v=58','/manifest.json','/images/icon-192.png','/images/icon-512.png',/* ASTRO_STYLES */];
+ // Wikimedia serves article images from both hosts (thumb.wikimedia.org since 2026).
+ const IMAGE_HOSTS=new Set(['upload.wikimedia.org','thumb.wikimedia.org']);
+ // Offline openings need one shard of each starter set (scripts/build-starter.mjs)
+--- a/src/components/ReaderScripts.astro
++++ b/src/components/ReaderScripts.astro
+@@ -1,6 +1,6 @@
+ <script is:inline src="/i18n.js?v=56"></script>
+ <script is:inline src="/discovery.js?v=53"></script>
+-<script is:inline src="/app.js?v=124"></script>
++<script is:inline src="/app.js?v=125"></script>
+ <script is:inline src="/atlas.js?v=58"></script>
+ <noscript><p>WikiScroll is a free Wikipedia and Wikivoyage discovery reader. Enable JavaScript to browse articles, save favorites, and explore topics in 15 languages.</p></noscript>
+ <script is:inline src="/features.js?v=77"></script>
+--- a/test/navigation.test.js
++++ b/test/navigation.test.js
+@@ -6,6 +6,7 @@
+ 
+ const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+ const geometry = source.slice(source.indexOf('// ── FEED GEOMETRY'), source.indexOf('// ── BOOT'));
++const pull = source.slice(source.indexOf('// ── PULL TO REFRESH'), source.indexOf('// ── RENDER'));
+ const navigationStart = source.indexOf('(function() {', source.indexOf('// rAF-driven swipe engine'));
+ const navigation = source.slice(navigationStart, source.indexOf('// ── MAP EXPLORER', navigationStart));
+ 
+@@ -17,12 +18,13 @@
+   };
+   const classList = () => {
+     const names = new Set();
+-    return {add: name => names.add(name), remove: name => names.delete(name), contains: name => names.has(name)};
++    return {add: (...args) => args.forEach(name => names.add(name)), remove: (...args) => args.forEach(name => names.delete(name)), contains: name => names.has(name)};
+   };
+   const element = () => ({style: {}, classList: classList(), offsetWidth: 1,
+     ...(anims && {animate(frames, options) { const anim = {el: this, frames, options, playState: 'running', cancel() { this.playState = 'idle'; this.cancelled = true; }}; anims.push(anim); return anim; }})});
+   let cards = [], now = 0, nextRaf = 1, ensureCalls = 0, supply = 0;
+-  const raf = new Map(), likes = [];
++  const raf = new Map(), likes = [], timers = new Map();
++  let timer = 0, refreshes = 0;
+   const feed = {
+     style: {}, scrollTop: 0, clientHeight: height, offsetTop: 30, offsetParent: null,
+     querySelectorAll: () => cards,
+@@ -65,7 +67,9 @@
+     performance: {now: () => now}, Date: {now: () => now + 1000},
+     requestAnimationFrame: callback => { const id = nextRaf++; raf.set(id, callback); return id; },
+     cancelAnimationFrame: id => raf.delete(id),
+-    setTimeout: () => 1, clearTimeout() {},
++    setTimeout(fn, ms) { timers.set(++timer, {fn, at:now + ms}); return timer; },
++    clearTimeout(id) { timers.delete(id); },
++    resetFeed() { refreshes++; dispatch('window', 'feed-reset'); }, toast() {},
+     ensureFeedAhead() {
+       ensureCalls++;
+       while (supply > 0) {
+@@ -82,7 +86,7 @@
+     liked: new Map(), feedSeen: new Set(cards.map(card => card.dataset.id)),
+     fillGeneration: 0, swipeEnabled: true, ambientEnabled: true,
+   });
+-  vm.runInContext(savedKeys + geometry + navigation, context);
++  vm.runInContext(savedKeys + geometry + pull + navigation, context);
+   function dispatch(scope, type, event = {}) {
+     const ev = {target: {closest: () => null}, cancelable: true, prevented: false, preventDefault() { this.prevented = true; }, ...event};
+     for (const handler of handlers[scope].get(type) || []) handler(ev);
+@@ -95,6 +99,11 @@
+   }
+   return {
+     context, feed, likes, get cards() { return cards; }, get ensureCalls() { return ensureCalls; },
++    indicator: namedElement('ptrIndicator'), get refreshes() { return refreshes; },
++    tick(ms) {
++      now += ms;
++      for (const [id, entry] of timers) if (entry.at <= now) { timers.delete(id); entry.fn(); }
++    },
+     get pendingFrames() { return raf.size; }, step, dispatch,
+     overlay(id, open = true, dialog = false) {
+       const el = namedElement(id); el.dialog = dialog; el.open = open;
+@@ -113,9 +122,73 @@
+   return (type, x = 220, y = 310, identifier = 1) => {
+     const point = {clientX: x, clientY: y, identifier};
+     const touches = type === 'end' || type === 'cancel' ? [] : [point];
+-    return h.dispatch('document', 'touch' + type, {target, touches, changedTouches: [point]});
++    const event = {target, touches, changedTouches: [point]};
++    h.dispatch('feed', 'touch' + type, event);
++    return h.dispatch('document', 'touch' + type, event);
+   };
+ }
++
++test('a sideways swipe at the top never arms a second, delayed pull to refresh', () => {
++  for (const sign of [-1, 1]) {
++    const h = harness(4), touch = finger(h);
++    touch('start'); touch('move', 220 + sign * 42, 318);
++    touch('move', 220 + sign * 148, 404); touch('end', 220 + sign * 148, 404);
++    h.step(480); h.step(20);
++    assert.equal(h.current(), 'w2');
++    assert.deepEqual(h.likes, sign > 0 ? ['w1'] : []);
++    h.tick(600);
++    assert.equal(h.refreshes, 0);
++  }
++});
++
++test('a second drag during a flight and an interrupted pull cannot refresh', () => {
++  for (const interrupt of ['flight', 'cancel', 'multitouch', 'disabled', 'control']) {
++    const h = harness(3), touch = finger(h, h.cards[0], interrupt === 'control' ? 'button' : '');
++    if (interrupt === 'flight') {
++      touch('start'); touch('move', 70); touch('end', 70); h.step(40);
++    }
++    if (interrupt === 'disabled') h.context.swipeEnabled = false;
++    touch('start');
++    if (['disabled', 'control'].includes(interrupt)) touch('move', 172, 315);
++    touch('move', interrupt === 'disabled' || interrupt === 'control' ? 80 : 220, 410);
++    if (interrupt === 'multitouch') h.dispatch('feed', 'touchstart', {touches: [{}, {}]});
++    if (interrupt === 'cancel') touch('cancel');
++    else touch('end');
++    h.tick(700);
++    assert.equal(h.refreshes, 0, interrupt);
++    assert.equal(h.indicator.classList.contains('ready'), false, interrupt);
++    assert.equal(h.indicator.classList.contains('loading'), false, interrupt);
++  }
++});
++
++test('deliberate downward pulls keep the 80 px threshold, top boundary and 600 ms delay', () => {
++  for (const [top, dy, expected] of [[0, 79, 0], [0, 80, 1], [5, 95, 1], [6, 95, 0]]) {
++    const h = harness(3), touch = finger(h);
++    h.feed.scrollTop = top;
++    touch('start'); touch('move', 229, 341); touch('move', 236, 310 + dy); touch('end', 236, 310 + dy);
++    h.tick(599); assert.equal(h.refreshes, 0);
++    h.tick(1); assert.equal(h.refreshes, expected);
++    assert.deepEqual(h.likes, []);
++  }
++});
++
++test('a pending refresh cannot replace a different source or a later interaction', () => {
++  for (const next of ['reset', 'save', 'swipe']) {
++    const h = harness(4), touch = finger(h);
++    touch('start'); touch('move', 220, 410); touch('end', 220, 410);
++    assert.equal(h.indicator.classList.contains('loading'), true);
++    h.tick(390);
++    if (next === 'reset') h.reset();
++    if (next === 'save') {
++      const button = finger(h, h.cards[0], 'button');
++      button('start'); button('end');
++    }
++    if (next === 'swipe') { touch('start'); touch('move', 70); touch('end', 70); }
++    h.tick(300);
++    assert.equal(h.refreshes, 0, next);
++    assert.equal(h.indicator.classList.contains('loading'), false);
++  }
++});
+ 
+ test('two left swipes 330 ms apart skip two cards without saving either one', () => {
+   const h = harness(4);

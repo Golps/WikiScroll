@@ -7,25 +7,67 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 9
+    timeout-minutes: 16
     strategy:
       fail-fast: false
       matrix:
-        engine: [webkit]
-    name: WebKit touch target check (${{ matrix.engine }})
+        engine: [chromium, webkit]
+    name: Reader revision comparison (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          path: checks
           sparse-checkout: verification
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: site
+          ref: 86e120cb866a36257443288cf796bfc323a52f72
+          fetch-depth: 7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version-file: .nvmrc
+          node-version-file: site/.nvmrc
           package-manager-cache: false
+      - name: Build the released revisions with only their locked packages
+        working-directory: site
+        env:
+          ASTRO_TELEMETRY_DISABLED: '1'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "86e120cb866a36257443288cf796bfc323a52f72"
+          git diff --exit-code 62edccd70c54e2d85cd1677dcda6de9bdc078a86 HEAD -- . ':!public/data/starter/**'
+          git diff --exit-code 6853019e360d46fbe5b246be590cdf9e84a4cc51 HEAD -- package.json pnpm-lock.yaml
+          git diff --stat 6853019e360d46fbe5b246be590cdf9e84a4cc51 62edccd70c54e2d85cd1677dcda6de9bdc078a86 -- public/*.js src/
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+          pnpm build
+          echo "head $(git rev-parse HEAD)"; sha256sum dist/app.js dist/atlas.js dist/sw.js dist/_astro/*.css
+          echo "f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38  dist/app.js" | sha256sum -c -
+          echo "acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626  dist/sw.js" | sha256sum -c -
+          git diff --exit-code
+          cp -r dist "$RUNNER_TEMP/head"
+          for item in legacy:6853019e360d46fbe5b246be590cdf9e84a4cc51 duo:468e4f16983ab748e6aa499b4ecdc4569ee1a580 before:ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb liveFix:62edccd70c54e2d85cd1677dcda6de9bdc078a86; do
+            key="${item%%:*}"; sha="${item#*:}"
+            mkdir "$RUNNER_TEMP/src-$key"
+            git archive "$sha" | tar -x -C "$RUNNER_TEMP/src-$key"
+            (cd "$RUNNER_TEMP/src-$key"; pnpm install --frozen-lockfile --offline; pnpm build; echo "$key $sha"; sha256sum dist/app.js dist/atlas.js dist/sw.js dist/_astro/*.css)
+            mv "$RUNNER_TEMP/src-$key/dist" "$RUNNER_TEMP/$key"
+          done
+          for f in app.js sw.js atlas.js index.html; do cmp "$RUNNER_TEMP/head/$f" "$RUNNER_TEMP/liveFix/$f"; done
+          diff -qr "$RUNNER_TEMP/head/_astro" "$RUNNER_TEMP/liveFix/_astro"
+          cmp "$RUNNER_TEMP/duo/app.js" "$RUNNER_TEMP/before/app.js"
+          diff -qr "$RUNNER_TEMP/duo/_astro" "$RUNNER_TEMP/before/_astro"
       - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Verify public shell and trace interactions with fixture cards
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node verification/transitions.cjs ${{ matrix.engine }} public
+      - name: Compare ordinary portrait controls and first-card boundary gestures
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
+          for key in head legacy before duo; do
+            node checks/verification/compare.cjs ${{ matrix.engine }} "$RUNNER_TEMP/$key" "$key"
+          done

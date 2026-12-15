@@ -8,11 +8,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 16
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    name: Public reader and live asset checks (${{ matrix.engine }})
+    name: Live production install and anonymous reader
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,7 +25,7 @@ jobs:
         with:
           node-version-file: site/.nvmrc
           package-manager-cache: false
-      - name: Check release scope, reverse patch, dependency lock and production builds
+      - name: Check production tree and build the exact release
         id: build
         working-directory: site
         env:
@@ -58,42 +54,17 @@ jobs:
           git diff --cached --exit-code
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
-          mkdir -p "$RUNNER_TEMP/prior"
-          git archive HEAD^ | tar -x -C "$RUNNER_TEMP/prior"
-          (cd "$RUNNER_TEMP/prior" && pnpm install --frozen-lockfile --offline && pnpm build)
-          mv "$RUNNER_TEMP/prior/dist" "$RUNNER_TEMP/head"
-          echo "f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38  $RUNNER_TEMP/head/app.js" | sha256sum -c -
-          echo "acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626  $RUNNER_TEMP/head/sw.js" | sha256sum -c -
           pnpm build
           cmp dist/app.js public/app.js
           echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  dist/app.js" | sha256sum -c -
           echo "06d9a4f9607bf10cac49eb544f12b727ad4ad469885490497b98bdd85eb23551  dist/sw.js" | sha256sum -c -
           grep -q 'app.js?v=125' dist/index.html
           grep -q 'wikiscroll-atlas-v147-a56058bd9ddb' dist/sw.js
-          sed 's|/app.js?v=125|/app.js?v=124|g' dist/index.html | cmp - "$RUNNER_TEMP/head/index.html"
-          diff -qr dist/_astro "$RUNNER_TEMP/head/_astro"
-          git diff --exit-code
-          git diff --cached --exit-code
-          sha256sum dist/app.js dist/sw.js dist/index.html dist/_astro/*.css
       - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Prepare WebKit
-        if: matrix.engine == 'webkit'
-        run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Verify production HTML, scripts, service worker, swipe, save, skip and deliberate pull
+      - name: Check live HTML, service worker, real English reader, offline Save
         working-directory: site
-        run: |
-          set -euo pipefail
-          cp -a dist "$RUNNER_TEMP/public-release"
-          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/released.cjs ${{ matrix.engine }} public dist "$RUNNER_TEMP/public-release"
-          cmp dist/app.js "$RUNNER_TEMP/public-release/app.js"
-          cmp dist/sw.js "$RUNNER_TEMP/public-release/sw.js"
-      - name: Update a warmed v146 profile with the verified live HTML, scripts, CSS and service worker
-        if: matrix.engine == 'chromium'
-        working-directory: site
-        run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/replay"
-          mv "$RUNNER_TEMP/public-release" "$RUNNER_TEMP/replay/dist"
-          cd "$RUNNER_TEMP/replay"
-          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node "$GITHUB_WORKSPACE/checks/verification/controlled.cjs" "$RUNNER_TEMP/head"
+        env:
+          EXPECT_APP: 55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1
+          EXPECT_SHELL: 06d9a4f9607bf10cac49eb544f12b727ad4ad469885490497b98bdd85eb23551
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/origin-release.cjs

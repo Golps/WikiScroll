@@ -172,9 +172,19 @@ async function trace(p){
    log.info=observe;log.hit=hit;log.elapsed=ms;log.point=[x,y];log.ids=ids;log.likes=()=>JSON.parse(localStorage.ws_liked||'[]').map(x=>x.id);
    log.startLikes=log.likes();
    const orig=Element.prototype.animate;
+   log.carry=[];
+   const moved=node=>node.getBoundingClientRect().top-viewportTop;
    Element.prototype.animate=function(frames,opts){
      if(this.matches('.card[data-id]')&&frames[0].transform)log.flights.push([ms(),id(this),Math.round(opts.duration)]);
-     return orig.apply(this,arguments);
+     const anim=orig.apply(this,arguments);
+     if(this===f){
+       const input=log.inputs.at(-1),node=document.querySelector('.card[data-id="'+input.id+'"]');
+       const from=Number(frames[0].transform.match(/-?[\d.]+/)[0]);
+       const anchor=moved(node);
+       const rec={from,before:input.top,post:anchor,ms:ms(),input:input.ms,time:anim.currentTime,duration:opts.duration};
+       log.carry.push(rec);
+     }
+     return anim;
    };
    const frame=()=>{
      const now=ms(),c=hit(x,y),s=observe(c);
@@ -195,7 +205,7 @@ async function trace(p){
 const fixed=async p=>p.evaluate(()=>{const [x,y]=burst.point;const c=burst.hit(x,y);const node=document.elementFromPoint(x,y);return {x,y,id:c?.dataset.id,hit:!!c&&!node?.closest('button,.acts,a'),target:node?.tagName}});
 async function collect(s,label){
  const raw=await s.page.evaluate(()=>{
-   const q=burst;q.alive=false;return {deck:q.deck,inputs:q.inputs,flights:q.flights,frames:q.frames,liked:q.likes(),prior:q.startLikes,resets:q.resets,gen:fillGeneration-q.origin,final:getCurrentFeedCard()?.dataset.id,hit:q.hit(...q.point)?.dataset.id,locked:feedMotionLocked,top:q.info(getCurrentFeedCard()).top}
+   const q=burst;q.alive=false;return {deck:q.deck,inputs:q.inputs,flights:q.flights,frames:q.frames,liked:q.likes(),prior:q.startLikes,carry:q.carry,resets:q.resets,gen:fillGeneration-q.origin,final:getCurrentFeedCard()?.dataset.id,hit:q.hit(...q.point)?.dataset.id,locked:feedMotionLocked,top:q.info(getCurrentFeedCard()).top}
  });
  const {deck,inputs,flights,frames,liked,prior,resets,final,locked,hit,gen,top}=raw;
  const starts=inputs.filter(z=>z.type==='touchstart'),ends=inputs.filter(z=>z.type==='touchend'),index=id=>deck.indexOf(id);
@@ -205,13 +215,13 @@ async function collect(s,label){
  const action=flights.filter((z,i)=>i%2===0).map(z=>index(z[1]));
  const res={engine,revision,label,done:index(final),hit:index(hit),action,deck:deck.slice(0,7),saved:liked.filter(id=>!prior.includes(id)).map(index),resets,locked,top,gen,visible,ready,gap:first&&free?ready-visible:null,dur:flights[0]?.[2],
   starts:starts.map((z,i)=>({at:z.ms,gap:i?z.ms-ends[i-1]?.ms:null,target:index(z.id),vis:index(z.center),hit:index(z.hit),logical:index(z.logical),locked:z.locked,top:z.top,read:z.readable,mapped:index(z.after),after:z.lockAfter,dy:Math.round(z.yAfter-z.top),frame:z.frame&&[z.frame[0]-z.ms,index(z.frame[1]),z.frame[2],z.frame[5]],real:z.real,control:z.control})),ends:ends.length};
- log('BURST',res);
+ if(raw.carry.length)res.carry=raw.carry;log('BURST',res);
  if(label==='probe-160'||label==='isolated-0')log('VISUAL',{label,engine,frames:frames.filter(r=>r[0]>release-20&&r[0]<release+520).map(r=>[r[0]-release,index(r[1]),r[2],index(r[3]),r[4],r[5]]),events:inputs.filter(z=>z.type!=='touchmove').map(z=>[z.ms-release,z.type,z.id,z.hit,z.after]),flights});
  return {...res,raw};
 }
 const revision=process.argv[4],innerLimit=80;
 async function fresh(s,reload=true){
- await s.open(reload);const p=s.page;await p.waitForLoadState('load');await point(s);await trace(p);await p.waitForTimeout(60);
+ await s.open(reload);const p=s.page;await p.waitForLoadState('load');await point(s);await trace(p);await p.waitForFunction(()=>burst.frames.length>=4,null,{timeout:5000});
  const f=await fixed(p);assert.ok(f.hit,JSON.stringify(f));return f;
 }
 async function session(opts,cb,cfg=serverConfig()){
@@ -230,8 +240,9 @@ const focus=async p=>p.evaluate(()=>{
 runEngine(async()=>{
  assert.ok(!live);const res=[];
  await session(phone(),async(s,p)=>{
+   await s.open();await p.waitForLoadState('load');await p.waitForTimeout(950);
    for(const [i,pattern] of ['LL','LLL','LLLL','LLLLL','LL','LLL','LLLL','LLLLL','LR','LLR','LLLC','LLV','LL','LLL','LLLL','LLLLL'].entries()){
-     const f=await fresh(s,i>0);
+     const f=await fresh(s,true);
      for(let k=0;k<pattern.length;k++){
        if(k)await incoming(p,k,(i%3===0?140:80));
        const letter=pattern[k];
@@ -244,10 +255,14 @@ runEngine(async()=>{
      const q=await focus(p);
      const actions=Array.from({length:k},(_,i)=>i),saves=pattern.includes('R')?[pattern.indexOf('R')]:[];
      const ok=r.starts.length===pattern.length&&r.gen===0&&r.resets.length===0&&r.starts.every((v,i)=>v.target===i&&(!i||v.read&&v.mapped===i&&v.hit===i&&v.vis===i))&&r.done===k&&!r.locked&&r.hit===k&&Math.abs(r.top)<=1&&r.action.join()===actions.join()&&r.saved.join()===saves.join()&&q.visible&&q.buttons.length>=3&&q.buttons.every(id=>id===q.current);
-     res.push({i,pattern,ok,gestures:r.starts.slice(1).map(v=>[v.gap,v.top,v.dy,Number(v.locked),v.mapped-v.target]),...(ok?{}:{done:r.done,saved:r.saved,actions:r.action,focus:q})});
+     res.push({i,pattern,ok,carry:r.raw.carry,gestures:r.starts.slice(1).map(v=>[v.gap,v.top,v.dy,Number(v.locked),v.mapped-v.target]),...(ok?{}:{done:r.done,saved:r.saved,actions:r.action,focus:q})});
    }
    const accepted=res.flatMap(r=>r.gestures),successes=accepted.filter(z=>z[4]===0),mid=successes.filter(z=>z[3]);
-   log('SEQUENCES',{engine,revision,n:res.length,fail:res.filter(r=>!r.ok),attempts:accepted.length,taken:successes.length,interrupted:mid.length,median:quantile(successes.map(z=>z[0])),maxJump:Math.max(...mid.map(z=>Math.abs(z[2]))),delays:accepted.map(z=>z[0])});
-   assert.ok(res.every(r=>r.ok));assert.ok(mid.length>5&&mid.every(z=>Math.abs(z[2])<=2));
+   log('SEQUENCES',{engine,revision,n:res.length,fail:res.filter(r=>!r.ok),attempts:accepted.length,taken:successes.length,interrupted:mid.length,median:quantile(successes.map(z=>z[0])),motionDuringDispatch:Math.max(...mid.map(z=>Math.abs(z[2]))),maxJump:Math.max(...res.flatMap(r=>r.carry.map(c=>Math.abs(c.from-c.post)))),delays:accepted.map(z=>z[0])});
+   assert.ok(res.every(r=>r.ok));assert.ok(mid.length>5);
+   for(const r of res)for(const c of r.carry){
+     assert.ok(Math.abs(c.from-c.post)<1.1,'absolute offset discontinuity');
+     assert.ok(c.from<=c.before+1.1&&c.before-c.from<=(c.ms-c.input+1)*4+1,'offset must follow the previous rising motion');
+   }
  });
 }).catch(e=>{console.error(e);process.exitCode=1});

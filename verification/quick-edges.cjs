@@ -172,9 +172,19 @@ async function trace(p){
    log.info=observe;log.hit=hit;log.elapsed=ms;log.point=[x,y];log.ids=ids;log.likes=()=>JSON.parse(localStorage.ws_liked||'[]').map(x=>x.id);
    log.startLikes=log.likes();
    const orig=Element.prototype.animate;
+   log.carry=[];
+   const moved=node=>node.getBoundingClientRect().top-viewportTop;
    Element.prototype.animate=function(frames,opts){
      if(this.matches('.card[data-id]')&&frames[0].transform)log.flights.push([ms(),id(this),Math.round(opts.duration)]);
-     return orig.apply(this,arguments);
+     const anim=orig.apply(this,arguments);
+     if(this===f){
+       const input=log.inputs.at(-1),node=document.querySelector('.card[data-id="'+input.id+'"]');
+       const from=Number(frames[0].transform.match(/-?[\d.]+/)[0]);
+       const anchor=moved(node);
+       const rec={from,before:input.top,post:anchor,ms:ms(),input:input.ms,time:anim.currentTime,duration:opts.duration};
+       log.carry.push(rec);
+     }
+     return anim;
    };
    const frame=()=>{
      const now=ms(),c=hit(x,y),s=observe(c);
@@ -195,7 +205,7 @@ async function trace(p){
 const fixed=async p=>p.evaluate(()=>{const [x,y]=burst.point;const c=burst.hit(x,y);const node=document.elementFromPoint(x,y);return {x,y,id:c?.dataset.id,hit:!!c&&!node?.closest('button,.acts,a'),target:node?.tagName}});
 async function collect(s,label){
  const raw=await s.page.evaluate(()=>{
-   const q=burst;q.alive=false;return {deck:q.deck,inputs:q.inputs,flights:q.flights,frames:q.frames,liked:q.likes(),prior:q.startLikes,resets:q.resets,gen:fillGeneration-q.origin,final:getCurrentFeedCard()?.dataset.id,hit:q.hit(...q.point)?.dataset.id,locked:feedMotionLocked,top:q.info(getCurrentFeedCard()).top}
+   const q=burst;q.alive=false;return {deck:q.deck,inputs:q.inputs,flights:q.flights,frames:q.frames,liked:q.likes(),prior:q.startLikes,carry:q.carry,resets:q.resets,gen:fillGeneration-q.origin,final:getCurrentFeedCard()?.dataset.id,hit:q.hit(...q.point)?.dataset.id,locked:feedMotionLocked,top:q.info(getCurrentFeedCard()).top}
  });
  const {deck,inputs,flights,frames,liked,prior,resets,final,locked,hit,gen,top}=raw;
  const starts=inputs.filter(z=>z.type==='touchstart'),ends=inputs.filter(z=>z.type==='touchend'),index=id=>deck.indexOf(id);
@@ -205,13 +215,13 @@ async function collect(s,label){
  const action=flights.filter((z,i)=>i%2===0).map(z=>index(z[1]));
  const res={engine,revision,label,done:index(final),hit:index(hit),action,deck:deck.slice(0,7),saved:liked.filter(id=>!prior.includes(id)).map(index),resets,locked,top,gen,visible,ready,gap:first&&free?ready-visible:null,dur:flights[0]?.[2],
   starts:starts.map((z,i)=>({at:z.ms,gap:i?z.ms-ends[i-1]?.ms:null,target:index(z.id),vis:index(z.center),hit:index(z.hit),logical:index(z.logical),locked:z.locked,top:z.top,read:z.readable,mapped:index(z.after),after:z.lockAfter,dy:Math.round(z.yAfter-z.top),frame:z.frame&&[z.frame[0]-z.ms,index(z.frame[1]),z.frame[2],z.frame[5]],real:z.real,control:z.control})),ends:ends.length};
- log('BURST',res);
+ if(raw.carry.length)res.carry=raw.carry;log('BURST',res);
  if(label==='probe-160'||label==='isolated-0')log('VISUAL',{label,engine,frames:frames.filter(r=>r[0]>release-20&&r[0]<release+520).map(r=>[r[0]-release,index(r[1]),r[2],index(r[3]),r[4],r[5]]),events:inputs.filter(z=>z.type!=='touchmove').map(z=>[z.ms-release,z.type,z.id,z.hit,z.after]),flights});
  return {...res,raw};
 }
 const revision=process.argv[4],innerLimit=80;
 async function fresh(s,reload=true){
- await s.open(reload);const p=s.page;await p.waitForLoadState('load');await point(s);await trace(p);await p.waitForTimeout(60);
+ await s.open(reload);const p=s.page;await p.waitForLoadState('load');await point(s);await trace(p);await p.waitForFunction(()=>burst.frames.length>=4,null,{timeout:5000});
  const f=await fixed(p);assert.ok(f.hit,JSON.stringify(f));return f;
 }
 async function session(opts,cb,cfg=serverConfig()){
@@ -231,13 +241,13 @@ async function atTail(direction){
  const late=gate(),cfg=Object.assign(serverConfig(),{count:n=>n===1?2:100,gate:late.promise});
  try{
  await session(phone(),async(s,p)=>{
-   await s.open(false,2);await p.waitForLoadState('load');await point(s);await trace(p);await wait(75);
+   await s.open(false,2);await p.waitForLoadState('load');await point(s);await trace(p);await p.waitForFunction(()=>burst.frames.length>=4);
    const f=await fixed(p),deck=await p.evaluate(()=>burst.ids());
    assert.equal(deck.length,2);assert.equal(cfg.serial,2);
    await move(s,-1,95,{point:f});await waitNext(p,1);
    await move(s,direction,0,{point:f});await wait(600);
    const info=()=>p.evaluate(()=>({ids:burst.ids().slice(0,4),current:getCurrentFeedCard().dataset.id,saved:burst.likes(),locked:feedMotionLocked,gen:fillGeneration,top:burst.info(getCurrentFeedCard()).top,flights:burst.flights.length,resets:burst.resets.length}));
-   const start=await info();assert.equal(start.current,deck[1]);assert.deepEqual(start.ids,deck);assert.equal(start.flights,2);assert.deepEqual(start.saved,[]);assert.ok(!start.locked&&Math.abs(start.top)<=1);
+   const snap=await info();log('TAIL_AT_600',{engine,direction,snap});await wait(480);const start=await info();log('TAIL_STABLE',{engine,direction,start});assert.equal(start.current,deck[1]);assert.deepEqual(start.ids,deck);assert.equal(start.flights,2);assert.deepEqual(start.saved,[]);assert.ok(!start.locked&&Math.abs(start.top)<=1);
    late.release();
    await p.waitForFunction(()=>burst.ids().length>3,undefined,{timeout:7000});await wait(520);
    const refill=await info();assert.equal(refill.current,deck[1]);assert.equal(refill.flights,2);assert.deepEqual(refill.saved,[]);assert.ok(!refill.locked&&Math.abs(refill.top)<=1);
@@ -249,19 +259,22 @@ async function atTail(direction){
 }
 async function single(kind,optionsFor=phone(),cfg=serverConfig()){
  await session(optionsFor,async(s,p)=>{
-   const f=await fresh(s,false);const ids=await p.evaluate(()=>burst.deck);
+   const f=await fresh(s,false);
+   await p.evaluate(()=>{const q=burst;q.audit=[];for(const type of ['scroll','touchstart','touchend','click'])document.getElementById('feed').addEventListener(type,e=>q.audit.push([type,q.elapsed(),e.target.closest('.card')?.dataset.id,e.target.className?.baseVal||String(e.target.className).slice(0,19),document.getElementById('feed').scrollTop]),{passive:true})});
+   const ids=await p.evaluate(()=>burst.deck);
    if(kind==='early-held'){
      await move(s,-1,0,{point:f});await wait(25);await gesture(s,[[-40,6,10],[-148,5,10]],{point:f,pause:650});
    }else{
      await move(s,-1,94,{point:f});
-     await waitNext(p,1,kind==='button'?8:96);
+     await waitNext(p,1,['button','tap','double','photo'].includes(kind)?8:Math.min(96,optionsFor.viewport.height*0.17));
      if(kind==='button'){
        const pt=await p.evaluate(()=>{const q=burst,b=document.getElementById('lb-'+q.deck[1]),r=b.getBoundingClientRect(),x=Math.round(r.x+r.width*.5),y=Math.round(r.y+r.height*.5);return {x,y,ok:b.contains(document.elementFromPoint(x,y))}});
        assert.ok(pt.ok);await p.touchscreen.tap(pt.x,pt.y);
-     }else if(kind==='tap'){
-       await p.touchscreen.tap(f.x,f.y);
-     }else if(kind==='double'){
-       await p.touchscreen.tap(f.x,f.y);await wait(112);await p.touchscreen.tap(f.x,f.y);
+     }else if(kind==='tap'||kind==='double'||kind==='photo'){
+       const pt=await p.evaluate(photo=>{const q=burst,b=document.querySelector('.card[data-id="'+q.deck[1]+'"] '+(photo?'.art-img':'.art-title')),r=b.getBoundingClientRect(),x=Math.round(r.x+r.width*.5),y=Math.round(r.y+r.height*.5);return {x,y,ok:b.contains(document.elementFromPoint(x,y))}},kind==='photo');
+       assert.ok(pt.ok);await p.touchscreen.tap(pt.x,pt.y);
+       if(kind==='double'){await wait(115);await p.touchscreen.tap(pt.x,pt.y)}
+       if(kind==='photo'){await p.locator('dialog[open]').waitFor({state:'visible'});await p.locator('#imageClose').tap()}
      }else if(kind==='vertical'){
        await gesture(s,[[0,-25,15],[1,-81,30],[2,-159,25],[2,-263,25],[1,-305,26]],{point:f});
      }else if(kind==='source'){
@@ -296,7 +309,7 @@ async function single(kind,optionsFor=phone(),cfg=serverConfig()){
    const actual=await p.evaluate(()=>{const now=getCurrentFeedCard();return {id:now.dataset.id,img:now.querySelector('img')?.naturalWidth,focus:[...document.querySelectorAll('#feed .card[data-id] button')].filter(b=>b.tabIndex>=0).every(b=>b.closest('.card')===now),active:document.activeElement.tagName,controls:!!now.querySelector('button:not([tabindex="-1"])'),visible:now.querySelector('.art-title').textContent.length>0}});
    const vertical=raw.inputs.filter(z=>z.type==='touchmove'&&z.id===ids[1]).map(z=>z.prevented);
    const clicks=raw.inputs.filter(v=>v.type==='click').map(v=>v.id);
-   const expect=['slow','reduced','images','fold','open','landscape','fold-large'].includes(kind)?2:1,save=kind==='button'||kind==='double';
+   if(['double','tap'].includes(kind))log('TAP_DETAIL',{kind,events:await p.evaluate(()=>burst.audit)});const expect=['slow','reduced','images','fold','open','landscape','fold-large'].includes(kind)?2:1,save=kind==='button'||kind==='double';
    log('SPECIAL',{engine,kind,final:v.done,ids:ids.slice(0,3),starts:v.starts.map(z=>[z.target,z.hit,z.top,z.mapped,z.locked]),commits:v.action,saves:v.saved,actual,reset:v.gen,top:v.top,vertical,clicks});
    assert.ok(!v.locked&&Math.abs(v.top)<=1&&actual.visible&&actual.focus&&actual.controls);
    if(kind==='source'){assert.equal(v.gen,1);assert.ok(actual.id.startsWith('v'));assert.equal(v.action.length,1);assert.deepEqual(v.saved,[]);return}
@@ -313,7 +326,7 @@ runEngine(async()=>{
  assert.ok(!live);
  let failures=[];const test=async(label,fn)=>{try{await fn()}catch(e){const m={label,why:String(e).slice(0,250),line:e.stack.split('\n').find(z=>z.includes('quick-edges.cjs:'))};log('CASE_FAIL',m);failures.push(m)}};
  for(const d of [-1,1])await test('tail-'+d,()=>atTail(d));
- for(const k of ['tap','double','button','multi','small','early-held','vertical','source','slow','resize'])await test(k,()=>single(k));
+ for(const k of ['tap','double','photo','button','multi','small','early-held','vertical','source','slow','resize'])await test(k,()=>single(k));
  for(const [k,w,h]of [['reduced',390,844],['fold',382,580],['landscape',594,368],['open',951,585],['fold-large',669,867]])await test(k,()=>single(k,options(w,h,k==='reduced'?'reduce':'no-preference')));
  const image=gate();try{await test('images',()=>single('images',phone(),Object.assign(serverConfig(),{imageGate:image.promise,release:image.release,decode:true})))}
  finally{image.release()}

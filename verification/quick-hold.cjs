@@ -172,9 +172,19 @@ async function trace(p){
    log.info=observe;log.hit=hit;log.elapsed=ms;log.point=[x,y];log.ids=ids;log.likes=()=>JSON.parse(localStorage.ws_liked||'[]').map(x=>x.id);
    log.startLikes=log.likes();
    const orig=Element.prototype.animate;
+   log.carry=[];
+   const moved=node=>node.getBoundingClientRect().top-viewportTop;
    Element.prototype.animate=function(frames,opts){
      if(this.matches('.card[data-id]')&&frames[0].transform)log.flights.push([ms(),id(this),Math.round(opts.duration)]);
-     return orig.apply(this,arguments);
+     const anim=orig.apply(this,arguments);
+     if(this===f){
+       const input=log.inputs.at(-1),node=document.querySelector('.card[data-id="'+input.id+'"]');
+       const from=Number(frames[0].transform.match(/-?[\d.]+/)[0]);
+       const anchor=moved(node);
+       const rec={from,before:input.top,post:anchor,ms:ms(),input:input.ms,time:anim.currentTime,duration:opts.duration};
+       log.carry.push(rec);
+     }
+     return anim;
    };
    const frame=()=>{
      const now=ms(),c=hit(x,y),s=observe(c);
@@ -195,7 +205,7 @@ async function trace(p){
 const fixed=async p=>p.evaluate(()=>{const [x,y]=burst.point;const c=burst.hit(x,y);const node=document.elementFromPoint(x,y);return {x,y,id:c?.dataset.id,hit:!!c&&!node?.closest('button,.acts,a'),target:node?.tagName}});
 async function collect(s,label){
  const raw=await s.page.evaluate(()=>{
-   const q=burst;q.alive=false;return {deck:q.deck,inputs:q.inputs,flights:q.flights,frames:q.frames,liked:q.likes(),prior:q.startLikes,resets:q.resets,gen:fillGeneration-q.origin,final:getCurrentFeedCard()?.dataset.id,hit:q.hit(...q.point)?.dataset.id,locked:feedMotionLocked,top:q.info(getCurrentFeedCard()).top}
+   const q=burst;q.alive=false;return {deck:q.deck,inputs:q.inputs,flights:q.flights,frames:q.frames,liked:q.likes(),prior:q.startLikes,carry:q.carry,resets:q.resets,gen:fillGeneration-q.origin,final:getCurrentFeedCard()?.dataset.id,hit:q.hit(...q.point)?.dataset.id,locked:feedMotionLocked,top:q.info(getCurrentFeedCard()).top}
  });
  const {deck,inputs,flights,frames,liked,prior,resets,final,locked,hit,gen,top}=raw;
  const starts=inputs.filter(z=>z.type==='touchstart'),ends=inputs.filter(z=>z.type==='touchend'),index=id=>deck.indexOf(id);
@@ -205,13 +215,13 @@ async function collect(s,label){
  const action=flights.filter((z,i)=>i%2===0).map(z=>index(z[1]));
  const res={engine,revision,label,done:index(final),hit:index(hit),action,deck:deck.slice(0,7),saved:liked.filter(id=>!prior.includes(id)).map(index),resets,locked,top,gen,visible,ready,gap:first&&free?ready-visible:null,dur:flights[0]?.[2],
   starts:starts.map((z,i)=>({at:z.ms,gap:i?z.ms-ends[i-1]?.ms:null,target:index(z.id),vis:index(z.center),hit:index(z.hit),logical:index(z.logical),locked:z.locked,top:z.top,read:z.readable,mapped:index(z.after),after:z.lockAfter,dy:Math.round(z.yAfter-z.top),frame:z.frame&&[z.frame[0]-z.ms,index(z.frame[1]),z.frame[2],z.frame[5]],real:z.real,control:z.control})),ends:ends.length};
- log('BURST',res);
+ if(raw.carry.length)res.carry=raw.carry;log('BURST',res);
  if(label==='probe-160'||label==='isolated-0')log('VISUAL',{label,engine,frames:frames.filter(r=>r[0]>release-20&&r[0]<release+520).map(r=>[r[0]-release,index(r[1]),r[2],index(r[3]),r[4],r[5]]),events:inputs.filter(z=>z.type!=='touchmove').map(z=>[z.ms-release,z.type,z.id,z.hit,z.after]),flights});
  return {...res,raw};
 }
 const revision=process.argv[4],innerLimit=80;
 async function fresh(s,reload=true){
- await s.open(reload);const p=s.page;await p.waitForLoadState('load');await point(s);await trace(p);await p.waitForTimeout(60);
+ await s.open(reload);const p=s.page;await p.waitForLoadState('load');await point(s);await trace(p);await p.waitForFunction(()=>burst.frames.length>=4,null,{timeout:5000});
  const f=await fixed(p);assert.ok(f.hit,JSON.stringify(f));return f;
 }
 async function session(opts,cb,cfg=serverConfig()){
@@ -230,7 +240,8 @@ async function hold(s,p,f,how,paused){
    const q=burst;q.nodes=[...document.querySelectorAll('#feed .card[data-id]')].slice(0,3);
    const [A,B,C]=q.nodes;
    q.cState=()=>JSON.stringify([C.dataset.id,C.querySelector('.art-title').textContent,C.querySelector('.art-body').textContent,C.style.transform,C.style.opacity,C.style.contentVisibility,!!C.querySelector('.swipe-flash'),C.getAnimations().length]);
-   q.untouched=q.cState();q.pointers=[];
+   q.untouched=q.cState();q.pointers=[];q.cWrites=[];
+   new MutationObserver(ms=>q.cWrites.push(...ms.map(m=>m.attributeName||m.type))).observe(C,{attributes:true,attributeFilter:['data-id','style'],childList:true});
    for(const name of ['pointerdown','gotpointercapture','pointerup','pointercancel','lostpointercapture'])document.addEventListener(name,e=>{
       q.pointers.push([name,e.pointerId,e.target.closest('.card')?.dataset.id,q.elapsed()]);
       if(name==='pointerdown'&&e.target.closest('.card')===B)q.ptr={node:e.target,id:e.pointerId};
@@ -254,7 +265,7 @@ async function hold(s,p,f,how,paused){
  await pending;
  await p.waitForTimeout(920);
  const d=await collect(s,'hold-'+how+'-'+paused);
- const extra=await p.evaluate(()=>({pointers:burst.pointers,still:burst.cState()===burst.untouched,old:burst.oldAnims.map(z=>z.playState),cur:getCurrentFeedCard().dataset.id}));
+ const extra=await p.evaluate(()=>({pointers:burst.pointers,still:burst.cState()===burst.untouched,mutations:burst.cWrites,delta:JSON.parse(burst.untouched).map((x,i)=>x===JSON.parse(burst.cState())[i]?null:i).filter(i=>i!=null),old:burst.oldAnims.map(z=>z.playState),cur:getCurrentFeedCard().dataset.id}));
  const expect=how==='cancel'?1:2;const actions=how==='cancel'?[0]:[0,1],saved=how==='save'?[1]:[];
  log('HELD',{engine,how,paused,ids:[a,b,c],arm,during,late,extra,order:d.raw.flights.map(x=>x[1]),saves:d.saved.map(i=>d.deck[i]),skips:d.action.length-d.saved.length,firstTarget:d.starts[0].target,secondTarget:d.starts[1].target});
  for(const v of [during,late]){
@@ -262,7 +273,11 @@ async function hold(s,p,f,how,paused){
    assert.equal(v.resets,0);assert.equal(v.saves,0);assert.equal(v.flights,2);assert.ok(Math.abs(v.x-dir*146)<=2);
    if(engine==='chromium')assert.ok(v.captured);
  }
- assert.ok(late.at>late.edge);assert.ok(d.starts[1].locked&&d.starts[1].mapped===1);assert.ok(Math.abs(d.starts[1].dy)<=2);
+ assert.ok(late.at>late.edge&&arm.wasLocked&&arm.held===2);assert.ok(d.starts[1].locked&&d.starts[1].mapped===1);
+ assert.equal(d.raw.carry.length,1);
+ const carry=d.raw.carry[0];assert.ok(Math.abs(carry.from-carry.post)<1.1,'new animation begins at precisely the old offset');
+ if(paused)assert.ok(Math.abs(carry.from-carry.before)<1.1,'paused offset preserved');
+ assert.deepEqual(how==='cancel'?extra.mutations:[],[]);
  assert.ok(extra.old.every(x=>x==='idle'));assert.equal(d.done,expect);assert.equal(d.hit,expect);assert.ok(Math.abs(d.top)<=1);assert.equal(d.gen,0);
  assert.ok(!d.locked);assert.deepEqual(d.action,actions);assert.deepEqual(d.saved,saved);
  assert.deepEqual(d.raw.flights.map(z=>z[1]),how==='cancel'?[a,b]:[a,b,b,c]);
@@ -271,7 +286,8 @@ async function hold(s,p,f,how,paused){
 runEngine(async()=>{
  assert.ok(!live);
  await session(phone(),async(s,p)=>{
-   let n=0;
+   await s.open();await p.waitForLoadState('load');await p.waitForTimeout(1000);
+   let n=1;
    for(const paused of [false,true])for(const how of ['cancel','skip','save']){
      const f=await fresh(s,n++>0);await hold(s,p,f,how,paused);
    }

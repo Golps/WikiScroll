@@ -50,6 +50,14 @@ jobs:
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Test slow supply, cancellations, focus, touch Save, source changes and fold states
+      - name: Hold the second drag beyond the first landing and watchdog, then skip, save or cancel
+        working-directory: site
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-hold.cjs ${{ matrix.engine }} dist candidate
+      - name: Verify visible target and two to five quick swipes
+        if: ${{ !cancelled() }}
+        working-directory: site
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-sequence.cjs ${{ matrix.engine }} dist candidate
+      - name: Check source, delayed supply, vertical scroll, taps and fold states
+        if: ${{ !cancelled() }}
         working-directory: site
         run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-edges.cjs ${{ matrix.engine }} dist candidate

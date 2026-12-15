@@ -2693,6 +2693,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   const HAS_TOUCH = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
   const reducedMotion = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
   let flyLock = false, flightRaf = 0, flightCard = null, flightNext = null, flightAnims = [];
+  let claimSkip = null, remainingRise = null;
   const EASE_OUT = 'cubic-bezier(.33,1,.68,1)'; // easeOutCubic
   const animate = (el, frames, options) => typeof el?.animate === 'function' ? el.animate(frames, options) : null;
   function stopFlightAnims() {
@@ -2795,6 +2796,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
   }
   function releaseFlight(landed) {
+    claimSkip = null;
     flightRaf = 0;
     flightCard = null;
     feed.style.scrollSnapType = '';
@@ -2807,6 +2809,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (landed) pruneOldCards();
   }
   function cancelMotion() {
+    remainingRise?.cancel();
+    remainingRise = null;
     if (flightRaf) cancelAnimationFrame(flightRaf);
     stopFlightAnims();
     restoreCard(flightCard);
@@ -2855,7 +2859,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }, {passive:false});
 
   // ── FLIGHT — card X and feed Y on one easing clock ──
-  function flyOff(card, dir, vel, fromDx) {
+  function flyOff(card, dir, vel, fromDx, fromTouch = false) {
     if (flyLock || !card?.isConnected || card !== curCard()) { springBack(card); return; }
     ensureFeedAhead();
     const allCards = Array.from(feed.querySelectorAll('.card[data-id]'));
@@ -2961,30 +2965,60 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     flightAnims = flightAnims.filter(Boolean);
 
-    // This loop only watches for the landing; it writes nothing per frame.
     const t0 = performance.now();
+    function land() {
+      // Move to the exact offset in the same frame the transforms come off.
+      feed.scrollTop = feedCardTop(nextCard);
+      stopFlightAnims();
+      restoreCard(card);
+    }
+    function finishLanding() {
+      if (generation !== fillGeneration) { cancelMotion(); return; }
+      releaseFlight(true);
+      ensureFeedAhead();
+    }
     function frame(now) {
       if (generation !== fillGeneration || !card.isConnected || !nextCard.isConnected) { cancelMotion(); return; }
       const finished = flightAnims.length
         ? flightAnims.every(anim => anim.playState === 'finished')
         : now - t0 >= total;
       if (!finished && now - t0 < total + 500) { flightRaf = requestAnimationFrame(frame); return; }
-      // Landed — move to the next card's exact offset in the same frame the
-      // transforms come off, so nothing visibly moves and snap won't correct.
-      feed.scrollTop = feedCardTop(nextCard);
-      stopFlightAnims();
-      restoreCard(card);
-      flightRaf = requestAnimationFrame(() => {
-        if (generation !== fillGeneration) { cancelMotion(); return; }
-        releaseFlight(true);
-        ensureFeedAhead();
-      });
+      land();
+      flightRaf = requestAnimationFrame(finishLanding);
     }
     flightRaf = requestAnimationFrame(frame);
+
+    if (fromTouch && dir < 0) {
+      const nextId = nextCard.dataset.id;
+      // A fresh touch must actually hit this skip's destination, with at least
+      // four fifths of the card on screen. Never replay a touch from the old card.
+      claimSkip = (target, defer = false) => {
+        if (target !== nextCard || target.dataset.id !== nextId || generation !== fillGeneration ||
+            !card.isConnected || !nextCard.isConnected) return false;
+        const y = nextCard.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+        if (y < -1 || y > feed.clientHeight / 5) return false;
+        if (defer) return true;
+        cancelAnimationFrame(flightRaf);
+        if (flightNext) {
+          const remaining = total - (flightAnims[1]?.currentTime ?? performance.now() - t0);
+          land();
+          // Continue the rise on the viewport so the card is free to drag.
+          // Moving the snap target would also move the scroll position.
+          if (y > 1 && remaining > 0 && !reducedMotion?.matches) {
+            remainingRise?.cancel();
+            remainingRise = animate(feed, [{transform: `translateY(${y}px)`}, {transform: 'none'}],
+              {duration: remaining, easing: EASE_OUT});
+          }
+        }
+        finishLanding();
+        return true;
+      };
+    }
   }
 
   // ── TOUCH ──
   let startX=0, startY=0, swiping=false, lpTimer=null, touchCard=null;
+  let touchId, touchArticle;
   // A second touch might be another skip. Only pair completed, stationary
   // taps on the same card, using the original start-to-start window.
   let tap = null, lastTap = null, zoomUntil = 0;
@@ -2993,8 +3027,13 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   window.visualViewport?.addEventListener('resize', () => {
     if (window.visualViewport.scale > 1.05) pauseTaps();
   });
-  feed.addEventListener('scroll', clearTaps, {passive:true});
-  window.addEventListener('resize', clearTaps);
+  feed.addEventListener('scroll', () => {
+    // A handoff can dispatch its own scroll after the new finger is down.
+    // Only that exact landing may preserve a pending stationary tap.
+    const pending = tap || lastTap;
+    if (pending?.landingTop != null && pending.landingTop === feed.scrollTop) pending.landingTop = null;
+    else clearTaps();
+  }, {passive:true});
 
   async function finishTap(ev) {
     const end = ev.changedTouches?.[0];
@@ -3017,22 +3056,33 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   document.addEventListener('touchstart', ev => {
     if (ev.touches.length > 1) { cancelTouch(); pauseTaps(); return; }
-    if (flyLock || feedInputBlocked()) return clearTaps();
+    if (feedInputBlocked()) return clearTaps();
     const card = ev.target.closest('.card');
     if (!card || !feed.contains(card) || ev.target.closest('button,.acts,a')) return clearTaps();
+    // Moving the scroll position under a stationary image tap can retarget
+    // WebKit's click. Check eligibility now, then land only if the finger moves.
+    const image = !!ev.target.closest('[data-image-inspect]');
+    const handoff = flyLock;
+    if (handoff && (!swipeEnabled || !claimSkip?.(card, image))) return clearTaps();
     startX=ev.touches[0].clientX; startY=ev.touches[0].clientY;
     swiping=false; touchCard=card;
+    touchId=ev.touches[0].identifier; touchArticle=card.dataset.id;
     const time = performance.now();
-    if (time < zoomUntil || ev.target.closest('.cbg,[data-image-inspect]')) clearTaps();
-    else tap = {card, time, x:startX, y:startY, id:ev.touches[0].identifier};
+    if (time < zoomUntil || image || ev.target.closest('.cbg')) clearTaps();
+    else tap = {card, time, x:startX, y:startY, id:touchId, landingTop:handoff ? feed.scrollTop : null};
     velReset(startX);
     if(ambientEnabled)lpTimer = setTimeout(()=>{ if(ambientEnabled&&!swiping){ openAmbient(card); touchCard=null; } lpTimer=null; },620);
   },{passive:true});
 
   document.addEventListener('touchmove', ev => {
-    if (flyLock) { if (feed.contains(ev.target) && ev.cancelable) ev.preventDefault(); return; }
+    if (flyLock && !touchCard) { if (feed.contains(ev.target) && ev.cancelable) ev.preventDefault(); return; }
     if (!touchCard) return;
+    if (ev.touches.length !== 1 || ev.touches[0].identifier !== touchId) return cancelTouch();
     const dx=ev.touches[0].clientX-startX, dy=ev.touches[0].clientY-startY;
+    if (flyLock) {
+      if (Math.hypot(dx, dy) <= 8) return; // still an image tap
+      if (!claimSkip?.(touchCard)) return cancelTouch();
+    }
     if (tap && Math.hypot(dx, dy) > 10) clearTaps();
     if (!swiping) {
       if (Math.abs(dy)>Math.abs(dx)+8) { clearTimeout(lpTimer); touchCard=null; return; }
@@ -3045,6 +3095,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   document.addEventListener('touchend', ev => {
     clearTimeout(lpTimer);
+    if (touchCard && (ev.touches.length || ev.changedTouches?.[0]?.identifier !== touchId ||
+        touchCard.dataset.id !== touchArticle)) return cancelTouch();
     if (tap) finishTap(ev);
     if (!touchCard || !swiping || flyLock) { touchCard=null; swiping=false; return; }
     const card = touchCard; touchCard=null; swiping=false;
@@ -3052,7 +3104,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     dragEndInternal();
     if (!swipeEnabled) { springBack(card); return; }
     const vel = velGet();
-    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx);
+    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx, true);
     else springBack(card);
   },{passive:false});
 
@@ -3066,6 +3118,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   document.addEventListener('touchcancel', cancelTouch, {passive:true});
   window.addEventListener('feed-reset', cancelTouch);
+  window.addEventListener('resize', cancelTouch);
 
   // ── DESKTOP: mouse dragging (non-touch devices) ──
   if (!HAS_TOUCH) {

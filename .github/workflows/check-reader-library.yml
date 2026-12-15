@@ -8,7 +8,11 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 16
-    name: Verify the approved reader package offline
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    name: Public mobile reader (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -19,36 +23,40 @@ jobs:
         with:
           persist-credentials: false
           path: site
-          ref: 3da365dbbd5fc065412eb4580b0d674786e6ccbb
+          ref: 8b6a2bdf3d6b73cc22e1fddfef05897a82cde52d
           fetch-depth: 2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: site/.nvmrc
           package-manager-cache: false
-      - name: Recheck the exact approved tree and package through local Wrangler with no deployment credentials
+      - name: Rebuild the exact deployed tree and check the reader and shell
         working-directory: site
         env:
           ASTRO_TELEMETRY_DISABLED: '1'
-          WRANGLER_SEND_METRICS: 'false'
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "3da365dbbd5fc065412eb4580b0d674786e6ccbb"
+          test "$(git rev-parse HEAD)" = "8b6a2bdf3d6b73cc22e1fddfef05897a82cde52d"
           test "$(git rev-parse HEAD^)" = "b21e598dab417f627f63c5126bc24e405ac86939"
           test "$(git rev-parse HEAD^{tree})" = "3602676442bd83b34494a1ae74debe400b8a8453"
-          git diff --check HEAD^ HEAD
-          git diff --name-only HEAD^ HEAD | diff -u <(printf '%s\n' public/app.js public/sw.js src/components/ReaderScripts.astro test/navigation.test.js) -
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
-          pnpm check > "$RUNNER_TEMP/release-check" 2>&1 || { tail -n 45 "$RUNNER_TEMP/release-check"; exit 1; }
-          tail -n 10 "$RUNNER_TEMP/release-check"
-          pnpm exec wrangler --version
-          pnpm exec wrangler deploy --help > "$RUNNER_TEMP/flags"
-          grep -F -- '--dry-run' "$RUNNER_TEMP/flags"
-          pnpm exec wrangler deploy --dry-run --config wrangler.jsonc --outdir "$RUNNER_TEMP/worker-package" > "$RUNNER_TEMP/packaging" 2>&1 || { grep -E 'ERROR|Error:' "$RUNNER_TEMP/packaging" | head -n 10; exit 1; }
-          grep -E 'Total Upload|dry-run' "$RUNNER_TEMP/packaging"
+          pnpm run build
           echo "4011a5b38e5950fb365f0963a0590d86d738489833a4652b69c3081b40a8ed9b  dist/app.js" | sha256sum -c -
           echo "732c04f515e33ddf39d41f161194f8ef364002f3bcfaf8b60b62bbebda4e2c3c  dist/sw.js" | sha256sum -c -
           grep -Fq 'wikiscroll-atlas-v148-181877bd4bfd' dist/sw.js
           grep -Fq '/app.js?v=126' dist/index.html
           git diff --exit-code
           sha256sum dist/app.js dist/sw.js dist/index.html dist/_astro/*.css
+      - name: Set up disposable browser
+        run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
+      - name: Prepare WebKit
+        if: matrix.engine == 'webkit'
+        run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
+      - name: Verify production HTML, scripts, service worker, rapid swipes, holds, cancels, saves, skips and deliberate pulls
+        working-directory: site
+        run: |
+          set -euo pipefail
+          cp -a dist "$RUNNER_TEMP/public-release"
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/released42.cjs ${{ matrix.engine }} public dist "$RUNNER_TEMP/public-release"
+          cmp dist/app.js "$RUNNER_TEMP/public-release/app.js"
+          cmp dist/sw.js "$RUNNER_TEMP/public-release/sw.js"

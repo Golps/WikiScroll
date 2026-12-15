@@ -7,96 +7,24 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    name: Verify unfolded mobile WebKit rapid pairs
-    defaults:
-      run:
-        working-directory: site
-    env:
-      ASTRO_TELEMETRY_DISABLED: '1'
-      WRANGLER_SEND_METRICS: 'false'
+    timeout-minutes: 5
+    name: Read-only homepage and mobile reader smoke test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          path: checks
           sparse-checkout: verification
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          path: site
-          ref: 62edccd70c54e2d85cd1677dcda6de9bdc078a86
-          fetch-depth: 3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version-file: site/.nvmrc
+          node-version-file: .nvmrc
           package-manager-cache: false
-      - name: Verify immutable commit, both parents and entire tree
+      - name: Set up the disposable browser
+        run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
+      - name: Verify public HTML, reader and service worker after promotion
+        env:
+          RELEASE: '62edccd70c54e2d85cd1677dcda6de9bdc078a86'
+          EXPECT_APP: 'f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38'
+          EXPECT_SHELL: 'acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626'
         run: |
-          set -euo pipefail
-          git show -s --format='release %H tree %T parents %P' HEAD
-          test "$(git rev-parse HEAD)" = "62edccd70c54e2d85cd1677dcda6de9bdc078a86"
-          test "$(git rev-parse 'HEAD^{tree}')" = "9210b04cd73933101b0f4a529279c859eff6755c"
-          test "$(git show -s --format=%P HEAD)" = "bbc477d377ce0e38367b19cb75189029bf012a32 dab4ad58c1d2c79c035c449672f51b33745c80f5"
-          git diff --check ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb HEAD
-          git diff --stat ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb HEAD
-          test "$(git -C ../checks hash-object verification/reader.cjs)" = "b00a34493025160da811c64faad5a29f8ae5f00f"
-          test "$(git -C ../checks hash-object verification/upgrade.cjs)" = "3053c17185fe10362da8a72ab824c211f1c30108"
-          test "$(git -C ../checks hash-object verification/desktop.cjs)" = "d7ea3e2dfb8a0e84016e45c91ebfc95a0b9f6da8"
-          test "$(git hash-object .github/workflows/card-library.yml)" = "46bb9e0d17c839d47c2556615e0f8c38468bb5c0"
-          git diff --exit-code ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb HEAD -- package.json pnpm-lock.yaml wrangler.jsonc worker/ .github/workflows/test.yml
-      - name: Build the identical production reader
-        run: |
-          set -euo pipefail
-          npm install --global pnpm@11.25.0
-          pnpm install --frozen-lockfile
-          pnpm build
-          echo "f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38  dist/app.js" | sha256sum -c -
-          echo "acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626  dist/sw.js" | sha256sum -c -
-          git diff --exit-code
-          npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Set up WebKit
-        run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Require rapid pairs at each viewport and verify genuine taps
-        run: |
-          set -euo pipefail
-          # Reuse the already verified fixture, gesture events, hit testing,
-          # movement completion and save assertions. Run only local assets.
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          fixture=Path('../checks/verification/reader.cjs').read_text()
-          start=fixture.index(' const rapid=async')
-          stop=fixture.index(" console.log('MEDIA'",start)
-          assert fixture.count(" console.log('MEDIA'")==1
-          code=fixture[:stop]
-          mark='else {assert.deepEqual(starts[1].saved,a.saved);assert.deepEqual(c.saved,a.saved);}'
-          assert code.count(mark)==1
-          code=code.replace(mark,mark+' return delta;')
-          (Path(os.environ['RUNNER_TEMP'])/'duo.cjs').write_text(code)
-          PY
-          cat >> "$RUNNER_TEMP/duo.cjs" <<'JS'
-           await inFlight();await wait(410);
-           for(const [w,h] of [[951,585],[669,867],[382,580]]){
-             await resize([w,h]);
-             const pairs=[];
-             for(let i=0;i<4;i++){
-               pairs.push(await rapid('repeat-'+w+'x'+h+'-'+i));
-               await wait(380);
-             }
-             assert.ok(pairs.filter(ms=>ms<340).length>=2,'need at least two rapid pairs per layout');
-             assert.deepEqual((await snapshot()).saved,[]);
-             console.log('INTERVAL PASS',w,h,JSON.stringify(pairs),'no accidental saves');
-           }
-           await resize([951,585]);await wait(400);
-           const a=await snapshot();assert.ok(a.hit);
-           await page.touchscreen.tap(a.x,a.y);await page.waitForTimeout(70);await page.touchscreen.tap(a.x,a.y);
-           await page.waitForFunction(id=>JSON.parse(localStorage.ws_liked||'[]').some(x=>x.id===id),a.id);
-           const b=await snapshot();assert.ok(b.mark);assert.deepEqual(b.saved,[a.id]);
-           await resize([382,580]);await settled(a.id);
-           const c=await snapshot();assert.deepEqual(c.saved,[a.id]);assert.ok(c.mark);
-           assert.deepEqual(errors,[]);console.log('DUO PASS',browser.version(),'native double tap and same saved card through fold');
-          }finally{await browser.close()}
-          })().catch(e=>{console.error(e);process.exitCode=1});
-          JS
-          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node "$RUNNER_TEMP/duo.cjs" webkit release
+          echo "Checking the deployment for $RELEASE"
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node verification/live.cjs

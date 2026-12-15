@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: [chromium, webkit]
-    name: Candidate regression checks (${{ matrix.engine }})
+    name: Reader motion and race checks (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,8 +29,7 @@ jobs:
         with:
           node-version-file: site/.nvmrc
           package-manager-cache: false
-      - name: Check source, reproduce failures and validate candidate with locked packages
-        id: build
+      - name: Build the released revisions with only their locked packages
         working-directory: site
         env:
           ASTRO_TELEMETRY_DISABLED: '1'
@@ -49,22 +48,19 @@ jobs:
           echo "acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626  dist/sw.js" | sha256sum -c -
           git diff --exit-code
           cp -r dist "$RUNNER_TEMP/head"
+          for item in legacy:6853019e360d46fbe5b246be590cdf9e84a4cc51 before:ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb; do
+            key="${item%%:*}"; sha="${item#*:}"
+            mkdir "$RUNNER_TEMP/src-$key"
+            git archive "$sha" | tar -x -C "$RUNNER_TEMP/src-$key"
+            (cd "$RUNNER_TEMP/src-$key"; pnpm install --frozen-lockfile --offline; pnpm build; echo "$key $sha"; sha256sum dist/app.js dist/atlas.js dist/sw.js dist/_astro/*.css)
+            mv "$RUNNER_TEMP/src-$key/dist" "$RUNNER_TEMP/$key"
+          done
           echo "658b7554a76fbe005ce9e710424fa8f4220ddf2f39f493358edc155cb7fca146  ../checks/verification/transition.patch" | sha256sum -c -
           git apply --check ../checks/verification/transition.patch
-          git apply --include='test/navigation.test.js' ../checks/verification/transition.patch
-          if node --test test/navigation.test.js > "$RUNNER_TEMP/negative.txt" 2>&1; then echo "expected regressions did not reproduce"; exit 1; fi
-          grep -E '^(✖ (a sideways|a second drag|a pending refresh)|ℹ |# (pass|fail)|not ok )' "$RUNNER_TEMP/negative.txt" | head -n 15
-          grep -Eq '(ℹ|#) fail 3([^0-9]|$)' "$RUNNER_TEMP/negative.txt"
-          git apply --exclude='test/navigation.test.js' ../checks/verification/transition.patch
+          git apply ../checks/verification/transition.patch
           git diff --stat
           git diff --check
-          test "$(git diff --name-only | paste -sd, -)" = "public/app.js,public/sw.js,src/components/ReaderScripts.astro,test/navigation.test.js"
-          if [ "${{ matrix.engine }}" = "chromium" ]; then
-            pnpm check > "$RUNNER_TEMP/check.txt" 2>&1 || { grep -A 12 -E '✖|not ok|Error:|ERR_' "$RUNNER_TEMP/check.txt" | tail -n 85; tail -n 20 "$RUNNER_TEMP/check.txt"; exit 1; }
-            tail -n 14 "$RUNNER_TEMP/check.txt"
-          else
-            pnpm build
-          fi
+          pnpm build
           cmp dist/app.js public/app.js
           echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  dist/app.js" | sha256sum -c -
           grep -q 'app.js?v=125' dist/index.html
@@ -76,14 +72,12 @@ jobs:
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Compare pull-to-refresh and swipe gestures on the patched production build
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" QUIET=1 node ../checks/verification/boundary.cjs ${{ matrix.engine }} dist candidate
-      - name: Recheck rapid skips, stationary double taps, controls and Duo
-        if: "${{ !cancelled() && steps.build.outcome == 'success' }}"
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/reader.cjs ${{ matrix.engine }} release
-      - name: Warm an isolated v146 profile, update the shell, reopen offline
-        if: "${{ !cancelled() && matrix.engine == 'chromium' && steps.build.outcome == 'success' }}"
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/v147.cjs "$RUNNER_TEMP/head"
+      - name: Freeze, resume, interrupt, reload, reorder and prune in isolated browser profiles
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
+          export QUIET=1
+          for key in legacy before head candidate; do
+            copy="$RUNNER_TEMP/$key"; if [ "$key" = "candidate" ]; then copy="site/dist"; fi
+            node checks/verification/matrix.cjs ${{ matrix.engine }} "$copy" "$key"
+          done

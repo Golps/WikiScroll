@@ -7,61 +7,100 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
-    name: Verify retained Chinese cards and existing size guard
+    timeout-minutes: 12
+    name: Verify exact release
+    defaults:
+      run:
+        working-directory: site
+    env:
+      ASTRO_TELEMETRY_DISABLED: '1'
+      WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: dab4ad58c1d2c79c035c449672f51b33745c80f5
-          fetch-depth: 2
-          sparse-checkout: scripts
+          path: checks
+          sparse-checkout: verification
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: site
+          ref: 62edccd70c54e2d85cd1677dcda6de9bdc078a86
+          fetch-depth: 3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version-file: .nvmrc
+          node-version-file: site/.nvmrc
           package-manager-cache: false
-      - name: Three public GETs and local-only negative and positive controls
+      - name: Verify immutable commit, both parents and entire tree
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "dab4ad58c1d2c79c035c449672f51b33745c80f5"
-          test "$(git rev-parse HEAD^)" = "ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb"
-          test "$(git hash-object scripts/library-size.mjs)" = "39e6ee73bbcde3883164ec50d567226ff78fa17c"
-          git show HEAD^:scripts/library-size.mjs > "$RUNNER_TEMP/old-size.mjs"
-          test "$(git hash-object --no-filters "$RUNNER_TEMP/old-size.mjs")" = "5514011a370901b170a01cd99f2db9fc5382d383"
-          node --input-type=module <<'EOF'
-          import assert from 'node:assert/strict';
-          import {writeFileSync} from 'node:fs';
-          import {spawnSync} from 'node:child_process';
-          const get=async path=>{
-            const url='https://cards.wikiscroll.com/v1/zh/'+path;
-            const r=await fetch(url,{method:'GET',redirect:'error',headers:{origin:'https://wikiscroll.com','user-agent':'WikiScroll release verification (https://github.com/Golps/WikiScroll)'},signal:AbortSignal.timeout(18000)});
-            console.log('PUBLIC ZH',path,r.status,r.headers.get('access-control-allow-origin'));
-            assert.equal(r.status,200);assert.ok(['*','https://wikiscroll.com'].includes(r.headers.get('access-control-allow-origin')));
-            return r.json();
-          };
-          const live=await get('current.json');
-          assert.equal(live.build,'20261129');assert.equal(live.base,'20261129/');assert.equal(live.source.cirrus,live.build);
-          for(const [set,count] of [['topic-zh-tech-5',67],['topic-zh-history-5',55]]){
-            assert.equal(live.sets[set],count);
-            const cards=await get(live.base+set+'/'+(count-1)+'.json');
-            assert.ok(Array.isArray(cards)&&cards.length>0);
-            assert.ok(cards.every(x=>x.src==='wiki'&&x.title&&x.body&&new URL(x.url).hostname==='zh.wikipedia.org'));
-            console.log('PUBLIC ZH PASS',live.build,set,'shards',count,'valid cards in last shard',cards.length);
-          }
-          const temp=process.env.RUNNER_TEMP, path=temp+'/retained.json', proposed=temp+'/synthetic.json';
-          writeFileSync(path,JSON.stringify(live));
-          const synthetic={...live,build:'20261213',base:'20261213/',source:{...live.source,cirrus:'20261213'},sets:{...live.sets,'topic-zh-tech-5':45,'topic-zh-history-5':38}};
-          const compare=(script,extra)=>{
-            writeFileSync(proposed,JSON.stringify(synthetic));
-            const failed=spawnSync(process.execPath,[script,path,proposed,...extra],{encoding:'utf8'});
-            assert.equal(failed.status,1);
-            assert.ok(failed.stderr.includes('topic-zh-tech-5 has 67%')&&failed.stderr.includes('45 of 67'));
-            assert.ok(failed.stderr.includes('topic-zh-history-5 has 69%')&&failed.stderr.includes('38 of 55'));
-            writeFileSync(proposed,JSON.stringify({...synthetic,sets:live.sets}));
-            const unchanged=spawnSync(process.execPath,[script,path,proposed,...extra],{encoding:'utf8'});
-            assert.equal(unchanged.status,0);
-            console.log('GUARD PASS',extra.length?'scheduled candidate':'previous version','same two declines blocked and same-size newer control accepted');
-          };
-          compare(temp+'/old-size.mjs',[]);
-          compare('scripts/library-size.mjs',['--scheduled','zh','20261213']);
-          EOF
+          git show -s --format='release %H tree %T parents %P' HEAD
+          test "$(git rev-parse HEAD)" = "62edccd70c54e2d85cd1677dcda6de9bdc078a86"
+          test "$(git rev-parse 'HEAD^{tree}')" = "9210b04cd73933101b0f4a529279c859eff6755c"
+          test "$(git show -s --format=%P HEAD)" = "bbc477d377ce0e38367b19cb75189029bf012a32 dab4ad58c1d2c79c035c449672f51b33745c80f5"
+          git diff --check ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb HEAD
+          git diff --stat ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb HEAD
+          test "$(git -C ../checks hash-object verification/reader.cjs)" = "b00a34493025160da811c64faad5a29f8ae5f00f"
+          test "$(git -C ../checks hash-object verification/upgrade.cjs)" = "3053c17185fe10362da8a72ab824c211f1c30108"
+          test "$(git -C ../checks hash-object verification/desktop.cjs)" = "d7ea3e2dfb8a0e84016e45c91ebfc95a0b9f6da8"
+          test "$(git hash-object .github/workflows/card-library.yml)" = "46bb9e0d17c839d47c2556615e0f8c38468bb5c0"
+          git diff --exit-code ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb HEAD -- package.json pnpm-lock.yaml wrangler.jsonc worker/ .github/workflows/test.yml
+      - name: Prove each fix can be independently reverted
+        run: |
+          set -euo pipefail
+          export GIT_INDEX_FILE="$RUNNER_TEMP/reversal-index"
+          git read-tree HEAD
+          git diff --binary ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb bbc477d377ce0e38367b19cb75189029bf012a32 | git apply --reverse --cached
+          test "$(git write-tree)" = "1f9787361bffc857241ec17cffa9c0c91457e7de"
+          echo "Reversing reader fix leaves exactly 1f9787361bffc857241ec17cffa9c0c91457e7de"
+          git read-tree HEAD
+          git diff --binary ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb dab4ad58c1d2c79c035c449672f51b33745c80f5 | git apply --reverse --cached
+          test "$(git write-tree)" = "82a9cecbd0619f2ef9273c35023718a7418b236f"
+          echo "Reversing publisher fix leaves exactly 82a9cecbd0619f2ef9273c35023718a7418b236f"
+          git diff --binary ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb bbc477d377ce0e38367b19cb75189029bf012a32 | git apply --reverse --cached
+          test "$(git write-tree)" = "632ed8bbdfff6798c4804d6d8816c48980c0c9db"
+          echo "Reversing both leaves exactly 632ed8bbdfff6798c4804d6d8816c48980c0c9db"
+      - name: Install locked dependencies and check syntax
+        run: |
+          set -euo pipefail
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+          for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
+          google-chrome --version
+      - name: Run release build and full suite
+        run: pnpm check
+      - name: Confirm built page and shell use the approved reader
+        run: |
+          set -euo pipefail
+          grep -Fq 'src="/app.js?v=124"' dist/index.html
+          grep -Fq '/app.js?v=124' dist/sw.js
+          grep -Fq 'wikiscroll-atlas-v146-' dist/sw.js
+          test "$(git hash-object dist/app.js)" = "ffcd730beeda9907215bf4f039179a2f4ab37a0d"
+          echo "f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38  dist/app.js" | sha256sum -c -
+          sha256sum dist/app.js dist/sw.js
+          git diff --exit-code
+      - name: Prepare temporary test-only browser tools
+        run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
+      - name: Chrome touch tests on local release assets
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/reader.cjs chromium release
+      - name: Set up WebKit
+        run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
+      - name: Mobile WebKit on local release assets
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/reader.cjs webkit release
+      - name: Build the previously deployed revision separately
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/previous"
+          git archive ca1dc385a4ce6e2ef32c04125f5c4c2c721818bb | tar -x -C "$RUNNER_TEMP/previous"
+          cd "$RUNNER_TEMP/previous"
+          test "$(git hash-object --no-filters public/sw.js)" = "26250dc4c304e53a8511cbc45cd10c768a86c3a3"
+          test "$(git hash-object --no-filters public/app.js)" = "9c1ceec93bfc3b9055fa0d157899135ee7d14c87"
+          pnpm install --frozen-lockfile --offline
+          pnpm build
+          grep -Fq '/app.js?v=123' dist/index.html
+          grep -Fq 'wikiscroll-atlas-v145-' dist/sw.js
+          sha256sum dist/app.js dist/sw.js
+      - name: Compare offline rendering and saved bytes before and after the upgrade
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/upgrade.cjs "$RUNNER_TEMP/previous/dist"
+      - name: Desktop with mouse and keyboard on the same reader
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/desktop.cjs chromium release

@@ -39,10 +39,19 @@ jobs:
           test "$(git hash-object public/app.js)" = "28406867f705511d0b87dc5c181f081ba8aca4c3"
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
+          pnpm build
+          echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  dist/app.js" | sha256sum -c -
+          mv dist "$RUNNER_TEMP/live"
           node ../checks/verification/assemble.cjs
           test "$(git hash-object public/app.js)" = "5253ba75d1805309e8c0b0c04f42cb78f118db03"
-          node --check public/app.js
-          pnpm build
+          test "$(git hash-object test/navigation.test.js)" = "cfefe63a5076e1e2a353c8426e7c87e0eab97d58"
+          if [ "${{ matrix.engine }}" = "chromium" ]; then
+            for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
+            pnpm check > "$RUNNER_TEMP/preflight" 2>&1 || { grep -E -A 10 '✖|not ok|Error:|ERR_' "$RUNNER_TEMP/preflight" | tail -n 55; exit 1; }
+            tail -n 10 "$RUNNER_TEMP/preflight"
+          else
+            pnpm build
+          fi
           cmp public/app.js dist/app.js
           sha256sum dist/app.js dist/sw.js
       - name: Set up disposable browser
@@ -50,14 +59,6 @@ jobs:
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Hold the second drag beyond the first landing and watchdog, then skip, save or cancel
+      - name: Compare matched deliberate swipes on the exact starting point and the isolated candidate
         working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-hold.cjs ${{ matrix.engine }} dist candidate
-      - name: Verify visible target and two to five quick swipes
-        if: ${{ !cancelled() }}
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-sequence.cjs ${{ matrix.engine }} dist candidate
-      - name: Check source, delayed supply, vertical scroll, taps and fold states
-        if: ${{ !cancelled() }}
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-edges.cjs ${{ matrix.engine }} dist candidate
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-ab.cjs ${{ matrix.engine }} dist trial "$RUNNER_TEMP/live"

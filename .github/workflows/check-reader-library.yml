@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: [chromium]
-    name: Real tab visibility and resume (${{ matrix.engine }})
+    name: Mobile ChromeDriver visibility (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -61,14 +61,11 @@ jobs:
           diff -qr dist/_astro "$RUNNER_TEMP/head/_astro"
           sha256sum dist/app.js dist/sw.js dist/_astro/*.css
           node --test test/navigation.test.js | tail -n 8
-      - name: Set up disposable browser
-        run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Verify tab visibility, frozen rendering and resume on controlled fixture pages
+      - name: Verify real WebDriver touch and foreground return in a disposable profile
         run: |
           set -euo pipefail
-          export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
-          export QUIET=1
+          "${CHROMEWEBDRIVER}/chromedriver" --version
           for key in head candidate; do
             copy="$RUNNER_TEMP/$key"; if [ "$key" = "candidate" ]; then copy="site/dist"; fi
-            xvfb-run -a -s "-screen 0 1460x1000x24" node checks/verification/lifecycle.cjs chromium "$copy" "$key"
+            xvfb-run -a -s "-screen 0 1460x1100x24" node checks/verification/driver.cjs "$copy" "$key"
           done

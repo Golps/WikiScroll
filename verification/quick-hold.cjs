@@ -241,10 +241,22 @@ const waitNext=async(p,n,px=95)=>p.waitForFunction(({n,px})=>{
  const v=q.info(c);return v.readable&&v.top>=-1&&v.top<=px
 },{n,px},{polling:'raf',timeout:3500});
 async function hold(s,p,f,how,paused,surface){
+ 
+ // Allow content-visibility and the native ResizeObserver to fit the third
+ // excerpt once before testing byte-for-byte stability of its visible lines.
+ const prime=await p.evaluate(()=>{
+   const f=document.getElementById('feed'),a=getCurrentFeedCard(),c=document.querySelector('.card[data-id="'+burst.deck[2]+'"]');
+   f.scrollTo({top:feedCardTop(c),behavior:'instant'});return [a.dataset.id,c.dataset.id];
+ });
+ await p.waitForFunction(id=>{
+   const c=getCurrentFeedCard(),excerpt=c.querySelector('.art-body');return c.dataset.id===id&&excerpt.dataset.fullExcerpt&&excerpt.textContent.length>0&&excerpt.textContent.length<excerpt.dataset.fullExcerpt.length;
+ },prime[1],{timeout:2500});
+ await p.evaluate(()=>document.getElementById('feed').scrollTo({top:0,behavior:'instant'}));
+ await settled(s,prime[0]);await p.waitForTimeout(145);
  const [a,b,c]=await p.evaluate(()=>{
    const q=burst;q.nodes=[...document.querySelectorAll('#feed .card[data-id]')].slice(0,3);
    const [A,B,C]=q.nodes;
-   q.cState=()=>JSON.stringify([C.dataset.id,C.querySelector('.art-title').textContent,C.querySelector('.art-body').dataset.fullExcerpt||C.querySelector('.art-body').textContent,C.style.transform,C.style.opacity,C.style.contentVisibility,!!C.querySelector('.swipe-flash'),C.getAttribute('class')]);
+   q.cState=()=>JSON.stringify([C.dataset.id,C.querySelector('.art-title').textContent,C.querySelector('.art-body').dataset.fullExcerpt||C.querySelector('.art-body').textContent,C.querySelector('.art-body').textContent,C.style.transform,C.style.opacity,C.style.contentVisibility,!!C.querySelector('.swipe-flash'),C.getAttribute('class')]);
    q.untouched=q.cState();q.pointers=[];q.cWrites=[];
    new MutationObserver(ms=>q.cWrites.push(...ms.map(m=>m.attributeName||m.type))).observe(C,{attributes:true,attributeFilter:['data-id','style'],childList:true});
    for(const name of ['pointerdown','gotpointercapture','pointerup','pointercancel','lostpointercapture'])document.addEventListener(name,e=>{
@@ -305,14 +317,15 @@ runEngine(async()=>{
  await session(phone(),async(s,p)=>{
    await s.open();await p.waitForLoadState('load');await p.waitForTimeout(1000);
    await move(s,-1,0);await p.waitForTimeout(1600);
-   let n=0;
+   let n=0,failed=0;
    for(const surface of ['title','photo'])for(const paused of [false,true])for(const how of ['cancel','skip','save']){
-     let covered=false;
+     try{let covered=false;
      for(let i=0;i<3&&!covered;i++){
        const f=await fresh(s,true);await p.waitForTimeout(385);covered=await hold(s,p,f,how,paused,surface);
      }
      assert.ok(covered,'no contact while the first flight is in progress');n++;
+     }catch(e){failed++;log('HOLD_FAIL',{surface,paused,how,error:String(e).slice(0,220),line:e.stack.split('\n').find(row=>row.includes('quick-hold.cjs:'))})}
    }
-   log('HOLD_PASS',{engine,n});
+   assert.equal(failed,0);assert.equal(n,12);log('HOLD_PASS',{engine,n});
  });
 }).catch(e=>{console.error(e);process.exitCode=1});

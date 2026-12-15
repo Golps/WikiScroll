@@ -169,6 +169,14 @@
     [
       "    photo('start');\n    assert.equal(h.feed.scrollTop",
       "    photo('start'); photo('move', 214);\n    assert.equal(h.feed.scrollTop"
+    ],
+    [
+      "    const anims = [], h = harness(4, 700, anims);\n    const [a, b, c] = h.cards;\n    const first = finger(h, a), second = finger(h, b);",
+      "    const anims = [], h = harness(4, 700, anims);\n    const [a, b, c] = h.cards;\n    let rise;\n    h.feed.animate = (frames, {duration}) => { rise = {frames, duration}; };\n    const first = finger(h, a), second = finger(h, b);"
+    ],
+    [
+      "    const drag = b.style.transform;\n    assert.ok(anims.every(anim => anim.cancelled));",
+      "    const drag = b.style.transform;\n    assert.ok(drag);\n    assert.ok(anims.every(anim => anim.cancelled));\n    assert.equal(rise.frames[0].transform, 'translateY(75px)', 'hold the exact visual offset');\n    assert.ok(rise.duration > 0 && rise.duration < anims[0].options.duration);"
     ]
   ],
   "src/components/ReaderScripts.astro": [

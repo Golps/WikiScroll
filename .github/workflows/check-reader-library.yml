@@ -44,7 +44,7 @@ jobs:
           mv dist "$RUNNER_TEMP/live"
           node ../checks/verification/assemble.cjs
           test "$(git hash-object public/app.js)" = "cfd7d7be9f95e3b2fd1d8e68564a76b8618c395b"
-          test "$(git hash-object test/navigation.test.js)" = "bf4d88f491d3504bc54a179f3275ca895cc71b0f"
+          test "$(git hash-object test/navigation.test.js)" = "26959dcb7b600fc7e5c05717696e3a3861d55091"
           if [ "${{ matrix.engine }}" = "chromium" ]; then
             for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
             pnpm check > "$RUNNER_TEMP/preflight" 2>&1 || { grep -E -A 10 '✖|not ok|Error:|ERR_' "$RUNNER_TEMP/preflight" | tail -n 55; exit 1; }
@@ -62,15 +62,7 @@ jobs:
       - name: Capture held drag and visibility across the A to B handoff
         working-directory: site
         run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-hold.cjs ${{ matrix.engine }} dist candidate
-      - name: Verify the first actual movement on text and images during rapid and mixed runs
+      - name: Trace normal excerpt fitting and cancel a cold drag beyond the earlier cleanup
         if: ${{ !cancelled() }}
         working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-sequence.cjs ${{ matrix.engine }} dist candidate
-      - name: Track 22 advances and every intermediate intent as the history is pruned
-        if: ${{ !cancelled() }}
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-stream.cjs ${{ matrix.engine }} dist candidate
-      - name: Compare contact, first movement and release at a consistent visibility threshold
-        if: ${{ !cancelled() }}
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-ab.cjs ${{ matrix.engine }} dist trial "$RUNNER_TEMP/live"
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-cold.cjs ${{ matrix.engine }} dist trial "$RUNNER_TEMP/live"

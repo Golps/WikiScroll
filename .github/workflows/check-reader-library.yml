@@ -29,23 +29,31 @@ jobs:
         with:
           node-version-file: site/.nvmrc
           package-manager-cache: false
-      - name: Build exact b21e598 with locked dependencies
+      - name: Assemble isolated prototype and build
         working-directory: site
         env:
           ASTRO_TELEMETRY_DISABLED: '1'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "b21e598dab417f627f63c5126bc24e405ac86939"
+          test "$(git hash-object public/app.js)" = "28406867f705511d0b87dc5c181f081ba8aca4c3"
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
+          node ../checks/verification/assemble.cjs
+          test "$(git hash-object public/app.js)" = "9db8f92b0863459321498ec486eaecc558b826e6"
+          node --check public/app.js
           pnpm build
-          echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  dist/app.js" | sha256sum -c -
-          git diff --exit-code
+          cmp public/app.js dist/app.js
+          sha256sum dist/app.js dist/sw.js
       - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Measure visible article, hit target and gesture acceptance
+      - name: Repeat the release-to-touch timing sweep on the prototype
         working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-repeat.cjs ${{ matrix.engine }} dist baseline
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-repeat.cjs ${{ matrix.engine }} dist candidate
+      - name: Exercise rapid bursts and mixed controls
+        if: ${{ !cancelled() }}
+        working-directory: site
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-sequence.cjs ${{ matrix.engine }} dist candidate

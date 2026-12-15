@@ -172,7 +172,7 @@ async function trace(p){
    log.startLikes=log.likes();
    const orig=Element.prototype.animate;
    Element.prototype.animate=function(frames,opts){
-     if(this.matches('.card[data-id]'))log.flights.push([ms(),id(this),Math.round(opts.duration)]);
+     if(this.matches('.card[data-id]')&&frames[0].transform)log.flights.push([ms(),id(this),Math.round(opts.duration)]);
      return orig.apply(this,arguments);
    };
    const frame=()=>{
@@ -238,5 +238,6 @@ runEngine(async()=>{
   const med=key=>quantile(tests.filter(t=>t[key]!=null&&t.done===1).map(t=>t[key]));
   log('SUMMARY',{engine,revision,n:tests.length,visible:med('visible'),ready:med('ready'),unresponsive:med('gap'),lost:ignored.map(r=>[r.label,r.starts[1].gap,r.starts[1].top]),err:s.errs.length});
   if(revision==='baseline')assert.ok(ignored.length>0,'No lost second gesture on visible next article');
+  else assert.ok(!ignored.length,'Lost a second swipe with title and body visible');
  });
 }).catch(e=>{console.error(e);process.exitCode=1});

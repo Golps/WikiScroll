@@ -1,0 +1,44 @@
+{
+  "public/app.js": [
+    [
+      "  const EASE_OUT = 'cubic-bezier(.33,1,.68,1)';",
+      "  let finishSkip = null;\n  const EASE_OUT = 'cubic-bezier(.33,1,.68,1)';"
+    ],
+    [
+      "  function releaseFlight(landed) {\n    flightRaf = 0;",
+      "  function releaseFlight(landed) {\n    finishSkip = null;\n    flightRaf = 0;"
+    ],
+    [
+      "  function flyOff(card, dir, vel, fromDx) {",
+      "  function flyOff(card, dir, vel, fromDx, touchSkip = false) {"
+    ],
+    [
+      "    // This loop only watches for the landing; it writes nothing per frame.\n    const t0 = performance.now();\n    function frame(now) {\n      if (generation !== fillGeneration || !card.isConnected || !nextCard.isConnected) { cancelMotion(); return; }\n      const finished = flightAnims.length\n        ? flightAnims.every(anim => anim.playState === 'finished')\n        : now - t0 >= total;\n      if (!finished && now - t0 < total + 500) { flightRaf = requestAnimationFrame(frame); return; }\n      // Landed — move to the next card's exact offset in the same frame the\n      // transforms come off, so nothing visibly moves and snap won't correct.\n      feed.scrollTop = feedCardTop(nextCard);\n      stopFlightAnims();\n      restoreCard(card);\n      flightRaf = requestAnimationFrame(() => {\n        if (generation !== fillGeneration) { cancelMotion(); return; }\n        releaseFlight(true);\n        ensureFeedAhead();\n      });\n    }\n    flightRaf = requestAnimationFrame(frame);\n  }\n\n",
+      "    const t0 = performance.now();\n    function land() {\n      // Move to the exact offset in the same frame the transforms come off.\n      feed.scrollTop = feedCardTop(nextCard);\n      stopFlightAnims();\n      restoreCard(card);\n    }\n    function finishLanding() {\n      if (generation !== fillGeneration) { cancelMotion(); return; }\n      releaseFlight(true);\n      ensureFeedAhead();\n    }\n    function frame(now) {\n      if (generation !== fillGeneration || !card.isConnected || !nextCard.isConnected) { cancelMotion(); return; }\n      const finished = flightAnims.length\n        ? flightAnims.every(anim => anim.playState === 'finished')\n        : now - t0 >= total;\n      if (!finished && now - t0 < total + 500) { flightRaf = requestAnimationFrame(frame); return; }\n      land();\n      flightRaf = requestAnimationFrame(finishLanding);\n    }\n    flightRaf = requestAnimationFrame(frame);\n\n    if (touchSkip) {\n      const nextId = nextCard.dataset.id;\n      // A fresh touch must actually hit this skip's destination, with at least\n      // four fifths of the card on screen. Never replay a touch from the old card.\n      finishSkip = target => {\n        if (target !== nextCard || target.dataset.id !== nextId || generation !== fillGeneration ||\n            !card.isConnected || !nextCard.isConnected) return;\n        const y = nextCard.getBoundingClientRect().top - feed.getBoundingClientRect().top;\n        if (y < -1 || y > feed.clientHeight / 5) return;\n        cancelAnimationFrame(flightRaf);\n        if (flightNext) {\n          const remaining = total - (flightAnims[1]?.currentTime ?? performance.now() - t0);\n          land();\n          // Let the last part of the rise play independently of the new drag's\n          // transform. This animation has no landing callback or navigation.\n          if (y > 1 && remaining > 0 && !reducedMotion?.matches) {\n            animate(nextCard, [{translate: `0 ${y}px`}, {translate: '0 0'}], {duration: remaining, easing: EASE_OUT});\n          }\n        }\n        finishLanding();\n      };\n    }\n  }\n\n"
+    ],
+    [
+      "    if (flyLock || feedInputBlocked()) return clearTaps();\n    const card = ev.target.closest('.card');\n    if (!card || !feed.contains(card) || ev.target.closest('button,.acts,a')) return clearTaps();",
+      "    if (feedInputBlocked()) return clearTaps();\n    const card = ev.target.closest('.card');\n    if (!card || !feed.contains(card) || ev.target.closest('button,.acts,a')) return clearTaps();\n    if (swipeEnabled) finishSkip?.(card);\n    if (flyLock) return clearTaps();"
+    ],
+    [
+      "    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx);",
+      "    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx, dx < 0);"
+    ]
+  ],
+  "src/components/ReaderScripts.astro": [
+    [
+      "/app.js?v=125",
+      "/app.js?v=126"
+    ]
+  ],
+  "public/sw.js": [
+    [
+      "wikiscroll-atlas-v147",
+      "wikiscroll-atlas-v148"
+    ],
+    [
+      "/app.js?v=125",
+      "/app.js?v=126"
+    ]
+  ]
+}

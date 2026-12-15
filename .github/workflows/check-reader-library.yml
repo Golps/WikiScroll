@@ -7,7 +7,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 24
     strategy:
       fail-fast: false
       matrix:
@@ -23,28 +23,32 @@ jobs:
         with:
           persist-credentials: false
           path: site
-          ref: b21e598dab417f627f63c5126bc24e405ac86939
+          ref: 3da365dbbd5fc065412eb4580b0d674786e6ccbb
           fetch-depth: 2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: site/.nvmrc
           package-manager-cache: false
-      - name: Assemble isolated prototype and build
+      - name: Verify scope and build both revisions from locked dependencies
         working-directory: site
+        id: build
         env:
           ASTRO_TELEMETRY_DISABLED: '1'
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "b21e598dab417f627f63c5126bc24e405ac86939"
-          test "$(git hash-object public/app.js)" = "28406867f705511d0b87dc5c181f081ba8aca4c3"
-          npm install --global pnpm@11.25.0
-          pnpm install --frozen-lockfile
-          pnpm build
-          echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  dist/app.js" | sha256sum -c -
-          mv dist "$RUNNER_TEMP/live"
-          node ../checks/verification/assemble.cjs
+          test "$(git rev-parse HEAD)" = "3da365dbbd5fc065412eb4580b0d674786e6ccbb"
+          test "$(git rev-parse HEAD^)" = "b21e598dab417f627f63c5126bc24e405ac86939"
+          git diff --check HEAD^ HEAD
+          git diff --name-only HEAD^ HEAD | diff -u <(printf '%s\n' public/app.js public/sw.js src/components/ReaderScripts.astro test/navigation.test.js) -
           test "$(git hash-object public/app.js)" = "cfd7d7be9f95e3b2fd1d8e68564a76b8618c395b"
           test "$(git hash-object test/navigation.test.js)" = "26959dcb7b600fc7e5c05717696e3a3861d55091"
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+          mkdir -p "$RUNNER_TEMP/previous"
+          git archive HEAD^ | tar -x -C "$RUNNER_TEMP/previous"
+          (cd "$RUNNER_TEMP/previous" && pnpm install --frozen-lockfile --offline && pnpm build)
+          mv "$RUNNER_TEMP/previous/dist" "$RUNNER_TEMP/live"
+          echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  $RUNNER_TEMP/live/app.js" | sha256sum -c -
           if [ "${{ matrix.engine }}" = "chromium" ]; then
             for f in public/*.js public/translations/*.js worker/*.js scripts/*.mjs; do node --check "$f"; done
             pnpm check > "$RUNNER_TEMP/preflight" 2>&1 || { grep -E -A 10 '✖|not ok|Error:|ERR_' "$RUNNER_TEMP/preflight" | tail -n 55; exit 1; }
@@ -53,16 +57,103 @@ jobs:
             pnpm build
           fi
           cmp public/app.js dist/app.js
+          cmp <(tail -n +3 public/sw.js) <(tail -n +3 dist/sw.js)
+          grep -Eq 'wikiscroll-atlas-v147-[0-9a-f]{12}' "$RUNNER_TEMP/live/sw.js"
+          grep -Eq 'wikiscroll-atlas-v148-[0-9a-f]{12}' dist/sw.js
+          cmp <(sed -E 's|wikiscroll-atlas-v147-[0-9a-f]{12}|CONTROL|' "$RUNNER_TEMP/live/sw.js") <(sed -E 's|wikiscroll-atlas-v148-[0-9a-f]{12}|CONTROL|; s|app.js[?]v=126|app.js?v=125|g' dist/sw.js)
+          head -n 1 "$RUNNER_TEMP/live/sw.js"
+          head -n 1 dist/sw.js
+          grep -Fq '/app.js?v=126' dist/index.html
+          grep -Fq '/app.js?v=126' dist/sw.js
+          grep -Fq 'wikiscroll-atlas-v148' dist/sw.js
+          sed 's|/app.js?v=126|/app.js?v=125|g' dist/index.html | cmp - "$RUNNER_TEMP/live/index.html"
+          cmp dist/about/index.html "$RUNNER_TEMP/live/about/index.html"
+          diff -qr --exclude=sw.js --exclude=app.js --exclude=index.html dist "$RUNNER_TEMP/live"
+          git diff --exit-code
           sha256sum dist/app.js dist/sw.js
       - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Capture held drag and visibility across the A to B handoff
+      - name: Match visible follow-up swipes against the unchanged deployed commit
         working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-hold.cjs ${{ matrix.engine }} dist candidate
-      - name: Trace normal excerpt fitting and cancel a cold drag beyond the earlier cleanup
-        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-ab.cjs ${{ matrix.engine }} dist trial "$RUNNER_TEMP/live" | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Hold B past both landing deadlines before cancelling, skipping or saving
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-cold.cjs ${{ matrix.engine }} dist trial "$RUNNER_TEMP/live"
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-hold.cjs ${{ matrix.engine }} dist candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Verify each article and action in rapid two to five swipe runs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-sequence.cjs ${{ matrix.engine }} dist candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Check first movement and every article across history pruning
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-stream.cjs ${{ matrix.engine }} dist candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Cover slow supply, controls, taps, source switches, motion settings and folding
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-edges.cjs ${{ matrix.engine }} dist candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Compare photo and save controls on both builds
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-activation.cjs ${{ matrix.engine }} dist trial "$RUNNER_TEMP/live" | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Attribute first-time excerpt fitting during a held and cancelled gesture
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-cold.cjs ${{ matrix.engine }} dist trial "$RUNNER_TEMP/live" | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Retest the diagonal swipe and refresh boundaries
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/boundary.cjs ${{ matrix.engine }} dist candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Cover mobile and foldable input, buttons, double taps and focus
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/reader.cjs ${{ matrix.engine }} candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Exercise desktop mouse, keyboard and button input
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/desktop.cjs ${{ matrix.engine }} candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Run headed ChromeDriver lifecycle and touch cases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.engine == 'chromium' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" xvfb-run -a -s "-screen 0 1460x1100x24" node ../checks/verification/driver.cjs dist candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Open a warmed v147 installation on v148 and verify saved content offline
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.engine == 'chromium' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-upgrade.cjs "$RUNNER_TEMP/live" | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Verify vertical touch, resize, suspended frames, supply, delayed writes and pruning
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/matrix.cjs ${{ matrix.engine }} dist candidate | tee -a "$RUNNER_TEMP/reader-traces"
+      - name: Summarize matched timing, article IDs and held gestures
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: node ../checks/verification/quick-report.cjs ${{ matrix.engine }} b21e598dab417f627f63c5126bc24e405ac86939 3da365dbbd5fc065412eb4580b0d674786e6ccbb "$RUNNER_TEMP/reader-traces"

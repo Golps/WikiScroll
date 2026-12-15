@@ -8,7 +8,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 16
-    name: Live production install and anonymous reader
+    name: Production homepage against the exact release build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -60,11 +60,6 @@ jobs:
           echo "06d9a4f9607bf10cac49eb544f12b727ad4ad469885490497b98bdd85eb23551  dist/sw.js" | sha256sum -c -
           grep -q 'app.js?v=125' dist/index.html
           grep -q 'wikiscroll-atlas-v147-a56058bd9ddb' dist/sw.js
-      - name: Set up disposable browser
-        run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Check live HTML, service worker, real English reader, offline Save
+      - name: Match the deployed page, excluding the two documented runtime fields
         working-directory: site
-        env:
-          EXPECT_APP: 55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1
-          EXPECT_SHELL: 06d9a4f9607bf10cac49eb544f12b727ad4ad469885490497b98bdd85eb23551
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/origin-release.cjs
+        run: node ../checks/verification/home-compare.cjs

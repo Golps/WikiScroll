@@ -23,6 +23,50 @@
     [
       "    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx);",
       "    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx, dx < 0);"
+    ],
+    [
+      "  let finishSkip = null;",
+      "  let finishSkip = null, remainingRise = null;"
+    ],
+    [
+      "  function cancelMotion() {\n    if (flightRaf)",
+      "  function cancelMotion() {\n    remainingRise?.cancel();\n    remainingRise = null;\n    if (flightRaf)"
+    ],
+    [
+      "function flyOff(card, dir, vel, fromDx, touchSkip = false)",
+      "function flyOff(card, dir, vel, fromDx, fromTouch = false)"
+    ],
+    [
+      "    if (touchSkip) {",
+      "    if (fromTouch && dir < 0) {"
+    ],
+    [
+      "    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx, dx < 0);",
+      "    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx, true);"
+    ],
+    [
+      "          // Let the last part of the rise play independently of the new drag's\n          // transform. This animation has no landing callback or navigation.\n          if (y > 1 && remaining > 0 && !reducedMotion?.matches) {\n            animate(nextCard, [{translate: `0 ${y}px`}, {translate: '0 0'}], {duration: remaining, easing: EASE_OUT});\n          }",
+      "          // Continue the visible rise on the viewport, not the now-draggable\n          // card. Moving the snap target would also move the scroll position.\n          if (y > 1 && remaining > 0 && !reducedMotion?.matches) {\n            remainingRise?.cancel();\n            remainingRise = animate(feed, [{transform: `translateY(${y}px)`}, {transform: 'none'}],\n              {duration: remaining, easing: EASE_OUT});\n          }"
+    ],
+    [
+      "  let startX=0, startY=0, swiping=false, lpTimer=null, touchCard=null;",
+      "  let startX=0, startY=0, swiping=false, lpTimer=null, touchCard=null;\n  let touchId, touchArticle;"
+    ],
+    [
+      "    swiping=false; touchCard=card;",
+      "    swiping=false; touchCard=card;\n    touchId=ev.touches[0].identifier; touchArticle=card.dataset.id;"
+    ],
+    [
+      "    if (!touchCard) return;\n    const dx=",
+      "    if (!touchCard) return;\n    if (ev.touches.length !== 1 || ev.touches[0].identifier !== touchId) return cancelTouch();\n    const dx="
+    ],
+    [
+      "  document.addEventListener('touchend', ev => {\n    clearTimeout(lpTimer);",
+      "  document.addEventListener('touchend', ev => {\n    clearTimeout(lpTimer);\n    if (touchCard && (ev.touches.length || ev.changedTouches?.[0]?.identifier !== touchId ||\n        touchCard.dataset.id !== touchArticle)) return cancelTouch();"
+    ],
+    [
+      "  window.addEventListener('feed-reset', cancelTouch);",
+      "  window.addEventListener('feed-reset', cancelTouch);\n  window.addEventListener('resize', cancelTouch);"
     ]
   ],
   "src/components/ReaderScripts.astro": [

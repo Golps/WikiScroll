@@ -40,7 +40,7 @@ jobs:
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
           node ../checks/verification/assemble.cjs
-          test "$(git hash-object public/app.js)" = "9db8f92b0863459321498ec486eaecc558b826e6"
+          test "$(git hash-object public/app.js)" = "5253ba75d1805309e8c0b0c04f42cb78f118db03"
           node --check public/app.js
           pnpm build
           cmp public/app.js dist/app.js
@@ -50,10 +50,14 @@ jobs:
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Repeat the release-to-touch timing sweep on the prototype
+      - name: Hold the second drag beyond the first landing and watchdog, then skip, save or cancel
         working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-repeat.cjs ${{ matrix.engine }} dist candidate
-      - name: Exercise rapid bursts and mixed controls
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-hold.cjs ${{ matrix.engine }} dist candidate
+      - name: Verify visible target and two to five quick swipes
         if: ${{ !cancelled() }}
         working-directory: site
         run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-sequence.cjs ${{ matrix.engine }} dist candidate
+      - name: Probe the touch acceptance boundary
+        if: ${{ !cancelled() }}
+        working-directory: site
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-repeat.cjs ${{ matrix.engine }} dist candidate

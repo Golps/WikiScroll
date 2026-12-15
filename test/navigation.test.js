@@ -6,6 +6,7 @@ const savedKeys = (src => src.slice(src.indexOf('// Page IDs repeat across editi
 
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const geometry = source.slice(source.indexOf('// ── FEED GEOMETRY'), source.indexOf('// ── BOOT'));
+const pull = source.slice(source.indexOf('// ── PULL TO REFRESH'), source.indexOf('// ── RENDER'));
 const navigationStart = source.indexOf('(function() {', source.indexOf('// rAF-driven swipe engine'));
 const navigation = source.slice(navigationStart, source.indexOf('// ── MAP EXPLORER', navigationStart));
 
@@ -17,12 +18,13 @@ function harness(count, height = 700, anims = null) {
   };
   const classList = () => {
     const names = new Set();
-    return {add: name => names.add(name), remove: name => names.delete(name), contains: name => names.has(name)};
+    return {add: (...args) => args.forEach(name => names.add(name)), remove: (...args) => args.forEach(name => names.delete(name)), contains: name => names.has(name)};
   };
   const element = () => ({style: {}, classList: classList(), offsetWidth: 1,
     ...(anims && {animate(frames, options) { const anim = {el: this, frames, options, playState: 'running', cancel() { this.playState = 'idle'; this.cancelled = true; }}; anims.push(anim); return anim; }})});
   let cards = [], now = 0, nextRaf = 1, ensureCalls = 0, supply = 0;
-  const raf = new Map(), likes = [];
+  const raf = new Map(), likes = [], timers = new Map();
+  let timer = 0, refreshes = 0;
   const feed = {
     style: {}, scrollTop: 0, clientHeight: height, offsetTop: 30, offsetParent: null,
     querySelectorAll: () => cards,
@@ -65,7 +67,9 @@ function harness(count, height = 700, anims = null) {
     performance: {now: () => now}, Date: {now: () => now + 1000},
     requestAnimationFrame: callback => { const id = nextRaf++; raf.set(id, callback); return id; },
     cancelAnimationFrame: id => raf.delete(id),
-    setTimeout: () => 1, clearTimeout() {},
+    setTimeout(fn, ms) { timers.set(++timer, {fn, at:now + ms}); return timer; },
+    clearTimeout(id) { timers.delete(id); },
+    resetFeed() { refreshes++; dispatch('window', 'feed-reset'); }, toast() {},
     ensureFeedAhead() {
       ensureCalls++;
       while (supply > 0) {
@@ -82,7 +86,7 @@ function harness(count, height = 700, anims = null) {
     liked: new Map(), feedSeen: new Set(cards.map(card => card.dataset.id)),
     fillGeneration: 0, swipeEnabled: true, ambientEnabled: true,
   });
-  vm.runInContext(savedKeys + geometry + navigation, context);
+  vm.runInContext(savedKeys + geometry + pull + navigation, context);
   function dispatch(scope, type, event = {}) {
     const ev = {target: {closest: () => null}, cancelable: true, prevented: false, preventDefault() { this.prevented = true; }, ...event};
     for (const handler of handlers[scope].get(type) || []) handler(ev);
@@ -95,6 +99,11 @@ function harness(count, height = 700, anims = null) {
   }
   return {
     context, feed, likes, get cards() { return cards; }, get ensureCalls() { return ensureCalls; },
+    indicator: namedElement('ptrIndicator'), get refreshes() { return refreshes; },
+    tick(ms) {
+      now += ms;
+      for (const [id, entry] of timers) if (entry.at <= now) { timers.delete(id); entry.fn(); }
+    },
     get pendingFrames() { return raf.size; }, step, dispatch,
     overlay(id, open = true, dialog = false) {
       const el = namedElement(id); el.dialog = dialog; el.open = open;
@@ -113,9 +122,73 @@ function finger(h, card = h.cards[0], control = '') {
   return (type, x = 220, y = 310, identifier = 1) => {
     const point = {clientX: x, clientY: y, identifier};
     const touches = type === 'end' || type === 'cancel' ? [] : [point];
-    return h.dispatch('document', 'touch' + type, {target, touches, changedTouches: [point]});
+    const event = {target, touches, changedTouches: [point]};
+    h.dispatch('feed', 'touch' + type, event);
+    return h.dispatch('document', 'touch' + type, event);
   };
 }
+
+test('a sideways swipe at the top never arms a second, delayed pull to refresh', () => {
+  for (const sign of [-1, 1]) {
+    const h = harness(4), touch = finger(h);
+    touch('start'); touch('move', 220 + sign * 42, 318);
+    touch('move', 220 + sign * 148, 404); touch('end', 220 + sign * 148, 404);
+    h.step(480); h.step(20);
+    assert.equal(h.current(), 'w2');
+    assert.deepEqual(h.likes, sign > 0 ? ['w1'] : []);
+    h.tick(600);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a second drag during a flight and an interrupted pull cannot refresh', () => {
+  for (const interrupt of ['flight', 'cancel', 'multitouch', 'disabled', 'control']) {
+    const h = harness(3), touch = finger(h, h.cards[0], interrupt === 'control' ? 'button' : '');
+    if (interrupt === 'flight') {
+      touch('start'); touch('move', 70); touch('end', 70); h.step(40);
+    }
+    if (interrupt === 'disabled') h.context.swipeEnabled = false;
+    touch('start');
+    if (['disabled', 'control'].includes(interrupt)) touch('move', 172, 315);
+    touch('move', interrupt === 'disabled' || interrupt === 'control' ? 80 : 220, 410);
+    if (interrupt === 'multitouch') h.dispatch('feed', 'touchstart', {touches: [{}, {}]});
+    if (interrupt === 'cancel') touch('cancel');
+    else touch('end');
+    h.tick(700);
+    assert.equal(h.refreshes, 0, interrupt);
+    assert.equal(h.indicator.classList.contains('ready'), false, interrupt);
+    assert.equal(h.indicator.classList.contains('loading'), false, interrupt);
+  }
+});
+
+test('deliberate downward pulls keep the 80 px threshold, top boundary and 600 ms delay', () => {
+  for (const [top, dy, expected] of [[0, 79, 0], [0, 80, 1], [5, 95, 1], [6, 95, 0]]) {
+    const h = harness(3), touch = finger(h);
+    h.feed.scrollTop = top;
+    touch('start'); touch('move', 229, 341); touch('move', 236, 310 + dy); touch('end', 236, 310 + dy);
+    h.tick(599); assert.equal(h.refreshes, 0);
+    h.tick(1); assert.equal(h.refreshes, expected);
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('a pending refresh cannot replace a different source or a later interaction', () => {
+  for (const next of ['reset', 'save', 'swipe']) {
+    const h = harness(4), touch = finger(h);
+    touch('start'); touch('move', 220, 410); touch('end', 220, 410);
+    assert.equal(h.indicator.classList.contains('loading'), true);
+    h.tick(390);
+    if (next === 'reset') h.reset();
+    if (next === 'save') {
+      const button = finger(h, h.cards[0], 'button');
+      button('start'); button('end');
+    }
+    if (next === 'swipe') { touch('start'); touch('move', 70); touch('end', 70); }
+    h.tick(300);
+    assert.equal(h.refreshes, 0, next);
+    assert.equal(h.indicator.classList.contains('loading'), false);
+  }
+});
 
 test('two left swipes 330 ms apart skip two cards without saving either one', () => {
   const h = harness(4);

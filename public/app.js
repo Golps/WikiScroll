@@ -1711,20 +1711,38 @@ function resetFeed() {
 {
   const feed = document.getElementById('feed');
   const ptr = document.getElementById('ptrIndicator');
-  let ptrStartY = 0, ptrActive = false, ptrDist = 0;
+  let ptrStartX = 0, ptrStartY = 0, ptrActive = false, ptrDist = 0, ptrTimer = null;
   const PTR_THRESHOLD = 80;
 
+  function dismissPull() {
+    if (!ptrActive && ptrTimer === null) return;
+    ptrActive = false;
+    clearTimeout(ptrTimer);
+    ptrTimer = null;
+    ptr.style.transition = 'transform .5s cubic-bezier(.34,1.56,.64,1)';
+    ptr.style.transform = 'translateX(-50%) translateY(-60px)';
+    ptr.classList.remove('ready','loading');
+  }
+
+  feed.addEventListener('touchcancel', dismissPull, {passive:true});
+  window.addEventListener('feed-reset', dismissPull);
   feed.addEventListener('touchstart', ev => {
-    if (feed.scrollTop > 5 || ev.touches.length > 1) return;
+    // A delayed refresh must never replace a newer interaction or source.
+    dismissPull();
+    if (feedMotionLocked || feed.scrollTop > 5 || ev.touches.length !== 1) return;
+    ptrStartX = ev.touches[0].clientX;
     ptrStartY = ev.touches[0].clientY;
     ptrActive = true;
     ptrDist = 0;
-    ptr.classList.remove('ready','loading');
   }, {passive:true});
 
   feed.addEventListener('touchmove', ev => {
     if (!ptrActive) return;
+    if (feedMotionLocked || feed.scrollTop > 5 || ev.touches.length !== 1) return dismissPull();
+    const dx = Math.abs(ev.touches[0].clientX - ptrStartX);
     const dy = ev.touches[0].clientY - ptrStartY;
+    // The feed sees this move before the document's horizontal swipe handler.
+    if (dx > 10 && Math.abs(dy) <= dx + 8) return dismissPull();
     if (dy < 0) { ptrDist = 0; return; }
     ptrDist = Math.min(dy, 140);
     // Rubber-band: diminishing returns past threshold
@@ -1735,23 +1753,19 @@ function resetFeed() {
     else ptr.classList.remove('ready');
   }, {passive:true});
 
-  feed.addEventListener('touchend', () => {
+  feed.addEventListener('touchend', ev => {
     if (!ptrActive) return;
-    ptrActive = false;
-    ptr.style.transition = 'transform .5s cubic-bezier(.34,1.56,.64,1)';
-    ptr.style.transform = 'translateX(-50%) translateY(-60px)';
-    if (ptrDist >= PTR_THRESHOLD) {
-      ptr.classList.remove('ready');
-      ptr.classList.add('loading');
-      // Hold spinner briefly then refresh
-      setTimeout(() => {
-        ptr.classList.remove('loading');
-        resetFeed();
-        toast('Feed refreshed');
-      }, 600);
-    } else {
-      ptr.classList.remove('ready');
-    }
+    dismissPull();
+    if (ev.touches.length || feedMotionLocked || feed.scrollTop > 5 || ptrDist < PTR_THRESHOLD) return;
+    ptr.classList.add('loading');
+    // Hold spinner briefly then refresh
+    ptrTimer = setTimeout(() => {
+      ptrTimer = null;
+      ptr.classList.remove('loading');
+      if (feedMotionLocked || feed.scrollTop > 5) return;
+      resetFeed();
+      toast('Feed refreshed');
+    }, 600);
   }, {passive:true});
 }
 

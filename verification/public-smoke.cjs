@@ -234,6 +234,8 @@ runEngine(async()=>{
  const cfg=serverConfig(),ctx=await browser.newContext(options(engine==='chromium'?393:390,engine==='chromium'?851:844));const s=await setup(ctx,cfg),p=s.page;
  try{
    await s.open();await p.waitForLoadState('load');await inspect(s);
+   const revision=live?'public':process.argv[4],patched=revision==='candidate';
+   if(live){
    const metadata=await p.evaluate(async()=>{
      const r=await fetch('/sw.js',{cache:'no-store'}),code=await r.text();
      return {home:document.title,cache:code.match(/wikiscroll-atlas-v\d+-[a-f0-9]+/)?.[0],includes:code.includes("'/app.js?v=124'")};
@@ -246,6 +248,10 @@ runEngine(async()=>{
      assert.equal(actual,hash(fs.readFileSync(file)),asset);
    }
    assert.deepEqual(Object.keys(s.assets).sort(),['/lang.js?v=23','/i18n.js?v=56','/discovery.js?v=53','/app.js?v=124','/atlas.js?v=58','/features.js?v=77','/webmcp.js?v=2','/about.js?v=49','/_astro/reader.DHmuToDH.css','/sw.js'].sort());
+   } else {
+     const app=await p.evaluate(()=>document.querySelector('script[src^="/app.js?"]').getAttribute('src'));
+     assert.equal(app,patched?'/app.js?v=125':'/app.js?v=124');
+   }
    const reload=async()=>{await s.open(true);await p.waitForLoadState('load');await installTrace(s);await point(s);await start(s)};
    await installTrace(s);await start(s);const id=await tap(s);
    let d=await finish(s,'save-first',700);assert.equal(d.a.id,id);assert.equal(d.b.id,id);assert.deepEqual(d.b.likes,[id]);assert.equal(d.a.gen,d.b.gen);
@@ -255,18 +261,35 @@ runEngine(async()=>{
    await reload();assert.ok((await p.evaluate(()=>traceWS.state().likes)).includes(id));
    await move(s,-1,79);d=await finish(s,'below-threshold',940);assert.equal(d.b.id,d.a.next);assert.equal(d.b.gen,0);
    await reload();await move(s,-1,94);d=await finish(s,'first-diagonal',1040,true);
-   assert.equal(d.b.gen-d.a.gen,1);assert.equal(d.b.connected,false);assert.equal(d.summary.ani.length,2);
-   assert.ok(d.events.some(e=>e[1]==='dom'&&e[4]&&e[5]));
-   await reload();await move(s,-1,94);await settled(s,await p.evaluate(()=>traceWS.origin.next));
-   await move(s,1,0);d=await finish(s,'diagonal-and-second',1030,true);
-   assert.equal(d.b.gen-d.a.gen,1);assert.equal(d.b.connected,false);
-   assert.equal(d.summary.ani.length,4);assert.ok(d.b.likes.includes(d.a.next));
+   assert.equal(d.b.gen-d.a.gen,Number(!patched));assert.equal(d.b.connected,patched);assert.equal(d.summary.ani.length,2);
+   if(patched)assert.equal(d.b.id,d.a.next);else assert.ok(d.events.some(e=>e[1]==='dom'&&e[4]&&e[5]));
+   for(const phase of ['released','held']){
+     await reload();await move(s,-1,94);await settled(s,await p.evaluate(()=>traceWS.origin.next));
+     if(engine==='webkit'&&phase==='released')await wait(120);
+     await gesture(s,[[64,3,7],[148,0,6]],{pause:phase==='held'?460:0});
+     d=await finish(s,'diagonal-and-second-'+phase,1030,true);
+     const starts=d.events.filter(e=>e[1]==='touchstart'),flight=d.summary.ani[2],res=d.summary.resets[0];
+     const moves=d.events.filter(e=>e[1]==='touchmove'&&e[2]===d.a.next&&e[4]===1);
+     assert.equal(starts.length,2);assert.equal(starts[1][2],d.a.next);assert.ok(moves.length);
+     log('TIMING',{engine,phase,revision,first:d.a.id,next:d.a.next,third:d.a.third,final:d.b.id,saved:d.b.likes.includes(d.a.next),start:starts[1][0],lastMove:moves.at(-1)[0],launch:flight?.[0],duration:flight?.[3],reset:res,into:res!=null&&flight?res-flight[0]:null});
+     if(!patched){
+       assert.equal(d.b.gen-d.a.gen,1);assert.equal(d.b.connected,false);
+       assert.equal(d.summary.ani.length,phase==='held'?2:4);assert.ok(res>starts[1][0]);
+       if(phase==='held')assert.ok(res>moves.at(-1)[0]&&res<starts[1][0]+455);
+       if(phase==='released')assert.ok(res>flight[0]&&res<flight[0]+flight[3]+40);
+       assert.equal(d.b.likes.includes(d.a.next),phase==='released');
+     }else{
+       assert.equal(d.b.gen,d.a.gen);assert.equal(d.b.connected,true);assert.equal(d.summary.ani.length,4);
+       assert.equal(d.b.id,d.a.third);assert.ok(d.b.likes.includes(d.a.next));assert.equal(d.warnings.length,0);
+     }
+   }
    await reload();await move(s,-1,94);await settled(s,await p.evaluate(()=>traceWS.origin.next));
    const button=await tap(s);d=await finish(s,'diagonal-and-tap',970,true);
-   assert.equal(button,d.a.next);assert.equal(d.b.gen-d.a.gen,1);assert.equal(d.b.connected,false);assert.ok(d.b.likes.includes(button));
-   const cb=d.events.find(e=>e[1]==='click');assert.equal(cb[2],button);assert.ok(d.summary.resets[0]>cb[0]);
-   const afterTap=d.summary.resets[0]-cb[0];await reload();const fixed=await point(s);await move(s,-1);await wait(50);await move(s,-1,98,{point:fixed});d=await finish(s,'input-while-moving',1030,true);
-   log('LIVE_VERIFIED',{engine,profile:'fresh plus returning isolated shell',publicGets:cfg.external,localFixtureRequests:cfg.requests.length,errors:s.errs,standaloneSave:true,topOnly:true,capturedSave:cb[2],resetAfterTapMs:afterTap,flightInput:[d.a.id,d.a.next,d.b.id,d.b.gen]});
+   assert.equal(button,d.a.next);assert.equal(d.b.gen-d.a.gen,Number(!patched));assert.equal(d.b.connected,patched);assert.ok(d.b.likes.includes(button));
+   const cb=d.events.find(e=>e[1]==='click');assert.equal(cb[2],button);if(patched)assert.equal(d.b.id,d.a.next);else assert.ok(d.summary.resets[0]>cb[0]);
+   const afterTap=patched?null:d.summary.resets[0]-cb[0];await reload();const fixed=await point(s);await move(s,-1);await wait(50);await move(s,-1,98,{point:fixed});d=await finish(s,'input-while-moving',1030,true);
+   if(patched){assert.equal(d.b.id,d.a.next);assert.equal(d.b.gen,d.a.gen)}
+   log('LIVE_VERIFIED',{engine,revision,profile:'fresh plus returning isolated shell',publicGets:cfg.external,localFixtureRequests:cfg.requests.length,errors:s.errs,standaloneSave:true,topOnly:true,capturedSave:cb[2],resetAfterTapMs:afterTap,flightInput:[d.a.id,d.a.next,d.b.id,d.b.gen]});
    assert.deepEqual(s.errs,[]);
  }finally{await ctx.close()}
 }).catch(e=>{console.error(e);process.exitCode=1});

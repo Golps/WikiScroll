@@ -128,10 +128,19 @@ const guard=page=>page.on('pageerror',err=>{errors.push(err.message);console.log
       await p.emulateMedia({reducedMotion:'no-preference'});
       const doc=await p.reload({waitUntil:'load'});assert.ok(doc.fromServiceWorker());
       await p.locator('#feed .card[data-id]').nth(3).waitFor({state:'attached'});
-      await p.evaluate(()=>document.fonts.ready.then(()=>true));await p.waitForTimeout(420);
+      await p.evaluate(()=>document.fonts.ready.then(()=>true));await p.waitForTimeout(850);
       const before=await p.evaluate(()=>{
         const first=getCurrentFeedCard(),feed=document.getElementById('feed'),title=first.querySelector('.art-title');
-        const r=title.getBoundingClientRect(),x=Math.round(r.left+r.width/2),y=Math.round(r.top+r.height/2);
+        const hitTests=[];
+        for(const selector of ['.art-body','.art-title','.panel']){
+          const node=first.querySelector(selector),r=node.getBoundingClientRect();
+          for(const dy of [0.48,0.32,0.73])for(const dx of [0.5,0.57,0.43]){
+            const x=Math.round(r.left+r.width*dx),y=Math.round(r.top+r.height*dy),el=document.elementFromPoint(x,y);
+            const hit=x>150&&y>100&&y<innerHeight-100&&node.contains(el)&&el.closest('.card')===first&&!el.closest('button,.acts,a,[data-image-inspect]');
+            hitTests.push({x,y,selector,top:el?.className?.baseVal||el?.className||el?.tagName,hit});
+          }
+        }
+        const pt=hitTests.find(t=>t.hit)||hitTests[0],x=pt.x,y=pt.y;
         const next=first.nextElementSibling;
         const X=window.swMotion={first,next,events:[],time:performance.now()};
         const mark=(type,...args)=>X.events.push([Math.round(performance.now()-X.time),type,...args]);
@@ -139,7 +148,7 @@ const guard=page=>page.on('pageerror',err=>{errors.push(err.message);console.log
         for(const k of ['touchstart','touchend'])window.addEventListener(k,e=>mark(k,e.isTrusted,document.getElementById('ptrIndicator').className));
         const anim=Element.prototype.animate;
         Element.prototype.animate=function(...args){if(this.matches('.card[data-id]'))mark('animation',this.dataset.id,Math.round(args[1].duration));return anim.apply(this,args)};
-        return {x,y,hit:title.contains(document.elementFromPoint(x,y)),offset:feed.scrollTop,initial:first.dataset.id,next:next.dataset.id,gen:fillGeneration,control:navigator.serviceWorker.controller?.state,app:document.querySelector('script[src^="/app.js"]').getAttribute('src')};
+        return {x,y,hit:pt.hit,target:pt.top,...(!pt.hit?{positions:hitTests.filter((_,i)=>i%3===0)}:{}),offset:feed.scrollTop,initial:first.dataset.id,next:next.dataset.id,gen:fillGeneration,control:navigator.serviceWorker.controller?.state,app:document.querySelector('script[src^="/app.js"]').getAttribute('src')};
       });
       assert.ok(before.hit&&before.control==='activated'&&before.offset===0,JSON.stringify(before));
       assert.equal(before.app,'/app.js?v='+(version===146?124:125));

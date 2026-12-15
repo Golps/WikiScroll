@@ -27,6 +27,7 @@ function harness(count, height = 700, anims = null) {
   let timer = 0, refreshes = 0;
   const feed = {
     style: {}, scrollTop: 0, clientHeight: height, offsetTop: 30, offsetParent: null,
+    getBoundingClientRect: () => ({top: 30}),
     querySelectorAll: () => cards,
     addEventListener: listen('feed'),
     contains: card => cards.includes(card),
@@ -36,6 +37,7 @@ function harness(count, height = 700, anims = null) {
     const card = {
       ...element(), dataset: {id: 'w' + id}, offsetParent: feed,
       get offsetTop() { return cards.indexOf(this) * height; },
+      getBoundingClientRect() { return {top: 30 + (this.visualTop ?? this.offsetTop - feed.scrollTop)}; },
       get isConnected() { return cards.includes(this); },
       querySelector: () => null,
       appendChild() {},
@@ -270,6 +272,147 @@ test('double taps never span cards, controls, an overlay or a cancelled first to
   next('start'); next('end');
   h.overlay('burgerMenu'); next('start'); next('end');
   assert.deepEqual(h.likes, []);
+});
+
+test('fresh swipes can take over the visible destination of a touch skip', () => {
+  const anims = [], h = harness(7, 700, anims);
+  for (let i = 0; i < 5; i++) {
+    const card = h.cards[i], touch = finger(h, card);
+    if (i) card.visualTop = 40;
+    touch('start');
+    assert.equal(h.current(), card.dataset.id, 'this gesture owns the visible card');
+    h.step(20); touch('move', 65); touch('end', 65);
+    h.step(180);
+  }
+  for (const anim of anims) if (!anim.cancelled) anim.playState = 'finished';
+  h.step(); h.step();
+  assert.equal(h.current(), 'w6');
+  assert.deepEqual(h.likes, []);
+  assert.equal(h.pendingFrames, 0);
+  assert.equal(h.refreshes, 0);
+});
+
+test('the previous landing and its watchdog cannot release a new drag', () => {
+  for (const end of ['cancel', 'skip', 'save']) {
+    const anims = [], h = harness(4, 700, anims);
+    const [a, b, c] = h.cards;
+    let rise;
+    h.feed.animate = (frames, {duration}) => { rise = {frames, duration}; };
+    const first = finger(h, a), second = finger(h, b);
+    first('start'); first('move', 70); first('end', 70);
+    h.step(180);
+    b.visualTop = 75;
+    const x = end === 'save' ? 365 : 75;
+    second('start'); second('move', x);
+    const drag = b.style.transform;
+    assert.ok(drag);
+    assert.ok(anims.every(anim => anim.cancelled));
+    assert.equal(rise.frames[0].transform, 'translateY(75px)', 'hold the exact visual offset');
+    assert.ok(rise.duration > 0 && rise.duration < anims[0].options.duration);
+    assert.equal(h.current(), 'w2');
+    h.step(1300); h.tick(1300);
+    assert.equal(h.current(), 'w2');
+    assert.equal(b.style.transform, drag);
+    assert.equal(b.style.willChange, 'transform');
+    assert.equal(c.style.transform, undefined);
+    assert.equal(anims.length, 2);
+    assert.deepEqual(h.likes, []);
+    second(end === 'cancel' ? 'cancel' : 'end', x);
+    h.step(1300); h.step();
+    assert.equal(h.current(), end === 'cancel' ? 'w2' : 'w3');
+    assert.deepEqual(anims.map(anim => anim.el.dataset.id),
+      end === 'cancel' ? ['w1', 'w2'] : ['w1', 'w2', 'w2', 'w3']);
+    assert.deepEqual(h.likes, end === 'save' ? ['w2'] : []);
+    assert.equal(h.refreshes, 0);
+    assert.equal(h.pendingFrames, 0);
+  }
+});
+
+test('do not transfer a skip to an early, stale, obscured or unrelated touch', () => {
+  for (const why of ['early', 'outgoing', 'other', 'changed', 'blocked', 'control', 'disabled', 'keyboard']) {
+    const h = harness(4), [a, b, c] = h.cards;
+    const first = finger(h, a);
+    if (why === 'keyboard') h.key('ArrowLeft');
+    else { first('start'); first('move', 60); first('end', 60); }
+    h.step(160);
+    b.visualTop = why === 'early' ? 141 : 0;
+    if (why === 'changed') b.dataset.id = 'w22';
+    if (why === 'blocked') h.overlay('burgerMenu');
+    if (why === 'disabled') h.context.swipeEnabled = false;
+    const target = why === 'other' ? c : why === 'outgoing' ? a : b;
+    const again = finger(h, target, why === 'control' ? 'button' : '');
+    again('start'); again('move', 380); again('end', 380);
+    assert.equal(h.current(), 'w1', why);
+    h.step(); h.step();
+    assert.equal(h.current(), b.dataset.id, why);
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('a handoff at the end of the animation respects an empty tail and never replays later', () => {
+  const h = harness(2), first = finger(h), second = finger(h, h.cards[1]);
+  first('start'); first('move', 60); first('end', 60);
+  h.step(500); // landed, but the frame restoring scroll snap has not run yet
+  second('start'); second('move', 50); second('end', 50);
+  assert.equal(h.current(), 'w2');
+  assert.equal(h.pendingFrames, 0);
+  h.supply(1);
+  h.context.ensureFeedAhead();
+  h.step(); h.tick(1200);
+  assert.equal(h.current(), 'w2');
+  assert.deepEqual(h.likes, []);
+  second('start'); second('move', 55); second('end', 55);
+  h.step(); h.step();
+  assert.equal(h.current(), 'w3');
+});
+
+test('a different finger or replacement article cannot complete a swipe', () => {
+  for (const action of ['move', 'end', 'article', 'resize', 'source']) {
+    const h = harness(4), a = finger(h), b = finger(h, h.cards[1]);
+    a('start'); a('move', 60); a('end', 60);
+    h.step(180); h.cards[1].visualTop = 50;
+    b('start'); b('move', 365);
+    if (action === 'move') b('move', 370, 310, 2);
+    if (action === 'article') h.cards[1].dataset.id = 'w3';
+    if (action === 'resize') h.dispatch('window', 'resize');
+    if (action === 'source') h.reset();
+    b('end', 365, 310, action === 'end' ? 2 : 1);
+    h.step(); h.step();
+    assert.equal(h.feed.scrollTop, action === 'source' ? 0 : 700);
+    assert.deepEqual(h.likes, []);
+    assert.equal(vm.runInContext('feedMotionLocked', h.context), false);
+  }
+});
+
+test('the landing scroll preserves two intentional taps on B, but a user scroll cancels them', () => {
+  for (const scroll of [0, 4]) {
+    const h = harness(4), a = finger(h), b = finger(h, h.cards[1]);
+    a('start'); a('move', 60); a('end', 60);
+    h.step(180); h.cards[1].visualTop = 4;
+    b('start'); b('end');
+    h.feed.scrollTop += scroll;
+    h.dispatch('feed', 'scroll');
+    h.step(135); b('start'); b('end');
+    assert.equal(h.current(), 'w2');
+    assert.deepEqual(h.likes, scroll ? [] : ['w2']);
+  }
+});
+
+test('a photo tap keeps its target while a swipe starting there can take over', () => {
+  for (const gesture of ['tap', 'swipe', 'early']) {
+    const h = harness(4), a = finger(h), b = h.cards[1];
+    const photo = finger(h, b, '[data-image-inspect]');
+    a('start'); a('move', 60); a('end', 60);
+    h.step(180); b.visualTop = gesture === 'early' ? 200 : 45;
+    photo('start'); photo('move', 214);
+    assert.equal(h.feed.scrollTop, 0, 'keep native image activation in place');
+    b.visualTop = 15;
+    if (gesture !== 'tap') photo('move', 60);
+    photo('end', gesture === 'tap' ? 220 : 60);
+    h.step(); h.step();
+    assert.equal(h.current(), gesture === 'swipe' ? 'w3' : 'w2');
+    assert.deepEqual(h.likes, []);
+  }
 });
 
 test('a swipe at an empty tail retains the current card and asks for supply', () => {

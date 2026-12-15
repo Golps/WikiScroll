@@ -251,11 +251,11 @@ async function hold(s,p,f,how,paused){
  });
  await move(s,-1,94,{point:f});
  await waitNext(p,1,125);
- const arm=await p.evaluate(stop=>{
+ const arm=await p.evaluate(async stop=>{
    const q=burst,anims=q.nodes.slice(0,2).flatMap(z=>z.getAnimations());
-   if(stop)anims.forEach(x=>x.pause());
+   if(stop){anims.forEach(x=>x.pause());await Promise.all(anims.map(x=>x.ready))}
    q.oldAnims=anims;
-   return {held:anims.length,wasLocked:feedMotionLocked,at:q.elapsed(),start:q.flights[0][0],dur:q.flights[0][2],top:q.info(q.nodes[1]).top};
+   return {paused:anims.every(x=>!x.pending&&x.playState==='paused'),held:anims.length,wasLocked:feedMotionLocked,at:q.elapsed(),start:q.flights[0][0],dur:q.flights[0][2],top:q.info(q.nodes[1]).top};
  },paused);
  if(!arm.wasLocked||arm.held!==2||arm.top<=1){
    log('WINDOW_MISSED',{engine,how,paused,arm,ids:[a,b,c],frames:await p.evaluate(()=>burst.frames.filter(f=>f[0]>burst.flights[0][0]-30).map(f=>f.slice(0,5)).slice(-8))});
@@ -280,7 +280,7 @@ async function hold(s,p,f,how,paused){
  assert.equal(during.preview,late.preview);assert.ok(late.at>late.edge&&arm.wasLocked&&arm.held===2);assert.ok(d.starts[1].locked&&d.starts[1].mapped===1);
  assert.equal(d.raw.carry.length,1);
  const carry=d.raw.carry[0];assert.ok(Math.abs(carry.from-carry.post)<1.1,'new animation begins at precisely the old offset');
- if(paused)assert.ok(Math.abs(carry.from-carry.before)<1.1,'paused offset preserved');
+ if(paused)assert.ok(arm.paused&&Math.abs(carry.from-carry.before)<1.1,'paused offset preserved');
  assert.deepEqual(how==='cancel'?extra.mutations:[],[]);
  assert.ok(extra.old.every(x=>x==='idle'));assert.equal(d.done,expect);assert.equal(d.hit,expect);assert.ok(Math.abs(d.top)<=1);assert.equal(d.gen,0);
  assert.ok(!d.locked);assert.deepEqual(d.action,actions);assert.deepEqual(d.saved,saved);

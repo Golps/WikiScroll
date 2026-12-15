@@ -87,6 +87,66 @@
     [
       "if (pending?.landingTop === feed.scrollTop)",
       "if (pending?.landingTop != null && pending.landingTop === feed.scrollTop)"
+    ],
+    [
+      "let finishSkip = null, remainingRise = null;",
+      "let claimSkip = null, remainingRise = null;"
+    ],
+    [
+      "    finishSkip = null;",
+      "    claimSkip = null;"
+    ],
+    [
+      "      finishSkip = target => {",
+      "      claimSkip = (target, defer) => {"
+    ],
+    [
+      "        if (y < -1 || y > feed.clientHeight / 5) return;\n        cancelAnimationFrame(flightRaf);",
+      "        if (y < -1 || y > feed.clientHeight / 5) return;\n        if (defer) return true;\n        cancelAnimationFrame(flightRaf);"
+    ],
+    [
+      "        finishLanding();\n        return feed.scrollTop;",
+      "        finishLanding();\n        return true;"
+    ],
+    [
+      "    const landingTop = swipeEnabled ? finishSkip?.(card) : undefined;\n    if (flyLock) return clearTaps();",
+      "    // Moving the scroll position under a stationary image tap can retarget\n    // WebKit's click. Check eligibility now, then land only if the finger moves.\n    const image = ev.target.closest('[data-image-inspect]');\n    const handoff = flyLock;\n    if (handoff && (!swipeEnabled || !claimSkip?.(card, image))) return clearTaps();"
+    ],
+    [
+      "    if (time < zoomUntil || ev.target.closest('.cbg,[data-image-inspect]')) clearTaps();\n    else tap = {card, time, x:startX, y:startY, id:touchId, landingTop};",
+      "    if (time < zoomUntil || image || ev.target.closest('.cbg')) clearTaps();\n    else tap = {card, time, x:startX, y:startY, id:touchId, landingTop:handoff ? feed.scrollTop : null};"
+    ],
+    [
+      "    if (flyLock) { if (feed.contains(ev.target) && ev.cancelable) ev.preventDefault(); return; }\n    if (!touchCard) return;\n    if (ev.touches.length !== 1 || ev.touches[0].identifier !== touchId) return cancelTouch();",
+      "    if (touchCard && (ev.touches.length !== 1 || ev.touches[0].identifier !== touchId)) return cancelTouch();\n    if (flyLock && touchCard) claimSkip?.(touchCard);\n    if (flyLock) { if (feed.contains(ev.target) && ev.cancelable) ev.preventDefault(); return; }\n    if (!touchCard) return;"
+    ],
+    [
+      "      claimSkip = (target, defer) => {",
+      "      claimSkip = (target, defer = false) => {"
+    ],
+    [
+      "            !card.isConnected || !nextCard.isConnected) return;\n        const y",
+      "            !card.isConnected || !nextCard.isConnected) return false;\n        const y"
+    ],
+    [
+      "if (y < -1 || y > feed.clientHeight / 5) return;",
+      "if (y < -1 || y > feed.clientHeight / 5) return false;"
+    ],
+    [
+      "    const image = ev.target.closest('[data-image-inspect]');",
+      "    const image = !!ev.target.closest('[data-image-inspect]');"
+    ],
+    [
+      "  window.addEventListener('resize', clearTaps);\n",
+      ""
+    ],
+    [
+      "    if (touchCard && (ev.touches.length !== 1 || ev.touches[0].identifier !== touchId)) return cancelTouch();\n    if (flyLock && touchCard) claimSkip?.(touchCard);\n    if (flyLock) { if (feed.contains(ev.target) && ev.cancelable) ev.preventDefault(); return; }\n    if (!touchCard) return;\n    const dx=ev.touches[0].clientX-startX, dy=ev.touches[0].clientY-startY;",
+      "    if (flyLock && !touchCard) { if (feed.contains(ev.target) && ev.cancelable) ev.preventDefault(); return; }\n    if (!touchCard) return;\n    if (ev.touches.length !== 1 || ev.touches[0].identifier !== touchId) return cancelTouch();\n    const dx=ev.touches[0].clientX-startX, dy=ev.touches[0].clientY-startY;\n    if (flyLock) {\n      if (Math.hypot(dx, dy) <= 8) return; // still an image tap\n      if (!claimSkip?.(touchCard)) return cancelTouch();\n    }"
+    ],
+    [
+      "          // Continue the visible rise on the viewport, not the now-draggable\n          // card. Moving the snap target would also move the scroll position.",
+      "          // Continue the rise on the viewport so the card is free to drag.\n          // Moving the snap target would also move the scroll position."
     ]
   ],
   "test/navigation.test.js": [
@@ -101,6 +161,14 @@
     [
       "test('a swipe at an empty tail retains the current card and asks for supply',",
       "test('fresh swipes can take over the visible destination of a touch skip', () => {\n  const anims = [], h = harness(7, 700, anims);\n  for (let i = 0; i < 5; i++) {\n    const card = h.cards[i], touch = finger(h, card);\n    if (i) card.visualTop = 40;\n    touch('start');\n    assert.equal(h.current(), card.dataset.id, 'this gesture owns the visible card');\n    h.step(20); touch('move', 65); touch('end', 65);\n    h.step(180);\n  }\n  for (const anim of anims) if (!anim.cancelled) anim.playState = 'finished';\n  h.step(); h.step();\n  assert.equal(h.current(), 'w6');\n  assert.deepEqual(h.likes, []);\n  assert.equal(h.pendingFrames, 0);\n  assert.equal(h.refreshes, 0);\n});\n\ntest('the previous landing and its watchdog cannot release a new drag', () => {\n  for (const end of ['cancel', 'skip', 'save']) {\n    const anims = [], h = harness(4, 700, anims);\n    const [a, b, c] = h.cards;\n    const first = finger(h, a), second = finger(h, b);\n    first('start'); first('move', 70); first('end', 70);\n    h.step(180);\n    b.visualTop = 75;\n    const x = end === 'save' ? 365 : 75;\n    second('start'); second('move', x);\n    const drag = b.style.transform;\n    assert.ok(anims.every(anim => anim.cancelled));\n    assert.equal(h.current(), 'w2');\n    h.step(1300); h.tick(1300);\n    assert.equal(h.current(), 'w2');\n    assert.equal(b.style.transform, drag);\n    assert.equal(b.style.willChange, 'transform');\n    assert.equal(c.style.transform, undefined);\n    assert.equal(anims.length, 2);\n    assert.deepEqual(h.likes, []);\n    second(end === 'cancel' ? 'cancel' : 'end', x);\n    h.step(1300); h.step();\n    assert.equal(h.current(), end === 'cancel' ? 'w2' : 'w3');\n    assert.deepEqual(anims.map(anim => anim.el.dataset.id),\n      end === 'cancel' ? ['w1', 'w2'] : ['w1', 'w2', 'w2', 'w3']);\n    assert.deepEqual(h.likes, end === 'save' ? ['w2'] : []);\n    assert.equal(h.refreshes, 0);\n    assert.equal(h.pendingFrames, 0);\n  }\n});\n\ntest('do not transfer a skip to an early, stale, obscured or unrelated touch', () => {\n  for (const why of ['early', 'outgoing', 'other', 'changed', 'blocked', 'control', 'disabled', 'keyboard']) {\n    const h = harness(4), [a, b, c] = h.cards;\n    const first = finger(h, a);\n    if (why === 'keyboard') h.key('ArrowLeft');\n    else { first('start'); first('move', 60); first('end', 60); }\n    h.step(160);\n    b.visualTop = why === 'early' ? 141 : 0;\n    if (why === 'changed') b.dataset.id = 'w22';\n    if (why === 'blocked') h.overlay('burgerMenu');\n    if (why === 'disabled') h.context.swipeEnabled = false;\n    const target = why === 'other' ? c : why === 'outgoing' ? a : b;\n    const again = finger(h, target, why === 'control' ? 'button' : '');\n    again('start'); again('move', 380); again('end', 380);\n    assert.equal(h.current(), 'w1', why);\n    h.step(); h.step();\n    assert.equal(h.current(), b.dataset.id, why);\n    assert.deepEqual(h.likes, []);\n  }\n});\n\ntest('a handoff at the end of the animation respects an empty tail and never replays later', () => {\n  const h = harness(2), first = finger(h), second = finger(h, h.cards[1]);\n  first('start'); first('move', 60); first('end', 60);\n  h.step(500); // landed, but the frame restoring scroll snap has not run yet\n  second('start'); second('move', 50); second('end', 50);\n  assert.equal(h.current(), 'w2');\n  assert.equal(h.pendingFrames, 0);\n  h.supply(1);\n  h.context.ensureFeedAhead();\n  h.step(); h.tick(1200);\n  assert.equal(h.current(), 'w2');\n  assert.deepEqual(h.likes, []);\n  second('start'); second('move', 55); second('end', 55);\n  h.step(); h.step();\n  assert.equal(h.current(), 'w3');\n});\n\ntest('a different finger or replacement article cannot complete a swipe', () => {\n  for (const action of ['move', 'end', 'article', 'resize', 'source']) {\n    const h = harness(4), a = finger(h), b = finger(h, h.cards[1]);\n    a('start'); a('move', 60); a('end', 60);\n    h.step(180); h.cards[1].visualTop = 50;\n    b('start'); b('move', 365);\n    if (action === 'move') b('move', 370, 310, 2);\n    if (action === 'article') h.cards[1].dataset.id = 'w3';\n    if (action === 'resize') h.dispatch('window', 'resize');\n    if (action === 'source') h.reset();\n    b('end', 365, 310, action === 'end' ? 2 : 1);\n    h.step(); h.step();\n    assert.equal(h.feed.scrollTop, action === 'source' ? 0 : 700);\n    assert.deepEqual(h.likes, []);\n    assert.equal(vm.runInContext('feedMotionLocked', h.context), false);\n  }\n});\n\ntest('the landing scroll preserves two intentional taps on B, but a user scroll cancels them', () => {\n  for (const scroll of [0, 4]) {\n    const h = harness(4), a = finger(h), b = finger(h, h.cards[1]);\n    a('start'); a('move', 60); a('end', 60);\n    h.step(180); h.cards[1].visualTop = 4;\n    b('start'); b('end');\n    h.feed.scrollTop += scroll;\n    h.dispatch('feed', 'scroll');\n    h.step(135); b('start'); b('end');\n    assert.equal(h.current(), 'w2');\n    assert.deepEqual(h.likes, scroll ? [] : ['w2']);\n  }\n});\n\ntest('a swipe at an empty tail retains the current card and asks for supply',"
+    ],
+    [
+      "test('a swipe at an empty tail retains the current card and asks for supply',",
+      "test('a photo tap keeps its target while a swipe starting there can take over', () => {\n  for (const gesture of ['tap', 'swipe', 'early']) {\n    const h = harness(4), a = finger(h), b = h.cards[1];\n    const photo = finger(h, b, '[data-image-inspect]');\n    a('start'); a('move', 60); a('end', 60);\n    h.step(180); b.visualTop = gesture === 'early' ? 200 : 45;\n    photo('start');\n    assert.equal(h.feed.scrollTop, 0, 'keep native image activation in place');\n    b.visualTop = 15;\n    if (gesture !== 'tap') photo('move', 60);\n    photo('end', gesture === 'tap' ? 220 : 60);\n    h.step(); h.step();\n    assert.equal(h.current(), gesture === 'swipe' ? 'w3' : 'w2');\n    assert.deepEqual(h.likes, []);\n  }\n});\n\ntest('a swipe at an empty tail retains the current card and asks for supply',"
+    ],
+    [
+      "    photo('start');\n    assert.equal(h.feed.scrollTop",
+      "    photo('start'); photo('move', 214);\n    assert.equal(h.feed.scrollTop"
     ]
   ],
   "src/components/ReaderScripts.astro": [

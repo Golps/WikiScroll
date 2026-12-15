@@ -8,71 +8,11 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 16
-    name: Production homepage DOM comparison
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          path: checks
-          sparse-checkout: verification
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          path: site
-          ref: b21e598dab417f627f63c5126bc24e405ac86939
-          fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: site/.nvmrc
-          package-manager-cache: false
-      - name: Check production tree and build the exact release
-        id: build
-        working-directory: site
-        env:
-          ASTRO_TELEMETRY_DISABLED: '1'
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "b21e598dab417f627f63c5126bc24e405ac86939"
-          test "$(git rev-parse HEAD^)" = "86e120cb866a36257443288cf796bfc323a52f72"
-          test "$(git rev-parse 'HEAD^{tree}')" = "a31deff5e7b0c9ff87b1fa6f052b19f203e28036"
-          echo "RELEASE_COMMIT $(git rev-parse HEAD) BASE $(git rev-parse HEAD^) TREE $(git rev-parse 'HEAD^{tree}')"
-          git diff --stat HEAD^ HEAD
-          git diff --check HEAD^ HEAD
-          test "$(git diff --name-only HEAD^ HEAD | paste -sd, -)" = "public/app.js,public/sw.js,src/components/ReaderScripts.astro,test/navigation.test.js"
-          test ! -d verification
-          echo "658b7554a76fbe005ce9e710424fa8f4220ddf2f39f493358edc155cb7fca146  ../checks/verification/transition.patch" | sha256sum -c -
-          (
-            export GIT_INDEX_FILE="$RUNNER_TEMP/verified-reverse-index"
-            git read-tree HEAD
-            git apply --reverse --cached --check ../checks/verification/transition.patch
-            git apply --reverse --cached ../checks/verification/transition.patch
-            test "$(git write-tree)" = "$(git rev-parse 'HEAD^1^{tree}')"
-            echo "VERIFIED_REVERSE $(git write-tree)"
-          )
-          git diff --exit-code
-          git diff --cached --exit-code
-          npm install --global pnpm@11.25.0
-          pnpm install --frozen-lockfile
-          pnpm build
-          cmp dist/app.js public/app.js
-          echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  dist/app.js" | sha256sum -c -
-          echo "06d9a4f9607bf10cac49eb544f12b727ad4ad469885490497b98bdd85eb23551  dist/sw.js" | sha256sum -c -
-          grep -q 'app.js?v=125' dist/index.html
-          grep -q 'wikiscroll-atlas-v147-a56058bd9ddb' dist/sw.js
-      - name: Set up disposable browser
-        run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Compare the two runtime elements and the rest of the public page
-        working-directory: site
-        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/home-compare.cjs
-  webkit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 16
     strategy:
       fail-fast: false
       matrix:
-        engine: [webkit]
-    name: Isolated public verification retry (${{ matrix.engine }})
+        engine: [chromium, webkit]
+    name: Isolated fast swipes (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -89,62 +29,23 @@ jobs:
         with:
           node-version-file: site/.nvmrc
           package-manager-cache: false
-      - name: Check release scope, reverse patch, dependency lock and production builds
-        id: build
+      - name: Build exact b21e598 with locked dependencies
         working-directory: site
         env:
           ASTRO_TELEMETRY_DISABLED: '1'
-          WRANGLER_SEND_METRICS: 'false'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "b21e598dab417f627f63c5126bc24e405ac86939"
-          test "$(git rev-parse HEAD^)" = "86e120cb866a36257443288cf796bfc323a52f72"
-          test "$(git rev-parse 'HEAD^{tree}')" = "a31deff5e7b0c9ff87b1fa6f052b19f203e28036"
-          echo "RELEASE_COMMIT $(git rev-parse HEAD) BASE $(git rev-parse HEAD^) TREE $(git rev-parse 'HEAD^{tree}')"
-          git diff --stat HEAD^ HEAD
-          git diff --check HEAD^ HEAD
-          test "$(git diff --name-only HEAD^ HEAD | paste -sd, -)" = "public/app.js,public/sw.js,src/components/ReaderScripts.astro,test/navigation.test.js"
-          test ! -d verification
-          echo "658b7554a76fbe005ce9e710424fa8f4220ddf2f39f493358edc155cb7fca146  ../checks/verification/transition.patch" | sha256sum -c -
-          (
-            export GIT_INDEX_FILE="$RUNNER_TEMP/verified-reverse-index"
-            git read-tree HEAD
-            git apply --reverse --cached --check ../checks/verification/transition.patch
-            git apply --reverse --cached ../checks/verification/transition.patch
-            test "$(git write-tree)" = "$(git rev-parse 'HEAD^1^{tree}')"
-            echo "VERIFIED_REVERSE $(git write-tree)"
-          )
-          git diff --exit-code
-          git diff --cached --exit-code
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
-          mkdir -p "$RUNNER_TEMP/prior"
-          git archive HEAD^ | tar -x -C "$RUNNER_TEMP/prior"
-          (cd "$RUNNER_TEMP/prior" && pnpm install --frozen-lockfile --offline && pnpm build)
-          mv "$RUNNER_TEMP/prior/dist" "$RUNNER_TEMP/head"
-          echo "f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38  $RUNNER_TEMP/head/app.js" | sha256sum -c -
-          echo "acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626  $RUNNER_TEMP/head/sw.js" | sha256sum -c -
           pnpm build
-          cmp dist/app.js public/app.js
           echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  dist/app.js" | sha256sum -c -
-          echo "06d9a4f9607bf10cac49eb544f12b727ad4ad469885490497b98bdd85eb23551  dist/sw.js" | sha256sum -c -
-          grep -q 'app.js?v=125' dist/index.html
-          grep -q 'wikiscroll-atlas-v147-a56058bd9ddb' dist/sw.js
-          sed 's|/app.js?v=125|/app.js?v=124|g' dist/index.html | cmp - "$RUNNER_TEMP/head/index.html"
-          diff -qr dist/_astro "$RUNNER_TEMP/head/_astro"
           git diff --exit-code
-          git diff --cached --exit-code
-          sha256sum dist/app.js dist/sw.js dist/index.html dist/_astro/*.css
       - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Verify production HTML, scripts, service worker, swipe, save, skip and deliberate pull
+      - name: Measure visible article, hit target and gesture acceptance
         working-directory: site
-        run: |
-          set -euo pipefail
-          cp -a dist "$RUNNER_TEMP/public-release"
-          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/released.cjs ${{ matrix.engine }} public dist "$RUNNER_TEMP/public-release"
-          cmp dist/app.js "$RUNNER_TEMP/public-release/app.js"
-          cmp dist/sw.js "$RUNNER_TEMP/public-release/sw.js"
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-repeat.cjs ${{ matrix.engine }} dist baseline

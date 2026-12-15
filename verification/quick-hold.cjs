@@ -234,7 +234,7 @@ const phone=()=>engine==='chromium'?options(393,851):options(390,844);
 const waitNext=async(p,n,px=95)=>p.waitForFunction(({n,px})=>{
  const q=burst,c=q.hit(...q.point);if(c?.dataset.id!==q.deck[n])return false;
  const v=q.info(c);return v.readable&&v.top>=-1&&v.top<=px
-},{n,px},{polling:7,timeout:3500});
+},{n,px},{polling:'raf',timeout:3500});
 async function hold(s,p,f,how,paused){
  const [a,b,c]=await p.evaluate(()=>{
    const q=burst;q.nodes=[...document.querySelectorAll('#feed .card[data-id]')].slice(0,3);
@@ -255,8 +255,12 @@ async function hold(s,p,f,how,paused){
    const q=burst,anims=q.nodes.slice(0,2).flatMap(z=>z.getAnimations());
    if(stop)anims.forEach(x=>x.pause());
    q.oldAnims=anims;
-   return {held:anims.length,wasLocked:feedMotionLocked,at:q.elapsed(),dur:q.flights[0][2]};
+   return {held:anims.length,wasLocked:feedMotionLocked,at:q.elapsed(),start:q.flights[0][0],dur:q.flights[0][2],top:q.info(q.nodes[1]).top};
  },paused);
+ if(!arm.wasLocked||arm.held!==2||arm.top<=1){
+   log('WINDOW_MISSED',{engine,how,paused,arm,ids:[a,b,c],frames:await p.evaluate(()=>burst.frames.filter(f=>f[0]>burst.flights[0][0]-30).map(f=>f.slice(0,5)).slice(-8))});
+   await p.waitForTimeout(1150);const probe=await collect(s,'window-unavailable');assert.deepEqual(probe.action,[0]);assert.equal(probe.done,1);assert.deepEqual(probe.saved,[]);return false
+ }
  const dir=how==='save'?1:-1;
  const pending=gesture(s,[[dir*46,4,15],[dir*111,7,20],[dir*146,9,16]],{point:f,pause:1260,abort:how==='cancel'});
  await p.waitForFunction(()=>burst.inputs.filter(t=>t.type==='touchstart').length===2&&burst.inputs.filter(t=>t.type==='touchmove'&&t.id===burst.deck[1]).length>=2,null,{timeout:2800,polling:10});
@@ -281,15 +285,20 @@ async function hold(s,p,f,how,paused){
  assert.ok(extra.old.every(x=>x==='idle'));assert.equal(d.done,expect);assert.equal(d.hit,expect);assert.ok(Math.abs(d.top)<=1);assert.equal(d.gen,0);
  assert.ok(!d.locked);assert.deepEqual(d.action,actions);assert.deepEqual(d.saved,saved);
  assert.deepEqual(d.raw.flights.map(z=>z[1]),how==='cancel'?[a,b]:[a,b,b,c]);
- assert.equal(extra.cur,how==='cancel'?b:c);if(how==='cancel')assert.ok(extra.still);
+ assert.equal(extra.cur,how==='cancel'?b:c);if(how==='cancel')assert.ok(extra.still);return true;
 }
 runEngine(async()=>{
  assert.ok(!live);
  await session(phone(),async(s,p)=>{
    await s.open();await p.waitForLoadState('load');await p.waitForTimeout(1000);
+   await move(s,-1,0);await p.waitForTimeout(1600);
    let n=0;
    for(const paused of [false,true])for(const how of ['cancel','skip','save']){
-     const f=await fresh(s,true);await p.waitForTimeout(1250);await hold(s,p,f,how,paused);n++;
+     let covered=false;
+     for(let i=0;i<3&&!covered;i++){
+       const f=await fresh(s,true);await p.waitForTimeout(385);covered=await hold(s,p,f,how,paused);
+     }
+     assert.ok(covered,'no contact while the first flight is in progress');n++;
    }
    log('HOLD_PASS',{engine,n});
  });

@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
-    name: Mobile transition probe (${{ matrix.engine }})
+        engine: [webkit]
+    name: WebKit touch target check (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

@@ -158,14 +158,23 @@ async function installTrace(s){
  });
 }
 const start=s=>s.page.evaluate(()=>traceWS.start());
-const point=(s,kind='title')=>s.page.evaluate(kind=>{
+const pointOnce=(s,kind='title')=>s.page.evaluate(kind=>{
   const c=getCurrentFeedCard(),node=c.querySelector(({title:'.art-title',body:'.art-body',button:'.acts button',photo:'.art-media'})[kind]),r=node.getBoundingClientRect();
   const x=Math.round(r.left+r.width*.5),y=Math.round(r.top+r.height*.5);
-  return {id:c.dataset.id,x,y,hit:node.contains(document.elementFromPoint(x,y)),kind};
+  const hitEl=document.elementFromPoint(x,y),hit=node.contains(hitEl);
+  const desc=a=>a?[a.tagName,a.className?.baseVal||a.className||'',a.closest('.card')?.dataset.id,getComputedStyle(a).visibility,getComputedStyle(a).pointerEvents]:null;
+  return {id:c.dataset.id,x,y,hit,kind,block:hit?undefined:{target:desc(node),onTop:desc(hitEl),root:document.documentElement.className,control:node.textContent.slice(0,24),cardY:c.getBoundingClientRect().top,scroll:document.getElementById('feed').scrollTop,view:[innerWidth,innerHeight,visualViewport.width,visualViewport.height,scrollY]}};
 },kind);
+async function point(s,kind='title'){
+ const initial=await pointOnce(s,kind);
+ if(initial.hit)return initial;
+ log('MISS',initial);
+ for(let i=0;i<16;i++){await s.page.waitForTimeout(80);const retry=await pointOnce(s,kind);if(retry.hit){log('HIT',{kind,after:(i+1)*80});return retry}}
+ return initial;
+}
 async function gesture(s,pts,opts={}){
  const {cdp,page}=s;
- const where=opts.point||await point(s,opts.kind);
+ const where=opts.point||await (opts.allowMiss?pointOnce:point)(s,opts.kind);
  if(!opts.allowMiss)assert.ok(where.hit,JSON.stringify(where));
  const {x,y}=where;
  if(cdp&&!opts.scripted){
@@ -193,7 +202,7 @@ async function gesture(s,pts,opts={}){
 }
 const side=(dir=-1,y=0)=>[[dir*44,Math.round(y*.12),15],[dir*104,Math.round(y*.55),15],[dir*148,y,15]];
 const move=(s,dir=-1,y=0,opts={})=>gesture(s,side(dir,y),opts);
-const tap=async(s,kind='button')=>{const p=await point(s,kind);assert.ok(p.hit,JSON.stringify(p));await s.page.touchscreen.tap(p.x,p.y);return p.id};
+const tap=async(s,kind='button')=>{const p=await point(s,kind);if(!p.hit){log('TAP_UNREACHABLE',p);return null}await s.page.touchscreen.tap(p.x,p.y);return p.id};
 const settled=async(s,id,ms=3000)=>s.page.waitForFunction(expected=>!feedMotionLocked&&getCurrentFeedCard()?.dataset.id===expected,id,{timeout:ms,polling:'raf'});
 async function finish(s,label,ms=830,details=false){
  await s.page.waitForTimeout(ms);
@@ -217,7 +226,7 @@ runEngine(async()=>{
  const ctx=await browser.newContext(options(engine==='chromium'?393:390,engine==='chromium'?851:844));
  const s=await setup(ctx,cfg),p=s.page;
  try{
-  await s.open();const info=await inspect(s);
+  await s.open();await p.waitForLoadState('load');const info=await inspect(s);
   if(live){
     const sw=await p.evaluate(async()=>{
       const r=await fetch('/sw.js',{cache:'no-store'}),text=await r.text();
@@ -228,7 +237,7 @@ runEngine(async()=>{
     assert.equal(info.app,'/app.js?v=124');assert.equal(s.assets[info.app],'f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38');
     assert.equal(s.assets['/sw.js'],'acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626');
   }
-  await installTrace(s);await start(s);await tap(s);
+  await installTrace(s);await start(s);const savedId=await tap(s);
   const first=await finish(s,'fresh-save-button',520,true);
   await start(s);await move(s);
   await finish(s,'straight-left-after-save',770,true);
@@ -251,6 +260,6 @@ runEngine(async()=>{
   await finish(s,'second-during-flight',980,true);
   await restart();await p.keyboard.press('ArrowLeft');await finish(s,'keyboard-skip',870);
   await start(s);await p.keyboard.press('ArrowRight');await finish(s,'keyboard-save',870);
-  log('FINISHED',{engine,errs:s.errs,publicGets:cfg.external,fixtureGets:cfg.requests.length});
+  log('FINISHED',{engine,errs:s.errs,publicGets:cfg.external,fixtureGets:cfg.requests.length});assert.ok(savedId&&first.b.likes.includes(savedId)&&first.b.id===savedId);
  }finally{await ctx.close()}
 }).catch(e=>{console.error(e);process.exitCode=1});

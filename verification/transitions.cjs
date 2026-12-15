@@ -1,0 +1,256 @@
+'use strict';
+const {chromium,webkit,devices}=require('playwright');
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
+const engine=process.argv[2],target=process.argv[3]||'public',live=target==='public',origin=live?'https://wikiscroll.com':'http://127.0.0.1:8787';
+const device=engine==='chromium'?devices['Pixel 7']:devices['iPhone 15 Pro'];
+const hash=buf=>createHash('sha256').update(buf).digest('hex');
+const round=n=>Math.round(n);
+const log=(k,v)=>console.log(k,JSON.stringify(v));
+const pic='<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640"><path fill="#9ae" d="M0 0H960V640H0z"/><path fill="#472" d="M0 420L320 130L650 350L810 175L960 340V640H0z"/></svg>';
+const body='A stone bridge crosses the river in a valley between two mountains. A small town grew beside the lake where the ferry once docked. The hills above it support broad areas of mixed woodland. A marked trail leads visitors through the forest to a bluff above the town. ';
+const wait=ms=>new Promise(done=>setTimeout(done,ms));
+const options=(w,h,motion='no-preference',serviceWorkers='block')=>({...device,viewport:{width:w,height:h},screen:{width:w,height:h},deviceScaleFactor:1,isMobile:true,hasTouch:true,locale:'en-US',reducedMotion:motion,serviceWorkers});
+let browser;
+function serverConfig(mode='steady'){return {mode,requests:[],external:0,stash:new Map(),serial:0}}
+function row(i,lang='en',travel=false,cfg={}){
+  const book=travel?'wikivoyage':'wikipedia',s=String(i).padStart(5,'0');
+  return {id:(travel?'v':'w')+i,title:(cfg.long?'A very long title about islands, bridges, mountains, waterways and forests on the distant shore of ':'Lake ')+s,src:travel?'how':'wiki',body:body.repeat(cfg.long?16:3),
+     img:cfg.noPhoto?'':'https://upload.wikimedia.org/wikipedia/commons/a/aa/Test'+s+'.svg',url:'https://'+lang+'.'+book+'.org/wiki/Example_'+i};
+}
+async function serve(ctx,cfg){
+ await ctx.route('**/*',async route=>{
+   const req=route.request(),url=new URL(req.url()),p=url.pathname;
+   const json=(data,status=200)=>route.fulfill({json:data,status,headers:{'access-control-allow-origin':'*'}});
+   try{
+     if(req.method()!=='GET')return route.abort();
+     if(url.origin==='https://cards.wikiscroll.com'){
+       let [,v,lang,build,set,number]=p.split('/');
+       cfg.requests.push([Date.now(),p]);
+       if(build==='current.json'){
+         if(cfg.manifestDelay)await wait(cfg.manifestDelay);
+         return json({v:1,build:'20261213',base:'20261213/',sets:{['wiki-'+lang+'-3']:20,['how-'+lang]:20},tripStyles:2});
+       }
+       const k=++cfg.serial,n=cfg.count?cfg.count(k):100;
+       const data=Array.from({length:n},(_,i)=>row(10000+k*100+i,lang,set?.startsWith('how-'),cfg));
+       if(cfg.shardDelay)await wait(cfg.shardDelay(k));
+       return json(data);
+     }
+     if(url.hostname==='upload.wikimedia.org'||url.hostname==='thumb.wikimedia.org'){
+       if(cfg.imageDelay)await wait(cfg.imageDelay(p));
+       return route.fulfill({contentType:'image/svg+xml',body:pic,headers:{'access-control-allow-origin':'*'}});
+     }
+     if(url.origin!==origin)return route.abort();
+     if(p==='/api/today')return json({matches:{},seeds:[]});
+     if(p.startsWith('/api/'))return json({},503);
+     if(p==='/data/starter/index.json')return json({sets:{'wiki-en-3':1,'how-en':1}});
+     if(p.startsWith('/data/starter/')){
+       if(cfg.starterDelay)await wait(cfg.starterDelay);
+       return json(cfg.starter?Array.from({length:25},(_,i)=>row(80000+i,'en',false,cfg)):[]);
+     }
+     if(live){
+       if(!(p==='/'||p==='/manifest.json'||/^\/[a-z0-9_.-]+\.js$/i.test(p)||/^\/(?:_astro|images|translations|fonts)\//.test(p)))return route.abort();
+       if(cfg.stash.has(url.href))return route.fulfill(cfg.stash.get(url.href));
+       cfg.external++;
+       return route.continue();
+     }
+     const root=path.resolve(target),file=path.resolve(root,'.'+(p==='/'?'/index.html':p));
+     if(!file.startsWith(root+path.sep)||!fs.existsSync(file))return route.abort();
+     return route.fulfill({path:file});
+   }catch(e){return route.abort().catch(()=>{})}
+ });
+}
+async function setup(ctx,cfg){
+ await serve(ctx,cfg);
+ const page=await ctx.newPage();
+ page.setDefaultTimeout(10000);
+ let errs=[],assets={},used=[];
+ page.on('pageerror',err=>{errs.push(err.name);console.log('PAGE_ERROR',err.name,err.message.slice(0,84))});
+ if(live)page.on('response',r=>{
+   const u=new URL(r.url());
+   if(u.origin!==origin||u.pathname.startsWith('/api/')||u.pathname.startsWith('/data/'))return;
+   if(!r.ok())return;
+   used.push((async()=>{
+      const bytes=await r.body(),ct=r.headers()['content-type'];
+      if(!ct)return;
+      if(u.pathname.endsWith('.js')||u.pathname.endsWith('.css'))assets[u.pathname+u.search]=hash(bytes);
+      if(!cfg.stash.has(u.href))cfg.stash.set(u.href,{contentType:ct,body:bytes,status:200});
+   })().catch(()=>{}));
+ });
+ const cdp=engine==='chromium'?await ctx.newCDPSession(page):null;
+ const open=async(reload=false,minimum=3)=>{
+   const doc=await (reload?page.reload({waitUntil:'domcontentloaded'}):page.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:24000}));
+   assert.equal(doc.status(),200);assert.equal(page.url(),origin+'/');
+   await page.locator('#feed .card[data-id]').nth(minimum-1).waitFor({state:'attached'});
+   await page.evaluate(()=>document.fonts.ready.then(()=>true));await page.waitForTimeout(230);
+   if(live)await Promise.allSettled(used);
+ };
+ return {ctx,page,cfg,cdp,open,errs,assets};
+}
+async function inspect(s){
+ const {page}=s;
+ const x=await page.evaluate(()=>{const c=getCurrentFeedCard(),feed=document.getElementById('feed'),b=c.querySelector('.art-body'),p=c.querySelector('.panel'),css=getComputedStyle(feed);
+ return {app:document.querySelector('script[src*="/app.js"]')?.getAttribute('src'),atlas:document.querySelector('script[src*="/atlas.js"]')?.getAttribute('src'),
+  actions:[...c.querySelectorAll('button,[role=button]')].map(v=>[v.getAttribute('aria-label')||v.innerText.trim(),v.tagName]).slice(0,10),skip:document.querySelectorAll('button[id*=skip i],[role="button"][aria-label*="skip" i]').length,skipPointer:getComputedStyle(c.querySelector('.skip-ind')).pointerEvents,
+  viewport:[innerWidth,innerHeight],feed:[css.touchAction,css.scrollSnapType,css.overflowY],card:getComputedStyle(c).scrollSnapStop,panel:[getComputedStyle(p).overflowY,p.scrollHeight,p.clientHeight],excerpt:[getComputedStyle(b).overflowY,b.clientHeight,b.scrollHeight],defaultScroll:document.scrollingElement.scrollTop,match:matchMedia('(prefers-reduced-motion:reduce)').matches};
+ });
+ log('INSPECT',x);return x;
+}
+async function installTrace(s){
+ await s.page.evaluate(()=>{
+  const f=document.getElementById('feed'),ptr=document.getElementById('ptrIndicator');
+  const id=c=>c?.dataset.id||'-',top=c=>c?Math.round(c.getBoundingClientRect().top-f.getBoundingClientRect().top):null;
+  let base=0,first,next,uid=0,armed=false,af=0,moving=false,last;
+  const nodes=new WeakMap(),names=new WeakMap(),uidFor=c=>{if(!c)return null;if(!nodes.has(c))nodes.set(c,++uid);return nodes.get(c)};
+  const current=()=>getCurrentFeedCard();
+  const stamp=()=>Math.round(performance.now()-base);
+  const quick=()=>[id(current()),Math.round(f.scrollTop),+feedMotionLocked,fillGeneration];
+  const state=()=>{const c=current(),list=Array.from(f.querySelectorAll('.card[data-id]'));return {id:id(c),next:id(c?.nextElementSibling),third:id(c?.nextElementSibling?.nextElementSibling),pos:list.indexOf(c),count:list.length,queue:queue.length,at:Math.round(f.scrollTop),top:top(c),locked:feedMotionLocked,gen:fillGeneration,likes:JSON.parse(localStorage.ws_liked||'[]').map(a=>a.id),connected:first?.isConnected,nonce:uidFor(c)}};
+  const emit=(key,...vs)=>{if(armed)T.events.push([stamp(),key,...vs])};
+  const T=window.traceWS={state,events:[],frames:[],warnings:[],long:[],mark:key=>emit(key,...quick()),start(){
+    first=current();next=first.nextElementSibling;base=performance.now();armed=true;moving=false;last=null;
+    T.events=[];T.frames=[];T.long=[];T.warnings=[];T.origin=state();
+    for(const c of f.querySelectorAll('.card[data-id]')){uidFor(c);names.set(c,[id(c),c.querySelector('.art-title')?.textContent])}
+    emit('start',...quick());cancelAnimationFrame(af);af=requestAnimationFrame(monitor);
+  },stop(){
+    cancelAnimationFrame(af);armed=false;
+    return {a:T.origin,b:state(),events:T.events,frames:T.frames,warnings:T.warnings,long:T.long};
+  }};
+  function monitor(){
+    if(!armed)return;
+    const a=current(),ft=f.getBoundingClientRect(),hit=document.elementFromPoint(innerWidth*.5,innerHeight*.48)?.closest('.card');
+    const row=[stamp(),id(a),id(hit),Math.round(f.scrollTop),top(first),top(next),+feedMotionLocked,fillGeneration];
+    T.frames.push(row);
+    if(!last||row[1]!==last[1]||row[6]!==last[6]||row[7]!==last[7])emit('frame',...row.slice(1));
+    last=row;af=requestAnimationFrame(monitor);
+  }
+  new MutationObserver(records=>{
+    if(!armed)return;
+    const removed=records.flatMap(r=>[...r.removedNodes]).filter(n=>n.dataset?.id);
+    const added=records.flatMap(r=>[...r.addedNodes]).filter(n=>n.dataset?.id);
+    if(removed.length||added.length)emit('dom',removed.length,added.length,removed.map(id).includes(id(first)),removed.map(id).includes(id(next)),...quick());
+    for(const c of [first,next]){
+      if(!c||!names.has(c))continue;
+      if(names.get(c)[0]!==id(c)||names.get(c)[1]!==c.querySelector('.art-title')?.textContent)T.warnings.push(['reuse',uidFor(c),id(c)]);
+    }
+  }).observe(f,{childList:true,subtree:true,attributes:true,attributeFilter:['data-id','class']});
+  for(const type of ['touchstart','touchmove','touchend','touchcancel','click','keydown'])window.addEventListener(type,e=>{
+    if(type==='touchmove'&&moving&&!ptr?.classList.contains('ready'))return;
+    if(type==='touchstart')moving=false;if(type==='touchmove')moving=true;
+    emit(type,id(e.target.closest?.('.card')),+e.isTrusted,+e.defaultPrevented,+e.cancelable,ptr?.className,...quick());
+  },{passive:true});
+  for(const type of ['feed-reset','resize','pagehide','pageshow'])window.addEventListener(type,()=>emit(type,...quick()),{capture:true});
+  document.addEventListener('visibilitychange',()=>emit('visibility',document.visibilityState,...quick()));
+  f.addEventListener('scrollend',()=>emit('scrollend',...quick()),{passive:true});
+  const fn=Element.prototype.animate;
+  Element.prototype.animate=function(frames,timing){
+    const a=fn.call(this,frames,timing);
+    if(armed&&this.matches('.card[data-id]')){
+      const card=this;
+      emit('anim',id(card),Math.round(timing.duration),...quick());
+      a.addEventListener('finish',()=>emit('end',id(card),...quick()),{once:true});
+      a.addEventListener('cancel',()=>emit('cancel',id(card),...quick()),{once:true});
+    }
+    return a;
+  };
+  if(PerformanceObserver.supportedEntryTypes.includes('longtask'))new PerformanceObserver(list=>{
+    if(armed)for(const e of list.getEntries())if(e.startTime>=base)T.long.push([Math.round(e.startTime-base),Math.round(e.duration)]);
+  }).observe({type:'longtask'});
+ });
+}
+const start=s=>s.page.evaluate(()=>traceWS.start());
+const point=(s,kind='title')=>s.page.evaluate(kind=>{
+  const c=getCurrentFeedCard(),node=c.querySelector(({title:'.art-title',body:'.art-body',button:'.acts button',photo:'.art-media'})[kind]),r=node.getBoundingClientRect();
+  const x=Math.round(r.left+r.width*.5),y=Math.round(r.top+r.height*.5);
+  return {id:c.dataset.id,x,y,hit:node.contains(document.elementFromPoint(x,y)),kind};
+},kind);
+async function gesture(s,pts,opts={}){
+ const {cdp,page}=s;
+ const where=opts.point||await point(s,opts.kind);
+ if(!opts.allowMiss)assert.ok(where.hit,JSON.stringify(where));
+ const {x,y}=where;
+ if(cdp&&!opts.scripted){
+   const send=(type,x1,y1)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:/End|Cancel/.test(type)?[]:[{x:x+x1,y:y+y1,id:5}]});
+   await send('touchStart',0,0);
+   for(const [dx,dy,pause] of pts){if(pause)await page.waitForTimeout(pause);await send('touchMove',dx,dy)}
+   if(opts.pause)await page.waitForTimeout(opts.pause);
+   await send(opts.abort?'touchCancel':'touchEnd');
+ }else{
+   await page.evaluate(async({x,y,pts,pause,abort})=>{
+     const t=document.elementFromPoint(x,y);let dx=0,dy=0;
+     const send=(type)=>{
+       const e=new Event('touch'+type,{bubbles:true,cancelable:true});
+       const p={identifier:5,target:t,clientX:x+dx,clientY:y+dy,pageX:x+dx,pageY:y+dy};
+       Object.defineProperties(e,{touches:{value:['end','cancel'].includes(type)?[]:[p]},changedTouches:{value:[p]}});
+       t.dispatchEvent(e);
+     };
+     send('start');
+     for(const [a,b,ms] of pts){if(ms)await new Promise(r=>setTimeout(r,ms));dx=a;dy=b;send('move')}
+     if(pause)await new Promise(r=>setTimeout(r,pause));
+     send(abort?'cancel':'end');
+   },{x,y,pts,pause:opts.pause,abort:opts.abort});
+ }
+ return where;
+}
+const side=(dir=-1,y=0)=>[[dir*44,Math.round(y*.12),15],[dir*104,Math.round(y*.55),15],[dir*148,y,15]];
+const move=(s,dir=-1,y=0,opts={})=>gesture(s,side(dir,y),opts);
+const tap=async(s,kind='button')=>{const p=await point(s,kind);assert.ok(p.hit,JSON.stringify(p));await s.page.touchscreen.tap(p.x,p.y);return p.id};
+const settled=async(s,id,ms=3000)=>s.page.waitForFunction(expected=>!feedMotionLocked&&getCurrentFeedCard()?.dataset.id===expected,id,{timeout:ms,polling:'raf'});
+async function finish(s,label,ms=830,details=false){
+ await s.page.waitForTimeout(ms);
+ const data=await s.page.evaluate(()=>traceWS.stop()),{a,b,frames,events,warnings,long}=data;
+ const selected=events.filter(e=>['feed-reset','resize','visibility','pagehide','pageshow','dom','anim','frame','scrollend','click'].includes(e[1]));
+ const stamps=frames.map((r,i)=>i?r[0]-frames[i-1][0]:r[0]);
+ const changes=frames.filter((r,i)=>!i||r[2]!==frames[i-1][2]).map(r=>[r[0],r[2]]);
+ const summary={label,from:[a.id,a.next,a.third],to:b.id,idx:[a.pos,b.pos],gen:[a.gen,b.gen],deltaSaves:[a.likes.length,b.likes.length],firstKept:b.connected,ip:[a.top,b.top],ani:events.filter(e=>e[1]==='anim').map(e=>e.slice(0,4)),hit:changes.slice(0,10),resets:events.filter(e=>e[1]==='feed-reset').map(e=>e[0]),gap:Math.max(...stamps),reuse:warnings.length};
+ log('CHECK',summary);
+ if(details||warnings.length||summary.resets.length)log('TRACE',{label,events:events.slice(0,38),long:long.slice(0,8)});
+ return {...data,summary};
+}
+async function runEngine(run){
+ browser=await (engine==='chromium'?chromium.launch({channel:'chrome'}):webkit.launch());
+ log('RUN',{engine,version:browser.version(),live,profile:device.defaultBrowserType,touch:engine==='chromium'?'CDP native':'scripted swipe, native taps'});
+ try{await run()}finally{await browser.close()}
+}
+
+runEngine(async()=>{
+ const cfg=serverConfig();
+ const ctx=await browser.newContext(options(engine==='chromium'?393:390,engine==='chromium'?851:844));
+ const s=await setup(ctx,cfg),p=s.page;
+ try{
+  await s.open();const info=await inspect(s);
+  if(live){
+    const sw=await p.evaluate(async()=>{
+      const r=await fetch('/sw.js',{cache:'no-store'}),text=await r.text();
+      return [r.status,text.match(/wikiscroll-atlas-v\d+-[a-f0-9]+/)?.[0],text.includes("'/app.js?v=124'")];
+    });
+    await p.waitForTimeout(100);
+    log('ASSETS',{home:await p.title(),scripts:s.assets,sw:sw});
+    assert.equal(info.app,'/app.js?v=124');assert.equal(s.assets[info.app],'f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38');
+    assert.equal(s.assets['/sw.js'],'acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626');
+  }
+  await installTrace(s);await start(s);await tap(s);
+  const first=await finish(s,'fresh-save-button',520,true);
+  await start(s);await move(s);
+  await finish(s,'straight-left-after-save',770,true);
+  const restart=async()=>{await s.open(true);await installTrace(s);await start(s)};
+  await restart();
+  log('RETURNING',await p.evaluate(()=>({saves:JSON.parse(localStorage.ws_liked||'[]').length,anyReserve:!!localStorage.ws_feed_reserves})));
+  await move(s,1,0);await finish(s,'straight-right',770);
+  await restart();await move(s,-1,67);await finish(s,'diagonal-under-threshold',860);
+  await restart();await move(s,-1,93);await finish(s,'diagonal-over-threshold',1100,true);
+  await restart();await move(s,1,98);await finish(s,'diagonal-save-over-threshold',1100,true);
+  await restart();await move(s,-1,94);
+  await p.waitForTimeout(405);
+  await move(s,1,0,{allowMiss:true});
+  await finish(s,'diagonal-followed-by-second',850,true);
+  await restart();await move(s,-1,96);await p.waitForTimeout(406);
+  await tap(s);await finish(s,'diagonal-followed-by-save-tap',830,true);
+  await restart();await move(s,-1,95,{abort:true});
+  await p.waitForTimeout(200);await tap(s);await finish(s,'cancel-followed-by-save-tap',950,true);
+  await restart();await move(s,-1,0);await p.waitForTimeout(50);await move(s,-1,98,{allowMiss:true});
+  await finish(s,'second-during-flight',980,true);
+  await restart();await p.keyboard.press('ArrowLeft');await finish(s,'keyboard-skip',870);
+  await start(s);await p.keyboard.press('ArrowRight');await finish(s,'keyboard-save',870);
+  log('FINISHED',{engine,errs:s.errs,publicGets:cfg.external,fixtureGets:cfg.requests.length});
+ }finally{await ctx.close()}
+}).catch(e=>{console.error(e);process.exitCode=1});

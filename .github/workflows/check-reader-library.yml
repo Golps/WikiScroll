@@ -7,8 +7,12 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Read-only homepage and mobile reader smoke test
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    name: Mobile transition probe (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -18,13 +22,10 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - name: Set up the disposable browser
+      - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Verify public HTML, reader and service worker after promotion
-        env:
-          RELEASE: '62edccd70c54e2d85cd1677dcda6de9bdc078a86'
-          EXPECT_APP: 'f28587e3f229599bf0568a6d9dfdfcceaac9e34be6ffaa37978e10a5933d4b38'
-          EXPECT_SHELL: 'acb074411a6a737c89ce097803d91146b2ef2418e52137682adb137dfaf73626'
-        run: |
-          echo "Checking the deployment for $RELEASE"
-          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node verification/live.cjs
+      - name: Prepare WebKit
+        if: matrix.engine == 'webkit'
+        run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
+      - name: Verify public shell and trace interactions with fixture cards
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node verification/transitions.cjs ${{ matrix.engine }} public

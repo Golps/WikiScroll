@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {inventory} from '../scripts/r2-inventory.mjs';
@@ -52,6 +53,7 @@ if [[ "$1 $2" = "s3api list-objects-v2" ]]; then
 elif [[ "$3" = "-" ]]; then
   cat > "$RUNNER_TEMP/reservation"
 elif [[ "$3" = */current.json ]]; then
+  if [[ "$MODE" = fixture ]]; then cp "$RUNNER_TEMP/current.json" "$4"; exit; fi
   if [[ "$MODE" = denied ]]; then exit 1; fi
   if [[ "$MODE" = corrupt ]]; then echo '{' > "$4"; exit; fi
   if [[ "$MODE" = live ]]; then echo '{"build":"20261210","sets":{"wiki-en-3":60}}' > "$4"; exit; fi
@@ -64,11 +66,12 @@ else exit 1
 fi
 `, {mode: 0o700});
   const reserved = path.join(dir, 'reservation');
-  const run = (mode, writeLimit = '3000', storageLimit = '1000000') => {
+  const run = (mode, writeLimit = '3000', storageLimit = '1000000', {event = 'workflow_dispatch', build = '20261210', force = false} = {}) => {
     fs.rmSync(reserved, {force: true});
-    const check = block.replaceAll('${{ inputs.force }}', 'false');
+    const check = block.replaceAll('${{ inputs.force }}', String(force));
     const result = spawnSync('bash', ['-c', 'set -euo pipefail\nprefix=v1/en\n' + check], {
       encoding: 'utf8', env: {MODE: mode, PATH: dir + path.delimiter + process.env.PATH, RUNNER_TEMP: dir,
+        GITHUB_EVENT_NAME: event, LANG_CODE: 'en', build,
         R2_ENDPOINT: 'http://127.0.0.1:1', R2_BUCKET: 'test', GITHUB_STEP_SUMMARY: path.join(dir, 'summary'),
         LEDGER_MONTH: '2026-12', WRITE_LIMIT: writeLimit, STORAGE_LIMIT: storageLimit},
     });
@@ -78,6 +81,55 @@ fi
   assert.deepEqual(run('existing'), {status: 0, writes: 2013});
   for (const args of [['live'], ['rebuilt'], ['unavailable'], ['timeout'], ['denied'], ['corrupt'], ['existing', '2012'], ['existing', '3000', '1']]) {
     assert.deepEqual(run(...args), {status: 1, writes: null}, args.join(' '));
+  }
+  // Exercise the workflow's actual final check, including pipefail. Same-size
+  // stale or unverifiable builds must stop before the first write.
+  const manifest = (date, build = date) => ({v: 1, build, base: build + '/', source: {cirrus: date}, sets: {'wiki-en-3': 60, 'how-en': 0}});
+  const live = manifest('20261213', '20261213-420001'), next = manifest('20261220');
+  const compare = (before, after, build = after.build) => {
+    fs.writeFileSync(path.join(dir, 'current.json'), zlib.gzipSync(JSON.stringify(before)));
+    fs.writeFileSync(path.join(dir, 'library/current.json'), zlib.gzipSync(JSON.stringify(after)));
+    return run('fixture', '3000', '1000000', {event: 'schedule', build});
+  };
+  const stop = {status: 1, writes: null}, ok = {status: 0, writes: 2013};
+  assert.deepEqual(compare(live, manifest('20261206')), stop);
+  assert.deepEqual(compare(live, manifest('20261213')), stop, 'already live even with a forced suffix');
+  assert.deepEqual(compare(live, next), ok);
+  assert.deepEqual(compare(live, next, '20261227'), stop, 'must match the selected dump');
+  assert.deepEqual(compare(live, {...next, sets: {'wiki-en-3': 41}}), stop, 'still checks size');
+  assert.deepEqual(compare(manifest('20240225'), manifest('20240229')), ok);
+  for (const bad of [
+    {source: undefined}, {source: {cirrus: 20261220}}, {source: {cirrus: '20261221'}},
+    manifest('20260229'), manifest('20261301'), {base: 'wrong/'}, {build: '20261220-abc'},
+    {sets: {}}, {sets: {'wiki-en-3': 0}}, {sets: {'wiki-fr-3': 60}},
+    {sets: {'wiki-en-3': 60, 'how-it': 1}}, {sets: {'wiki-en-3': 0, 'topic-en-arts-3': 60}},
+  ]) {
+    assert.deepEqual(compare(live, {...next, ...bad}), stop, 'candidate ' + JSON.stringify(bad));
+    assert.deepEqual(compare({...live, ...bad}, next), stop, 'live ' + JSON.stringify(bad));
+  }
+  // A deliberate manual rebuild may repair an unreadable live manifest.
+  const recovery = {force: true, build: '20261220-420002'};
+  fs.writeFileSync(path.join(dir, 'library/current.json'), zlib.gzipSync(JSON.stringify(manifest('20261220', recovery.build))));
+  assert.deepEqual(run('denied', '3000', '1000000', recovery), ok);
+  assert.deepEqual(run('denied', '2012', '1000000', recovery), stop);
+  assert.deepEqual(run('denied', '3000', '1', recovery), stop);
+});
+
+test('a scheduled catch-up skips the live dump, including a forced build of the same day', t => {
+  const workflow = fs.readFileSync(new URL('../.github/workflows/card-library.yml', import.meta.url), 'utf8');
+  const check = workflow.slice(workflow.indexOf('if [ "${{ inputs.force }}" != "true" ] && aws'), workflow.indexOf('- name: Make room'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'library-retry-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const output = path.join(dir, 'output');
+  for (const build of ['20261213', '20261213-420001']) {
+    fs.writeFileSync(output, '');
+    const command = check.replaceAll('${{ inputs.force }}', '').replaceAll('${{ steps.dump.outputs.date }}', '20261213');
+    const result = spawnSync('bash', ['-c', `set -euo pipefail
+      aws() { if [[ "$1" = s3 ]]; then echo '{"build":"${build}","source":{"cirrus":"20261213"}}' | gzip; fi; }
+      ${command}`], {encoding: 'utf8', env: {PATH: process.env.PATH, LANG_CODE: 'en', R2_BUCKET: 'test',
+        R2_ENDPOINT: 'http://127.0.0.1:1', GITHUB_OUTPUT: output}});
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(output, 'utf8').trim(), 'skip=true');
   }
 });
 

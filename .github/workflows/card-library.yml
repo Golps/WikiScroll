@@ -221,15 +221,17 @@ jobs:
           ledger="usage/writes-$LEDGER_MONTH.json"
           inventory=$(node scripts/r2-inventory.mjs "$prefix" "$ledger")
           read -r other written hasLive <<< "$inventory"
-          # Size check: a build much smaller than the live one is not published
-          # (scripts/library-size.mjs). A manual run with "force" skips it.
+          # Compare with the live manifest before reserving writes. Only a
+          # manual run with "force" bypasses this check.
           if [ "${{ inputs.force }}" != "true" ]; then
             liveFile=-
             if [ "$hasLive" = true ]; then
               liveFile="$RUNNER_TEMP/live-current.json"
               aws s3 cp "s3://$R2_BUCKET/$prefix/current.json" "$liveFile" --endpoint-url "$R2_ENDPOINT" --only-show-errors
             fi
-            node scripts/library-size.mjs "$liveFile" "$RUNNER_TEMP/library/current.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            check=()
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then check=(--scheduled "$LANG_CODE" "$build"); fi
+            node scripts/library-size.mjs "$liveFile" "$RUNNER_TEMP/library/current.json" "${check[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           # Storage after the swap: all other objects plus this language's new build.
           new=$(du -sb "$RUNNER_TEMP/library" | cut -f1)

@@ -528,7 +528,14 @@ async function readBucket(file) {
 // random sample: buckets are already random, so the first cards are.
 export async function packSet(bucketDir, set, outDir, shardSize = SHARD_SIZE, cap = Infinity) {
   let carry = [], count = 0, bytes = 0, cards = 0;
+  // Validate the cards while they are in memory, before writing the shard.
+  // An unused set may have zero shards, but a published shard must be usable.
+  const travel = set.startsWith('how-');
+  const prefix = `https://${LANG}.${travel ? 'wikivoyage' : 'wikipedia'}.org/wiki/`;
   const write = async list => {
+    if (!list.length || list.some(card => card?.src !== (travel ? 'how' : 'wiki') || !card.url?.startsWith(prefix))) {
+      throw Error(`Empty or wrong-edition shard in ${set}, keeping the current library.`);
+    }
     if (!count) await fsp.mkdir(path.join(outDir, set), {recursive: true});
     const body = zlib.gzipSync(JSON.stringify(list) + '\n', {level: 9});
     await fsp.writeFile(path.join(outDir, set, count + '.json'), body);

@@ -4,10 +4,10 @@
 // drop most of a language's cards. Compared set by set, so a short topic or
 // Help set can't hide behind the large depth sets.
 //
-//   node scripts/library-size.mjs <live current.json> <new current.json>
+//   node scripts/library-size.mjs <live current.json> <new current.json> [--scheduled <lang> <dump date>]
 //
 // Both files may be gzipped. Use "-" for a confirmed first build only.
-// Exit 1 for an unreadable manifest or a build that shrank.
+// Exit 1 on unverifiable input, a stale scheduled dump or a build that shrank.
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import {fileURLToPath} from 'node:url';
@@ -54,8 +54,23 @@ export function readManifest(file) {
   return manifest;
 }
 
+// Forced rebuilds have a unique path for the same dump. Order only the
+// Cirrus dates, and only when the manifest, path and edition agree.
+function sourceDate(manifest, lang) {
+  const date = manifest.source?.cirrus;
+  if (typeof date !== 'string' || !/^[1-9]\d{7}$/.test(date)) return null;
+  const iso = date.slice(0, 4) + '-' + date.slice(4, 6) + '-' + date.slice(6);
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== iso) return null;
+  if (manifest.v !== 1 || typeof manifest.build !== 'string' || !/^\d{8}(?:-\d+)?$/.test(manifest.build) ||
+      manifest.build.slice(0, 8) !== date || manifest.base !== manifest.build + '/') return null;
+  if (!/^[a-z]{2,3}$/.test(lang) || Object.keys(manifest.sets).some(set => set.split('-')[1] !== lang) ||
+      ![1, 2, 3, 4, 5].some(depth => count(manifest.sets[`wiki-${lang}-${depth}`]))) return null;
+  return date;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [liveFile, nextFile] = process.argv.slice(2);
+  const [liveFile, nextFile, mode, lang, build] = process.argv.slice(2);
   let live, next;
   try {
     live = liveFile === '-' ? null : readManifest(liveFile);
@@ -63,6 +78,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } catch {
     console.error('Not uploading: could not read a valid live or new manifest.');
     process.exit(1);
+  }
+  if (mode !== undefined) {
+    const candidate = sourceDate(next, lang), current = live && sourceDate(live, lang);
+    if (mode !== '--scheduled' || !candidate || candidate !== build || next.build !== build || (live && !current)) {
+      console.error('Not uploading: cannot verify the scheduled edition and dump dates. Keeping the current library.');
+      process.exit(1);
+    }
+    if (live && candidate < current) {
+      console.error(`Not uploading: scheduled dump ${candidate} is older than live dump ${current}. Keeping the current library.`);
+      process.exit(1);
+    }
   }
   // A transient failure in the early HEAD check may have let an already
   // published dump reach this point. Shuffling it again would change the

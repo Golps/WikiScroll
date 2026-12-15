@@ -259,8 +259,8 @@ async function atTail(direction){
 }
 async function single(kind,optionsFor=phone(),cfg=serverConfig()){
  await session(optionsFor,async(s,p)=>{
-   const f=await fresh(s,false);
-   await p.evaluate(()=>{const q=burst;q.audit=[];for(const type of ['scroll','touchstart','touchend','click'])document.getElementById('feed').addEventListener(type,e=>q.audit.push([type,q.elapsed(),e.target.closest('.card')?.dataset.id,e.target.className?.baseVal||String(e.target.className).slice(0,19),document.getElementById('feed').scrollTop]),{passive:true})});
+   const f=await fresh(s,false);await p.waitForTimeout(engine==='webkit'?900:250);
+   await p.evaluate(()=>{const q=burst;q.audit=[];for(const type of ['scroll','touchstart','touchend','click','pointerdown','pointerup','pointercancel'])document.getElementById('feed').addEventListener(type,e=>q.audit.push([type,q.elapsed(),e.target.closest('.card')?.dataset.id,e.target.className?.baseVal||String(e.target.className).slice(0,19),document.getElementById('feed').scrollTop]),{passive:true})});
    const ids=await p.evaluate(()=>burst.deck);
    if(kind==='early-held'){
      await move(s,-1,0,{point:f});await wait(25);await gesture(s,[[-40,6,10],[-148,5,10]],{point:f,pause:650});
@@ -274,7 +274,7 @@ async function single(kind,optionsFor=phone(),cfg=serverConfig()){
        const pt=await p.evaluate(photo=>{const q=burst,b=document.querySelector('.card[data-id="'+q.deck[1]+'"] '+(photo?'.art-img':'.art-title')),r=b.getBoundingClientRect(),x=Math.round(r.x+r.width*.5),y=Math.round(r.y+r.height*.5);return {x,y,ok:b.contains(document.elementFromPoint(x,y))}},kind==='photo');
        assert.ok(pt.ok);await p.touchscreen.tap(pt.x,pt.y);
        if(kind==='double'){await wait(115);await p.touchscreen.tap(pt.x,pt.y)}
-       if(kind==='photo'){await p.locator('dialog[open]').waitFor({state:'visible'});await p.locator('#imageClose').tap()}
+       if(kind==='photo'){await wait(250);log('PHOTO_TRACE',await p.evaluate(()=>({audit:burst.audit,inputs:burst.inputs.slice(-3),open:!!document.querySelector('dialog[open]')})));await p.locator('dialog[open]').waitFor({state:'visible',timeout:1900});await p.locator('#imageClose').tap()}
      }else if(kind==='vertical'){
        await gesture(s,[[0,-25,15],[1,-81,30],[2,-159,25],[2,-263,25],[1,-305,26]],{point:f});
      }else if(kind==='source'){

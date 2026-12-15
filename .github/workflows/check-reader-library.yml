@@ -26,6 +26,7 @@ jobs:
           node-version-file: site/.nvmrc
           package-manager-cache: false
       - name: Rebuild the exact deployed tree and check the reader and shell
+        id: build
         working-directory: site
         env:
           ASTRO_TELEMETRY_DISABLED: '1'
@@ -50,9 +51,10 @@ jobs:
           sha256sum dist/app.js dist/sw.js dist/index.html dist/_astro/*.css
       - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Check all HTML except the two documented runtime attributes and match the live app and worker
+      - name: Check the runtime map field and analytics element against the public document and match both reader assets
         working-directory: site
         run: node ../checks/verification/compare-public42.cjs
       - name: Test installation and offline recovery with the verified shell in an isolated browser
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: site
         run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-upgrade.cjs "$RUNNER_TEMP/live"

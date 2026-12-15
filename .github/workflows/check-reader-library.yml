@@ -7,12 +7,12 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 19
     strategy:
       fail-fast: false
       matrix:
         engine: [chromium, webkit]
-    name: Reader motion and race checks (${{ matrix.engine }})
+    name: Mobile gesture and timing regression (${{ matrix.engine }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -72,7 +72,45 @@ jobs:
       - name: Prepare WebKit
         if: matrix.engine == 'webkit'
         run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
+      - name: Verify fixtures before running tests
+        id: ready
+        run: |
+          for f in frames inputs matrix; do node --check "checks/verification/$f.cjs"; done
+      - name: Compare visible cards, animation clocks, tap targets and cold versus warm launches
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
+          export QUIET=1
+          status=0
+          for key in legacy head candidate; do
+            copy="$RUNNER_TEMP/$key"; scope=full
+            if [ "$key" = "candidate" ]; then copy="site/dist"; fi
+            if [ "$key" = "legacy" ]; then scope=control; fi
+            node checks/verification/frames.cjs ${{ matrix.engine }} "$copy" "$key" "$scope" || status=1
+          done
+          exit "$status"
+      - name: Check tab backgrounding and resumption under Xvfb
+        if: "${{ !cancelled() && steps.ready.outcome == 'success' }}"
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
+          export QUIET=1
+          for key in head candidate; do
+            copy="$RUNNER_TEMP/$key"; if [ "$key" = "candidate" ]; then copy="site/dist"; fi
+            xvfb-run -a -s "-screen 0 1460x1000x24" node checks/verification/inputs.cjs ${{ matrix.engine }} "$copy" "$key" tabs
+          done
+      - name: Replay short, shallow, strong, slow and timestamp-controlled vertical flicks
+        if: "${{ !cancelled() && steps.ready.outcome == 'success' && matrix.engine == 'chromium' }}"
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"
+          export QUIET=1
+          for key in legacy before head candidate; do
+            copy="$RUNNER_TEMP/$key"; if [ "$key" = "candidate" ]; then copy="site/dist"; fi
+            node checks/verification/inputs.cjs chromium "$copy" "$key" flicks
+          done
       - name: Freeze, resume, interrupt, reload, reorder and prune in isolated browser profiles
+        if: "${{ !cancelled() && steps.ready.outcome == 'success' }}"
         run: |
           set -euo pipefail
           export NODE_PATH="$RUNNER_TEMP/fixtures/node_modules"

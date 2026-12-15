@@ -142,7 +142,8 @@ async function installTrace(s){
       if(names.get(c)[0]!==id(c)||names.get(c)[1]!==c.querySelector('.art-title')?.textContent)T.warnings.push(['reuse',uidFor(c),id(c)]);
     }
   }).observe(f,{childList:true,subtree:true,attributes:true,attributeFilter:['data-id','class']});
-  for(const type of ['touchstart','touchmove','touchend','touchcancel','click','keydown'])window.addEventListener(type,e=>{
+  window.addEventListener('click',e=>emit('click',id(e.target.closest?.('.card')),+e.isTrusted,+e.defaultPrevented,+e.cancelable,ptr?.className,...quick()),{capture:true,passive:true});
+  for(const type of ['touchstart','touchmove','touchend','touchcancel','keydown'])window.addEventListener(type,e=>{
     if(type==='touchmove'&&moving&&!ptr?.classList.contains('ready')&&!e.defaultPrevented)return;
     if(type==='touchstart')moving=false;if(type==='touchmove')moving=true;
     emit(type,id(e.target.closest?.('.card')),+e.isTrusted,+e.defaultPrevented,+e.cancelable,ptr?.className,...quick());

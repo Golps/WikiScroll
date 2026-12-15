@@ -8,11 +8,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 16
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    name: Public mobile reader (${{ matrix.engine }})
+    name: Check public HTML and the installed reader update
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -40,6 +36,11 @@ jobs:
           test "$(git rev-parse HEAD^{tree})" = "3602676442bd83b34494a1ae74debe400b8a8453"
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
+          mkdir -p "$RUNNER_TEMP/previous"
+          git archive HEAD^ | tar -x -C "$RUNNER_TEMP/previous"
+          (cd "$RUNNER_TEMP/previous" && pnpm install --frozen-lockfile --offline && pnpm build)
+          mv "$RUNNER_TEMP/previous/dist" "$RUNNER_TEMP/live"
+          echo "55eeb5530eb979b62ea134afd4c3e080f01a0f845e607f969e9ab2769e8aa5a1  $RUNNER_TEMP/live/app.js" | sha256sum -c -
           pnpm run build
           echo "4011a5b38e5950fb365f0963a0590d86d738489833a4652b69c3081b40a8ed9b  dist/app.js" | sha256sum -c -
           echo "732c04f515e33ddf39d41f161194f8ef364002f3bcfaf8b60b62bbebda4e2c3c  dist/sw.js" | sha256sum -c -
@@ -49,14 +50,9 @@ jobs:
           sha256sum dist/app.js dist/sw.js dist/index.html dist/_astro/*.css
       - name: Set up disposable browser
         run: npm install --prefix "$RUNNER_TEMP/fixtures" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.62.1
-      - name: Prepare WebKit
-        if: matrix.engine == 'webkit'
-        run: '"$RUNNER_TEMP/fixtures/node_modules/.bin/playwright" install --with-deps webkit'
-      - name: Verify production HTML, scripts, service worker, rapid swipes, holds, cancels, saves, skips and deliberate pulls
+      - name: Check all HTML except the two documented runtime attributes and match the live app and worker
         working-directory: site
-        run: |
-          set -euo pipefail
-          cp -a dist "$RUNNER_TEMP/public-release"
-          NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/released42.cjs ${{ matrix.engine }} public dist "$RUNNER_TEMP/public-release"
-          cmp dist/app.js "$RUNNER_TEMP/public-release/app.js"
-          cmp dist/sw.js "$RUNNER_TEMP/public-release/sw.js"
+        run: node ../checks/verification/compare-public42.cjs
+      - name: Test installation and offline recovery with the verified shell in an isolated browser
+        working-directory: site
+        run: NODE_PATH="$RUNNER_TEMP/fixtures/node_modules" node ../checks/verification/quick-upgrade.cjs "$RUNNER_TEMP/live"

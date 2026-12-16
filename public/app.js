@@ -2992,7 +2992,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const hit = ev.target.closest('.card');
     verticalTouch = {id:point.identifier, x:point.clientX, y:point.clientY,
       caught:arriving === stop?.card && arriving === verticalAnchor && hit === arriving,
-      minY:point.clientY, maxY:point.clientY, time:performance.now(), moved:-Infinity,
+      resting:!arriving && hit && hit === verticalAnchor && Math.abs(top - feedCardTop(hit)) <= 1,
+      minY:point.clientY, maxY:point.clientY, time:ev.timeStamp ?? performance.now(), moved:-Infinity,
       arriving, offset:arriving ? top - feedCardTop(arriving) : 0};
     // The previous snap can cross halfway between contact and the first move.
     // Allow that handoff once, only to the card the new finger actually hit.
@@ -3004,7 +3005,15 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (start && ev.touches.length === 1 && point?.identifier === start.id) {
       start.minY = Math.min(start.minY, point.clientY);
       start.maxY = Math.max(start.maxY, point.clientY);
-      const now = performance.now();
+      const now = ev.timeStamp ?? performance.now();
+      // A native snap can start back toward the old card after a fast
+      // release. Check the last upward segment, ignoring stationary jitter.
+      const up = (start.upY ?? start.y) - point.clientY;
+      if (start.resting && up > 12) {
+        start.fastEnd = up > (now - (start.upTime ?? start.time)) * .55;
+        start.upY = point.clientY;
+        start.upTime = now;
+      }
       // A held thumb can jitter. Still follow every pixel, but only real
       // movement restarts the flick clock after a pause.
       if (!start.grab || Math.abs(point.clientY - start.motionY) > 3) {
@@ -3023,7 +3032,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         const top = feedCardTop(card);
         if (!start.grab) {
           // Account for native momentum between contact and the first move.
-          start.offset = Math.max(start.offset, feed.scrollTop - top - dy);
+          start.offset = Math.max(start.offset, Math.min(0, feed.scrollTop - top - dy));
           start.grab = {time:start.moved, y:point.clientY};
           glide = {card, frame:0};
           feed.style.scrollSnapType = 'none';
@@ -3043,7 +3052,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }, {passive:false});
   feed.addEventListener('touchend', ev => {
     fingerDown = false;
-    const start = verticalTouch, point = ev.changedTouches?.[0], now = performance.now();
+    const start = verticalTouch, point = ev.changedTouches?.[0], now = ev.timeStamp ?? performance.now();
     verticalTouch = null;
     const direction = start && point && point.identifier === start.id && !ev.touches.length &&
       verticalAnchor?.isConnected && !feedMotionLocked && !feedInputBlocked() && flickDirection(start, point, now);
@@ -3058,6 +3067,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (next) {
         risingStop = {card:next, from:feed.scrollTop, slow};
         if (!slow && (start.arriving === verticalAnchor || start.grab)) glideTo(next);
+        else if (!slow && start.fastEnd && now - start.upTime < FLICK_PAUSE / 2 && point.clientY <= start.minY + 3) {
+          const distance = feed.scrollTop - feedCardTop(verticalAnchor);
+          if (distance > 42 && distance < feed.clientHeight / 2) risingStop.watch = {peak:distance, time:performance.now()};
+        }
       }
     } else if (direction < 0 && glide && start.arriving === verticalAnchor) {
       // While snapping is suspended, a new flick back still gets one stop.
@@ -3082,6 +3095,26 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       return;
     }
     const top = feed.scrollTop, dy = top - feedCardTop(verticalAnchor);
+    // Until the new finger moves, the previous fling still ends here.
+    if (verticalTouch?.caught && dy > 1) {
+      feed.scrollTop = top - dy;
+      return;
+    }
+    // Only intervene when a fast native release actually turns back.
+    const watch = risingStop?.watch;
+    if (watch) {
+      const next = risingStop.card;
+      if (fingerDown || dy >= feed.clientHeight / 2 || performance.now() - watch.time >= FLICK_PAUSE ||
+          next !== verticalAnchor.nextElementSibling || !next.isConnected) risingStop.watch = null;
+      else if (dy < watch.peak - 3) {
+        if (document.hidden || feedInputBlocked()) risingStop.watch = null;
+        else {
+          if (!glide) glideTo(next);
+          // The compositor can deliver more than one frame of old momentum.
+          feed.scrollTop = Math.max(feed.scrollTop, top - dy + watch.peak);
+        }
+      } else watch.peak = Math.max(watch.peak, dy);
+    }
     const limit = verticalLimit(dy);
     if (dy > 0 ? top > limit + 1 : top < limit - 1) {
       // A scrollTop write alone can fight the browser's still-running fling.

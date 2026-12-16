@@ -123,10 +123,10 @@ function harness(count, height = 700, anims = null) {
 
 function finger(h, card = h.cards[0], control = '') {
   const target = {closest: selector => selector === '.card' ? card : selector.split(',').includes(control) ? target : null};
-  return (type, x = 220, y = 310, identifier = 1) => {
+  return (type, x = 220, y = 310, identifier = 1, timeStamp) => {
     const point = {clientX: x, clientY: y, identifier};
     const touches = type === 'end' || type === 'cancel' ? [] : [point];
-    const event = {target, touches, changedTouches: [point]};
+    const event = {target, touches, changedTouches: [point], timeStamp};
     h.dispatch('feed', 'touch' + type, event);
     return h.dispatch('document', 'touch' + type, event);
   };
@@ -760,6 +760,65 @@ test('native touch momentum in either direction cannot run through a second snap
   }
 });
 
+// Reproduce a native pan with a 41ms gap between its last two samples.
+// The browser can deliver the last move and lift together and snap backward.
+function nativeRelease(h, mode = '') {
+  const touch = finger(h);
+  touch('start', 200, 500, 1, 0);
+  for (const [time, dy] of [[34,64],[62,128],[94,192],[135,256]]) {
+    touch('move', 200, 500 - dy, 1, time);
+    h.feed.scrollTop = dy - 15;
+    h.dispatch('feed', 'scroll');
+  }
+  if (mode === 'jitter') touch('move', 202, 245, 1, 211);
+  const lift = mode === 'hold' || mode === 'jitter' ? 227 : 156;
+  touch(mode === 'cancel' ? 'cancel' : 'end', 200, mode === 'reverse' ? 254 : 244, 1, lift);
+}
+
+test('a fast native flick that starts sliding back can still reach its one adjacent stop', () => {
+  for (const again of [false, true]) {
+    const h = harness(5, 600);
+    nativeRelease(h);
+    assert.notEqual(h.feed.style.scrollSnapType, 'none', 'leave normal native scrolling alone');
+    for (const top of [233, 215]) {
+      h.tick(16);
+      h.feed.scrollTop = top; h.dispatch('feed', 'scroll');
+      assert.equal(h.feed.scrollTop, 241, 'discard the late backward frame');
+    }
+    h.step(145);
+    assert.equal(h.current(), 'w2');
+    if (again) {
+      const next = finger(h, h.cards[1]);
+      next('start', 200, 500);
+      h.step(65); next('move', 200, 473);
+      h.step(90); next('move', 200, 443); next('end', 200, 443);
+    }
+    h.tick(265); h.step(800);
+    assert.equal(h.feed.scrollTop, again ? 1200 : 600);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('native recovery ignores holds, reversals, interruptions and a changed destination', () => {
+  for (const mode of ['hold','jitter','reverse','cancel','late','halfway','replaced','key','dialog','new touch']) {
+    const h = harness(5, 600);
+    nativeRelease(h, mode);
+    if (mode === 'late') h.tick(150);
+    if (mode === 'halfway') { h.feed.scrollTop = 310; h.dispatch('feed', 'scroll'); }
+    if (mode === 'replaced') h.cards[1].remove();
+    if (mode === 'key') h.key('Escape');
+    if (mode === 'dialog') h.overlay('reader', true, true);
+    if (mode === 'new touch') finger(h)('start');
+    h.feed.scrollTop = 215; h.dispatch('feed', 'scroll');
+    h.step(900);
+    assert.equal(h.feed.scrollTop, 215, mode);
+    assert.notEqual(h.feed.style.overflowY, 'hidden', mode);
+    assert.deepEqual(h.likes, []);
+  }
+});
+
 function startUp(h) {
   const first = finger(h);
   first('start', 200, 500); h.step(70);
@@ -964,6 +1023,9 @@ test('late native scroll cannot displace a regrab or count as another flick', ()
   startUp(h); h.feed.scrollTop = 600;
   const second = finger(h, h.cards[1]);
   second('start', 200, 510);
+  h.feed.scrollTop = 745; h.dispatch('feed', 'scroll');
+  assert.equal(h.feed.scrollTop, 600, 'the old fling cannot run ahead of the stationary finger');
+  h.feed.scrollTop = 735; // compositor ahead of the scroll event
   h.step(85); second('move', 201, 470);
   for (const residual of [548, 702]) {
     h.feed.scrollTop = residual; h.dispatch('feed', 'scroll');

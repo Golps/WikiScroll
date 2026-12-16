@@ -1482,10 +1482,10 @@ function feedCardTop(card) {
   const layoutTop = el => { let top = 0; for (let node = el; node; node = node.offsetParent) top += node.offsetTop || 0; return top; };
   return layoutTop(card) - layoutTop(feed);
 }
-function getCurrentFeedCard() {
+function getCurrentFeedCard(selector = '.card[data-id]') {
   const feed = document.getElementById('feed');
   let nearest = null, distance = Infinity;
-  for (const card of feed.querySelectorAll('.card[data-id]')) {
+  for (const card of feed.querySelectorAll(selector)) {
     const delta = Math.abs(feedCardTop(card) - feed.scrollTop);
     if (delta < distance) { nearest = card; distance = delta; }
   }
@@ -2739,6 +2739,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // Pointer handlers only update d.dx; the frame loop does the writes.
   let d = null; // {card, cardTop, dx, raf, live}
   function dragStart(card) {
+    releaseVertical();
     d = { card, cardTop: feedCardTop(card), dx: 0, raf: 0, live: true };
     feedMotionLocked = true;
     card.style.transition = 'none';
@@ -2826,20 +2827,86 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // render; a late frame from the previous feed must never move the new one.
   window.addEventListener('feed-reset', cancelMotion);
   window.addEventListener('resize', cancelMotion);
+  // A fling can cross a snap point before the browser starts snapping.
+  // Keep the native drag and deceleration, bounded by the two neighbours of
+  // the page where this gesture began. End-of-feed pages count as stops too.
+  const GESTURE_GAP = 240;
+  let verticalAnchor = null, settlingHit = null, fingerDown = false;
+  let verticalTimer = 0, resumeFrame = 0;
+  function resumeSnap() {
+    resumeFrame = 0;
+    feed.classList.remove('stopping-fling');
+  }
+  function releaseVertical() {
+    clearTimeout(verticalTimer);
+    if (resumeFrame) { cancelAnimationFrame(resumeFrame); resumeSnap(); }
+    verticalAnchor = settlingHit = null;
+    fingerDown = false;
+  }
+  function expireVertical() {
+    clearTimeout(verticalTimer);
+    if (verticalAnchor && !fingerDown) verticalTimer = setTimeout(releaseVertical, GESTURE_GAP);
+  }
+  function verticalLimit(dy) {
+    const target = dy > 0 ? verticalAnchor.nextElementSibling : verticalAnchor.previousElementSibling;
+    return feedCardTop(target || verticalAnchor);
+  }
+  feed.addEventListener('touchstart', ev => {
+    const previous = verticalAnchor;
+    resetWheel();
+    if (ev.touches.length !== 1 || feedInputBlocked()) return;
+    fingerDown = true;
+    if (flyLock) return;
+    verticalAnchor = getCurrentFeedCard('.card');
+    // The previous snap can cross halfway between contact and the first move.
+    // Allow that handoff once, only to the card the new finger actually hit.
+    if (previous && previous === verticalAnchor) {
+      const hit = ev.target.closest('.card');
+      if (hit !== previous) settlingHit = hit;
+    }
+  }, {passive:true});
+  feed.addEventListener('touchmove', () => {
+    if (!settlingHit) return;
+    if (settlingHit === getCurrentFeedCard('.card')) verticalAnchor = settlingHit;
+    settlingHit = null;
+  }, {passive:true});
+  feed.addEventListener('touchend', () => { fingerDown = false; expireVertical(); }, {passive:true});
+  feed.addEventListener('touchcancel', releaseVertical, {passive:true});
+  feed.addEventListener('scroll', () => {
+    if (!verticalAnchor) return;
+    if (!verticalAnchor.isConnected || feedMotionLocked) return releaseVertical();
+    const top = feed.scrollTop, dy = top - feedCardTop(verticalAnchor);
+    const limit = verticalLimit(dy);
+    if (dy > 0 ? top > limit + 1 : top < limit - 1) {
+      // A scrollTop write alone can fight the browser's still-running fling.
+      // Paint once at the stop without momentum or snapping, then restore both.
+      if (wheelAxis) wheelUsed = true;
+      feed.classList.add('stopping-fling');
+      feed.scrollTop = limit;
+      if (!resumeFrame) resumeFrame = requestAnimationFrame(() => {
+        resumeFrame = requestAnimationFrame(resumeSnap);
+      });
+    }
+    expireVertical();
+  }, {passive:true});
+  document.addEventListener('keydown', releaseVertical);
+
   // Wheel events cover trackpads, including laptops with touchscreens.
-  // One horizontal gesture (including its momentum tail) gets one action.
+  // The momentum tail belongs to the same gesture on either axis.
   let wheelLast = -Infinity, wheelX = 0, wheelY = 0, wheelAxis = '', wheelUsed = false;
-  function resetWheel() { wheelLast = -Infinity; wheelX = wheelY = 0; wheelAxis = ''; wheelUsed = false; }
+  function resetWheel() {
+    releaseVertical();
+    wheelLast = -Infinity; wheelX = wheelY = 0; wheelAxis = ''; wheelUsed = false;
+  }
   window.addEventListener('feed-reset', resetWheel);
   window.addEventListener('resize', resetWheel);
   feed.addEventListener('wheel', ev => {
     // Pinch zoom and modified scrolling retain their browser behavior.
-    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
-    if (feedInputBlocked()) { resetWheel(); return; }
-    if (flyLock && ev.cancelable) ev.preventDefault();
-    if (!swipeEnabled || d || ev.target.closest('input,textarea,select,[contenteditable="true"]')) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || feedInputBlocked() ||
+        ev.target.closest('input,textarea,select,[contenteditable="true"]')) return resetWheel();
+    if (d) return;
     const now = performance.now();
-    if (now - wheelLast > 240) resetWheel();
+    if (now - wheelLast > GESTURE_GAP) resetWheel();
     wheelLast = now;
     const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? feed.clientHeight : 1;
     const dx = (ev.deltaX || 0) * unit, dy = (ev.deltaY || 0) * unit;
@@ -2848,11 +2915,31 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (Math.abs(wheelX) > Math.abs(wheelY) * 1.4) wheelAxis = 'x';
       else if (Math.abs(wheelY) >= Math.abs(wheelX)) wheelAxis = 'y';
     }
-    if (wheelAxis !== 'x') return;
+    if (flyLock || wheelUsed) {
+      if (ev.cancelable) ev.preventDefault();
+      wheelUsed = true;
+      expireVertical();
+      return;
+    }
+    if (wheelAxis !== 'x' || !swipeEnabled) {
+      if (!dy) return;
+      verticalAnchor ||= getCurrentFeedCard('.card');
+      if (!verticalAnchor?.isConnected) return;
+      expireVertical();
+      // A large wheel packet can jump several pages in one paint. Stop it
+      // before that paint, then let the browser finish the remaining distance.
+      const limit = verticalLimit(dy);
+      if (ev.cancelable && (dy > 0 ? feed.scrollTop + dy >= limit : feed.scrollTop + dy <= limit)) {
+        ev.preventDefault();
+        wheelUsed = true;
+        feed.scrollTo({top:limit, behavior:reducedMotion?.matches ? 'instant' : 'smooth'});
+      }
+      return;
+    }
     if (ev.cancelable) ev.preventDefault();
-    if (flyLock) { wheelUsed = true; return; }
-    if (wheelUsed || Math.abs(wheelX) < 90) return;
+    if (Math.abs(wheelX) < 90) return;
     wheelUsed = true;
+    releaseVertical();
     const card = curCard();
     // Natural scrolling reports negative deltaX for a rightward finger swipe.
     if (card) flyOff(card, wheelX < 0 ? 1 : -1, 0.7, 0);
@@ -3012,6 +3099,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
           }
         }
         finishLanding();
+        if (fingerDown) verticalAnchor = nextCard;
         return true;
       };
     }

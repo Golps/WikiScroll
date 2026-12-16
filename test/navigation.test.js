@@ -294,6 +294,63 @@ test('fresh swipes can take over the visible destination of a touch skip', () =>
   assert.equal(h.refreshes, 0);
 });
 
+test('touch saves and skips track the finger and continue at the same position on release', () => {
+  for (const sign of [-1, 1]) {
+    const anims = [], h = harness(4, 800, anims), [a, b, c] = h.cards;
+    h.feed.clientWidth = 400;
+    const touch = finger(h, a);
+    touch('start'); h.step(95); touch('move', 220 + sign * 80);
+    assert.equal(b.style.transform, 'translate3d(0,-160px,0)');
+    h.step(95); touch('move', 220 + sign * 170);
+    const preview = b.style.transform;
+    assert.equal(preview, 'translate3d(0,-340px,0)');
+    assert.equal(c.style.transform, undefined);
+    assert.equal(h.feed.scrollTop, 0);
+    assert.deepEqual(h.likes, []);
+    touch('end', 220 + sign * 170);
+    assert.equal(anims.length, 2);
+    const [out, incoming] = anims;
+    assert.equal(incoming.el, b);
+    assert.equal(incoming.frames[0].transform, preview);
+    assert.equal(incoming.frames[1].transform, 'translate3d(0,-800px,0)');
+    assert.equal(incoming.frames[0].easing, 'cubic-bezier(0.18,0.62,0.37,1)');
+    assert.equal(incoming.options.duration, 730);
+    assert.equal(incoming.startTime, out.startTime);
+    assert.equal(b.style.transform, '');
+    h.step(); h.step();
+    assert.equal(h.current(), 'w2');
+    assert.deepEqual(h.likes, sign > 0 ? ['w1'] : []);
+    assert.equal(b.style.contentVisibility, '');
+  }
+});
+
+test('a reversed, cancelled or refused swipe releases its preview before the next drag', () => {
+  for (const action of ['reverse', 'cancel', 'refuse']) {
+    const anims = [], h = harness(3, 800, anims), [a, b] = h.cards;
+    h.feed.clientWidth = 400;
+    if (action === 'refuse') h.context.saveArticle = () => false;
+    const touch = finger(h, a);
+    touch('start'); touch('move', 370);
+    if (action === 'reverse') { h.step(120); touch('move', 240); }
+    const preview = b.style.transform;
+    touch(action === 'cancel' ? 'cancel' : 'end', action === 'reverse' ? 240 : 370);
+    assert.equal(h.current(), 'w1');
+    assert.deepEqual(h.likes, []);
+    assert.equal(b.style.contentVisibility, '');
+    assert.equal(b.style.transform, '');
+    assert.equal(a.style.zIndex, '');
+    assert.equal(anims.at(-1).frames[0].transform, preview);
+    assert.equal(anims.at(-1).frames[1].transform, 'none');
+    const recoil = anims.at(-1);
+    touch('start'); touch('move', 75);
+    assert.ok(recoil.cancelled);
+    touch('end', 75); h.step(); h.step();
+    assert.equal(h.current(), 'w2');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
 test('fast touch flicks hand off after both saves and skips without a stamp delay', () => {
   const anims = [], h = harness(6, 700, anims);
   for (const [i, dir] of [...'RRLLR'].entries()) {
@@ -307,13 +364,14 @@ test('fast touch flicks hand off after both saves and skips without a stamp dela
     assert.equal(lift.el, h.cards[i + 1]);
     assert.equal(lift.frames.length, 2, 'the next card starts rising immediately');
     const fly = anims.at(-2);
-    assert.equal(lift.options.duration, 200, 'use the same longer landing on fast saves and skips');
+    assert.equal(lift.options.duration, 730, 'both directions share the full landing');
+    assert.equal(lift.frames[0].easing, 'cubic-bezier(0.075,0.99,0.02,1)', 'short flicks expose the destination early');
     assert.ok(Number.isFinite(lift.startTime));
     assert.equal(lift.startTime, fly.startTime);
     assert.equal(lift.frames[0].easing, fly.frames[0].easing);
     h.step(90);
   }
-  h.step(); h.step();
+  h.step(1300); h.step(); // pass the full landing and its 500 ms watchdog
   assert.equal(h.current(), 'w6');
   assert.deepEqual(h.likes, ['w1', 'w2', 'w5']);
   assert.equal(h.refreshes, 0);
@@ -332,8 +390,8 @@ test('the previous landing and its watchdog cannot release a new drag', () => {
     b.visualTop = 75;
     const x = end === 'save' ? 365 : 75;
     second('start'); second('move', x);
-    const drag = b.style.transform;
-    assert.ok(drag);
+    const drag = b.style.transform, preview = c.style.transform;
+    assert.ok(drag && preview);
     assert.ok(anims.every(anim => anim.cancelled));
     assert.equal(rise.frames[0].transform, 'translateY(75px)', 'hold the exact visual offset');
     assert.ok(rise.duration > 0 && rise.duration < anims[0].options.duration);
@@ -342,13 +400,18 @@ test('the previous landing and its watchdog cannot release a new drag', () => {
     assert.equal(h.current(), 'w2');
     assert.equal(b.style.transform, drag);
     assert.equal(b.style.willChange, 'transform');
-    assert.equal(c.style.transform, undefined);
+    assert.equal(c.style.transform, preview, 'the old landing cannot change the new preview');
     assert.equal(anims.length, 2);
     assert.deepEqual(h.likes, []);
     second(end === 'cancel' ? 'cancel' : 'end', x);
     h.step(1300); h.step();
     assert.equal(h.current(), end === 'cancel' ? 'w2' : 'w3');
-    assert.deepEqual(anims.map(anim => anim.el.dataset.id),
+    assert.equal(c.style.transform, '');
+    if (end === 'cancel') {
+      assert.equal(anims.length, 4);
+      assert.equal(anims[3].frames.at(-1).transform, 'none');
+    }
+    assert.deepEqual(anims.filter(anim => anim.options.fill === 'forwards').map(anim => anim.el.dataset.id),
       end === 'cancel' ? ['w1', 'w2'] : ['w1', 'w2', 'w2', 'w3']);
     assert.deepEqual(h.likes, end === 'save' ? ['w2'] : []);
     assert.equal(h.refreshes, 0);
@@ -375,6 +438,59 @@ test('do not transfer a skip to an early, stale, obscured or unrelated touch', (
     assert.equal(h.current(), b.dataset.id, why);
     assert.deepEqual(h.likes, []);
   }
+});
+
+test('only movement on a ready card counts when a new finger arrives during a rise', () => {
+  for (const action of ['early', 'cancel', 'reverse', 'hold', 'skip', 'save', 'changed']) {
+    const anims = [], h = harness(4, 700, anims), [a, b] = h.cards;
+    const first = finger(h, a), next = finger(h, b);
+    first('start'); first('move', 60); first('end', 60);
+    h.step(115);
+    b.visualTop = 240;
+    next('start', 280); next('move', 195);
+    assert.equal(h.current(), 'w1');
+    assert.equal(anims.length, 2);
+    if (action === 'early') next('end', 195);
+    else {
+      h.step(90);
+      b.visualTop = 100;
+      if (action === 'changed') b.dataset.id = 'w9';
+      const x = action === 'save' ? 190 : 120;
+      next('move', x);
+      assert.ok(!b.style.transform);
+      h.step(40);
+      const end = action === 'hold' ? x : action === 'reverse' ? 280 : action === 'save' ? 390 : 12;
+      next('move', end);
+      next(action === 'cancel' ? 'cancel' : 'end', end);
+    }
+    h.step(1300); h.step();
+    const advanced = action === 'skip' || action === 'save';
+    assert.equal(h.current(), advanced ? 'w3' : b.dataset.id, action);
+    assert.deepEqual(h.likes, action === 'save' ? ['w2'] : [], action);
+    assert.equal(h.pendingFrames, 0, action);
+    assert.equal(h.refreshes, 0, action);
+  }
+});
+
+test('taking over a second rise keeps the full visible offset, including an unfinished first rise', () => {
+  const anims = [], h = harness(4, 700, anims), [a, b, c] = h.cards;
+  const offsets = [];
+  h.feed.animate = frames => {
+    offsets.push(frames[0].transform);
+    return {playState: 'running', cancel() { this.playState = 'idle'; }};
+  };
+  const first = finger(h, a), second = finger(h, b), third = finger(h, c);
+  first('start'); first('move', 60); first('end', 60);
+  h.step(90); b.visualTop = 80;
+  second('start'); second('move', 60); second('end', 60);
+  h.step(90); h.feed.getBoundingClientRect = () => ({top: 50});
+  c.visualTop = 105;
+  third('start');
+  assert.equal(h.current(), 'w3');
+  assert.deepEqual(offsets, ['translateY(80px)', 'translateY(105px)']);
+  third('cancel'); h.step(1300);
+  assert.equal(h.current(), 'w3');
+  assert.deepEqual(h.likes, []);
 });
 
 test('a handoff at the end of the animation respects an empty tail and never replays later', () => {
@@ -825,7 +941,13 @@ test('a delayed touch save hands off only after confirmation on the same idle ca
     const first = finger(h, a);
     first('start'); first('move', 360); first('end', 360);
     h.step(500);
-    assert.equal(anims.length, 0);
+    // A pending save retracts the preview and must not start a flight.
+    assert.equal(anims.length, 2);
+    assert.equal(anims[0].frames[1].zIndex, 2);
+    assert.equal(anims[1].frames[1].transform, 'none');
+    assert.ok(anims.every(anim => !anim.options.fill));
+    assert.equal(h.current(), 'w1');
+    anims.length = 0;
     if (state === 'new touch') first('start');
     if (state === 'new feed') h.context.fillGeneration++;
     if (state === 'other article') { a.dataset.id = 'w3'; h.context.liked.set('w3', {}); }

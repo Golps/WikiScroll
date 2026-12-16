@@ -248,6 +248,18 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
         (${on} || getComputedStyle(icons[0],'::after').backgroundColor===green);
     })()`),Boolean,on?'Double-tap save':'Double-tap unsave');
   }
+  // Start each new upward flick while the previous guide is still rising.
+  await run("const guides=[...document.querySelectorAll('#feed .card[data-id]')].slice(1,5)");
+  for(let i=0;i<3;i++){
+    await touch('touchStart',195,636);
+    // Start with an unambiguous page turn before testing two short flicks.
+    const steps=i?[588,540,492]:[516,396,276,156];
+    for(const y of steps){await sleep(8);await touch('touchMove',195,y);}
+    await touch('touchEnd');
+    if(i<2)await eventually(()=>run(`guides[${i+1}].getBoundingClientRect().top`),y=>y>0&&y<380,'Moving guide '+(i+1));
+  }
+  await eventually(()=>run(`getCurrentFeedCard()===guides[3] && Math.abs(guides[3].getBoundingClientRect().top)<1 &&
+    getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Three flicks, three guides');
   assert.deepEqual(await run("JSON.parse(localStorage.ws_liked).map(a=>a.id)"),[saved]);
   await send('Emulation.setTouchEmulationEnabled',{enabled:false});
   await send('Network.setBypassServiceWorker',{bypass:false});

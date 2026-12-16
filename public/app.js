@@ -2866,11 +2866,67 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   const GESTURE_GAP = 240;
   let verticalAnchor = null, settlingHit = null, fingerDown = false;
   let verticalTimer = 0, resumeFrame = 0;
+  let verticalTouch = null, risingStop = null, glide = null;
+  function stopGlide() {
+    if (!glide) return;
+    cancelAnimationFrame(glide.frame);
+    glide = null;
+    feed.style.scrollSnapType = '';
+    feed.style.overflowY = '';
+  }
+  // When a new flick interrupts a native snap the browser can still settle
+  // on the old stop, even after passing it. Take over just that release.
+  function glideTo(card) {
+    if (!card?.isConnected) return stopGlide();
+    if (glide) cancelAnimationFrame(glide.frame);
+    const destination = feedCardTop(card), distance = destination - feed.scrollTop;
+    const instant = reducedMotion?.matches || Math.abs(distance) <= 1;
+    const start = performance.now(), duration = instant ? 75 : 730;
+    // Match the native slowdown. Recover the extra distance sooner when
+    // the finger was already back down before the last card reached the top.
+    const catchUp = Math.max(0, Math.min(1, (distance / feed.clientHeight - .9) / .2));
+    const rate = 3.8 + 1.8 * catchUp;
+    const end = Math.exp(-rate);
+    feed.style.scrollSnapType = 'none';
+    feed.style.overflowY = 'hidden';
+    if (instant) feed.scrollTop = destination;
+    function frame() {
+      if (!card.isConnected || feedMotionLocked) return stopGlide();
+      // Pruning earlier cards while frames are paused can move the same stop.
+      const elapsed = performance.now() - start, top = feedCardTop(card);
+      // Even an instant landing must outlast the browser's last momentum
+      // frames. A fresh touch always gets control immediately.
+      if (elapsed >= duration) {
+        stopGlide();
+        feed.scrollTop = top;
+        expireVertical();
+        return;
+      }
+      // Once the old momentum is gone, leave the scroller available for hit testing.
+      if (!instant && elapsed >= 45 && feed.style.overflowY) feed.style.overflowY = '';
+      const remaining = instant ? 0 : (Math.exp(-rate * elapsed / duration) - end) / (1 - end);
+      const y = top - distance * remaining;
+      // The compositor can be ahead of the last scroll event at release.
+      feed.scrollTop = distance > 0 ? Math.max(feed.scrollTop, y) : Math.min(feed.scrollTop, y);
+      glide.frame = requestAnimationFrame(frame);
+    }
+    glide = {card, frame:requestAnimationFrame(frame)};
+  }
+  function flickDirection(start, point, now) {
+    const dy = start.y - point.clientY, travel = Math.abs(dy);
+    if (travel <= 42 || travel <= Math.abs(start.x - point.clientX) * 1.4 ||
+        travel <= (now - start.time) * .55 || now - start.moved >= 120) return 0;
+    // A pause or reversal before lift cancels the flick.
+    if (dy > 0) return point.clientY <= start.minY + 12 ? 1 : 0;
+    return point.clientY >= start.maxY - 12 ? -1 : 0;
+  }
   function resumeSnap() {
     resumeFrame = 0;
     feed.classList.remove('stopping-fling');
   }
-  function releaseVertical() {
+  function releaseVertical({keepGlide = false} = {}) {
+    if (!keepGlide) stopGlide();
+    verticalTouch = risingStop = null;
     clearTimeout(verticalTimer);
     if (resumeFrame) { cancelAnimationFrame(resumeFrame); resumeSnap(); }
     verticalAnchor = settlingHit = null;
@@ -2878,7 +2934,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   function expireVertical() {
     clearTimeout(verticalTimer);
-    if (verticalAnchor && !fingerDown) verticalTimer = setTimeout(releaseVertical, GESTURE_GAP);
+    if (verticalAnchor && !fingerDown && !glide) verticalTimer = setTimeout(releaseVertical, GESTURE_GAP);
   }
   function verticalLimit(dy) {
     const target = dy > 0 ? verticalAnchor.nextElementSibling : verticalAnchor.previousElementSibling;
@@ -2886,12 +2942,21 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   feed.addEventListener('touchstart', ev => {
     stopRetreat();
-    const previous = verticalAnchor;
-    resetWheel();
-    if (ev.touches.length !== 1 || feedInputBlocked()) return;
+    const previous = verticalAnchor, stop = risingStop;
+    if (ev.touches.length !== 1 || feedInputBlocked()) return resetWheel();
+    resetWheel({keepGlide:true});
+    if (glide) feed.style.overflowY = '';
     fingerDown = true;
     if (flyLock) return;
     verticalAnchor = getCurrentFeedCard('.card');
+    const point = ev.touches[0], top = feed.scrollTop;
+    // A glide has a known destination. For native motion, only inherit an
+    // upward flick that is still advancing, never a drag that is returning.
+    const catching = stop?.card.isConnected && top >= stop.from - 1 && top > feedCardTop(previous) + 1 &&
+      (top < feedCardTop(stop.card) - 1 || reducedMotion?.matches);
+    verticalTouch = {id:point.identifier, x:point.clientX, y:point.clientY,
+      minY:point.clientY, maxY:point.clientY, time:performance.now(), moved:-Infinity,
+      arriving:glide?.card || (catching ? stop.card : null)};
     // The previous snap can cross halfway between contact and the first move.
     // Allow that handoff once, only to the card the new finger actually hit.
     if (previous && previous === verticalAnchor) {
@@ -2899,12 +2964,49 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (hit !== previous) settlingHit = hit;
     }
   }, {passive:true});
-  feed.addEventListener('touchmove', () => {
+  feed.addEventListener('touchmove', ev => {
+    const point = ev.touches[0];
+    if (verticalTouch && point?.identifier === verticalTouch.id) {
+      verticalTouch.minY = Math.min(verticalTouch.minY, point.clientY);
+      verticalTouch.maxY = Math.max(verticalTouch.maxY, point.clientY);
+      verticalTouch.moved = performance.now();
+      if (glide?.frame && Math.abs(point.clientY - verticalTouch.y) > 10) {
+        cancelAnimationFrame(glide.frame);
+        glide.frame = 0;
+      }
+      if (!glide && verticalTouch.arriving && flickDirection(verticalTouch, point, verticalTouch.moved) > 0) {
+        // Disarm the old snap before lift. Keep the drag itself native.
+        feed.style.scrollSnapType = 'none';
+        glide = {frame:0};
+      }
+    }
     if (!settlingHit) return;
     if (settlingHit === getCurrentFeedCard('.card')) verticalAnchor = settlingHit;
     settlingHit = null;
   }, {passive:true});
-  feed.addEventListener('touchend', () => { fingerDown = false; expireVertical(); }, {passive:true});
+  feed.addEventListener('touchend', ev => {
+    fingerDown = false;
+    const start = verticalTouch, point = ev.changedTouches?.[0], now = performance.now();
+    verticalTouch = null;
+    const direction = start && point && point.identifier === start.id && !ev.touches.length &&
+      verticalAnchor?.isConnected && !feedMotionLocked && !feedInputBlocked() && flickDirection(start, point, now);
+    if (direction > 0) {
+      // A short second flick may cross halfway after its first move. Only
+      // the previous destination can take over, at most once per release.
+      if (start.arriving && start.arriving === getCurrentFeedCard('.card')) verticalAnchor = start.arriving;
+      const next = verticalAnchor.nextElementSibling;
+      if (next) {
+        risingStop = {card:next, from:feed.scrollTop};
+        if (start.arriving === verticalAnchor) glideTo(next);
+      }
+    } else if (direction < 0 && glide && start.arriving === verticalAnchor) {
+      // While snapping is suspended, a new flick back still gets one stop.
+      glideTo(verticalAnchor.previousElementSibling);
+    }
+    // A held or reversed drag settles on the nearest card.
+    if (glide && !glide.frame) glideTo(getCurrentFeedCard('.card'));
+    expireVertical();
+  }, {passive:true});
   feed.addEventListener('touchcancel', releaseVertical, {passive:true});
   feed.addEventListener('scroll', () => {
     if (!verticalAnchor) return;
@@ -2928,8 +3030,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // Wheel events cover trackpads, including laptops with touchscreens.
   // The momentum tail belongs to the same gesture on either axis.
   let wheelLast = -Infinity, wheelX = 0, wheelY = 0, wheelAxis = '', wheelUsed = false;
-  function resetWheel() {
-    releaseVertical();
+  function resetWheel(options) {
+    releaseVertical(options);
     wheelLast = -Infinity; wheelX = wheelY = 0; wheelAxis = ''; wheelUsed = false;
   }
   window.addEventListener('feed-reset', resetWheel);

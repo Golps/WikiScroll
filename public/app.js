@@ -2687,7 +2687,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 //          moves to the next card's exact offset in the same frame the
 //          animations are removed, so re-enabling scroll-snap never causes a
 //          correction jump. The flight starts from your exact drag position
-//          and its ease-out launches faster than finger speed.
+//          and eases both cards into their final positions together.
 (function() {
   const feed = document.getElementById('feed');
   const HAS_TOUCH = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
@@ -2993,11 +2993,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const startScroll = feed.scrollTop;
     const endScroll = feedCardTop(nextCard);
 
-    // Bring the next article into reach before another quick touch. Keep the
-    // same easing and visibility threshold for both saves and skips.
+    // Give both touch directions a consistent rise and a longer soft landing.
+    // The visible-card handoff below remains independent of the finish time.
+    const ease = fromTouch ? 'cubic-bezier(.24,.6,.18,1)' : EASE_OUT;
     const absVel = Math.abs(vel || 0);
     const dur = reducedMotion?.matches ? 0.01
-      : fromTouch ? Math.max(0.12, 0.16 - absVel * 0.02)
+      : fromTouch ? 0.2
       : Math.max(0.26, Math.min(0.46, 0.46 - absVel * 0.10));
 
     // Even a short touch flick shows its stamp as it leaves. Keep the wind-up
@@ -3040,10 +3041,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // Phase 2 — the flight: card X and the next card's rise on one curve.
     const fly = hold
       ? [{transform: at(startX, 0), easing: EASE_OUT}, {transform: at(windX, 0), offset: holdMs / total, easing: EASE_OUT}, {transform: at(endX, -rise)}]
-      : [{transform: at(startX, 0), easing: EASE_OUT}, {transform: at(endX, -rise)}];
+      : [{transform: at(startX, 0), easing: ease}, {transform: at(endX, -rise)}];
     const lift = hold
       ? [{transform: 'translate3d(0,0,0)'}, {transform: 'translate3d(0,0,0)', offset: holdMs / total, easing: EASE_OUT}, {transform: `translate3d(0,${-rise}px,0)`}]
-      : [{transform: 'translate3d(0,0,0)', easing: EASE_OUT}, {transform: `translate3d(0,${-rise}px,0)`}];
+      : [{transform: 'translate3d(0,0,0)', easing: ease}, {transform: `translate3d(0,${-rise}px,0)`}];
     flightAnims = [animate(card, fly, timing), animate(nextCard, lift, timing)];
     if (stamp && hold) {
       flightAnims.push(animate(stamp, [
@@ -3054,6 +3055,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     flightAnims = flightAnims.filter(Boolean);
 
     const t0 = performance.now();
+    // Start both compositor animations on release, without waiting for a
+    // pending animation frame before the next card starts becoming visible.
+    if (fromTouch) for (const anim of flightAnims) anim.startTime = t0;
     function land() {
       // Move to the exact offset in the same frame the transforms come off.
       feed.scrollTop = feedCardTop(nextCard);

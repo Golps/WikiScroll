@@ -306,7 +306,11 @@ test('fast touch flicks hand off after both saves and skips without a stamp dela
     const lift = anims.at(-1);
     assert.equal(lift.el, h.cards[i + 1]);
     assert.equal(lift.frames.length, 2, 'the next card starts rising immediately');
-    assert.ok(lift.options.duration > 0 && lift.options.duration <= 180);
+    const fly = anims.at(-2);
+    assert.equal(lift.options.duration, 200, 'use the same longer landing on fast saves and skips');
+    assert.ok(Number.isFinite(lift.startTime));
+    assert.equal(lift.startTime, fly.startTime);
+    assert.equal(lift.frames[0].easing, fly.frames[0].easing);
     h.step(90);
   }
   h.step(); h.step();

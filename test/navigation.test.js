@@ -292,6 +292,28 @@ test('fresh swipes can take over the visible destination of a touch skip', () =>
   assert.equal(h.refreshes, 0);
 });
 
+test('fast touch flicks hand off after both saves and skips without a stamp delay', () => {
+  const anims = [], h = harness(6, 700, anims);
+  for (const [i, dir] of [...'RRLLR'].entries()) {
+    const card = h.cards[i], touch = finger(h, card);
+    if (i) card.visualTop = 70;
+    touch('start');
+    assert.equal(h.current(), card.dataset.id);
+    const x = dir === 'R' ? 270 : 170; // 50 px, fast enough to commit
+    h.step(40); touch('move', x); touch('end', x);
+    const lift = anims.at(-1);
+    assert.equal(lift.el, h.cards[i + 1]);
+    assert.equal(lift.frames.length, 2, 'the next card starts rising immediately');
+    assert.ok(lift.options.duration > 0 && lift.options.duration <= 180);
+    h.step(90);
+  }
+  h.step(); h.step();
+  assert.equal(h.current(), 'w6');
+  assert.deepEqual(h.likes, ['w1', 'w2', 'w5']);
+  assert.equal(h.refreshes, 0);
+  assert.equal(h.pendingFrames, 0);
+});
+
 test('the previous landing and its watchdog cannot release a new drag', () => {
   for (const end of ['cancel', 'skip', 'save']) {
     const anims = [], h = harness(4, 700, anims);
@@ -300,7 +322,7 @@ test('the previous landing and its watchdog cannot release a new drag', () => {
     h.feed.animate = (frames, {duration}) => { rise = {frames, duration}; };
     const first = finger(h, a), second = finger(h, b);
     first('start'); first('move', 70); first('end', 70);
-    h.step(180);
+    h.step(80);
     b.visualTop = 75;
     const x = end === 'save' ? 365 : 75;
     second('start'); second('move', x);
@@ -334,7 +356,7 @@ test('do not transfer a skip to an early, stale, obscured or unrelated touch', (
     const first = finger(h, a);
     if (why === 'keyboard') h.key('ArrowLeft');
     else { first('start'); first('move', 60); first('end', 60); }
-    h.step(160);
+    h.step(80);
     b.visualTop = why === 'early' ? 141 : 0;
     if (why === 'changed') b.dataset.id = 'w22';
     if (why === 'blocked') h.overlay('burgerMenu');
@@ -370,7 +392,7 @@ test('a different finger or replacement article cannot complete a swipe', () => 
   for (const action of ['move', 'end', 'article', 'resize', 'source']) {
     const h = harness(4), a = finger(h), b = finger(h, h.cards[1]);
     a('start'); a('move', 60); a('end', 60);
-    h.step(180); h.cards[1].visualTop = 50;
+    h.step(80); h.cards[1].visualTop = 50;
     b('start'); b('move', 365);
     if (action === 'move') b('move', 370, 310, 2);
     if (action === 'article') h.cards[1].dataset.id = 'w3';
@@ -388,7 +410,7 @@ test('the landing scroll preserves two intentional taps on B, but a user scroll 
   for (const scroll of [0, 4]) {
     const h = harness(4), a = finger(h), b = finger(h, h.cards[1]);
     a('start'); a('move', 60); a('end', 60);
-    h.step(180); h.cards[1].visualTop = 4;
+    h.step(80); h.cards[1].visualTop = 4;
     b('start'); b('end');
     h.feed.scrollTop += scroll;
     h.dispatch('feed', 'scroll');
@@ -403,7 +425,7 @@ test('a photo tap keeps its target while a swipe starting there can take over', 
     const h = harness(4), a = finger(h), b = h.cards[1];
     const photo = finger(h, b, '[data-image-inspect]');
     a('start'); a('move', 60); a('end', 60);
-    h.step(180); b.visualTop = gesture === 'early' ? 200 : 45;
+    h.step(80); b.visualTop = gesture === 'early' ? 200 : 45;
     photo('start'); photo('move', 214);
     assert.equal(h.feed.scrollTop, 0, 'keep native image activation in place');
     b.visualTop = 15;
@@ -655,6 +677,38 @@ test('lost mouse release and disabling Ambient cancel the drag without saving or
  }
 });
 
+
+test('a delayed touch save hands off only after confirmation on the same idle card', async () => {
+  for (const state of ['confirmed', 'failed', 'new touch', 'new feed', 'other article']) {
+    const anims = [], h = harness(3, 700, anims), [a, b] = h.cards;
+    const write = Promise.withResolvers();
+    h.context.toggleLike = id => write.promise.then(ok => {
+      if (ok) h.context.liked.set(id, {});
+      return ok;
+    });
+    const first = finger(h, a);
+    first('start'); first('move', 360); first('end', 360);
+    h.step(500);
+    assert.equal(anims.length, 0);
+    if (state === 'new touch') first('start');
+    if (state === 'new feed') h.context.fillGeneration++;
+    if (state === 'other article') { a.dataset.id = 'w3'; h.context.liked.set('w3', {}); }
+    write.resolve(state !== 'failed');
+    await new Promise(resolve => setImmediate(resolve));
+    if (state !== 'confirmed') {
+      assert.equal(anims.length, 0, state);
+      continue;
+    }
+    assert.equal(anims.length, 2);
+    assert.equal(anims[1].frames.length, 2);
+    h.step(90); b.visualTop = 70;
+    const next = finger(h, b);
+    next('start'); next('move', 60); next('end', 60);
+    h.step(); h.step();
+    assert.equal(h.current(), 'w3');
+    assert.deepEqual([...h.context.liked.keys()], ['w1']);
+  }
+});
 
 test('a failed fallback save leaves the current card ready to retry', async()=>{
   const h = harness(3);

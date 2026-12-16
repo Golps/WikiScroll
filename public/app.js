@@ -2904,6 +2904,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const catchUp = Math.max(0, Math.min(1, (distance / feed.clientHeight - .9) / .2));
     const rate = 3.8 + 1.8 * catchUp;
     const end = Math.exp(-rate);
+    // Old native momentum can still pull the page back mid-glide. A new
+    // touch restores scrolling immediately, even before this glide ends.
     feed.style.scrollSnapType = 'none';
     feed.style.overflowY = 'hidden';
     if (instant) feed.scrollTop = destination;
@@ -2919,8 +2921,6 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         expireVertical();
         return;
       }
-      // Once the old momentum is gone, leave the scroller available for hit testing.
-      if (!instant && elapsed >= 45 && feed.style.overflowY) feed.style.overflowY = '';
       const remaining = instant ? 0 : (Math.exp(-rate * elapsed / duration) - end) / (1 - end);
       const y = top - distance * remaining;
       // The compositor can be ahead of the last scroll event at release.
@@ -2932,11 +2932,17 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   const FLICK_PAUSE = 120;
   function flickDirection(start, point, now) {
     const dy = start.y - point.clientY, travel = Math.abs(dy);
-    // A repeat may be short, or begin with a pause while catching the page.
-    // Check the moving part, keeping the same minimum travel and end guards.
     const grab = start.grab;
-    const repeat = grab && dy >= Math.min(60, feed.clientHeight * .15) &&
-      (start.moved - start.time <= 240 || grab.y - point.clientY > Math.max(42, (start.moved - grab.time) * .55));
+    let repeat = false;
+    if (grab && dy > 0) {
+      const elapsed = start.moved - start.time, distance = Math.min(60, feed.clientHeight * .15);
+      // On the visible incoming card, scale the first 60px to the time
+      // actually spent moving. Beyond 240ms require the usual flick speed.
+      const required = elapsed <= 240 ? distance * elapsed / 240 : distance + (elapsed - 240) * .55;
+      const continuous = start.caught && grab.time - start.time < FLICK_PAUSE && dy >= required;
+      const resumed = grab.y - point.clientY > Math.max(42, (start.moved - grab.time) * .55);
+      repeat = continuous || (dy >= distance && (elapsed <= 240 || resumed));
+    }
     if (travel <= 42 || travel <= Math.abs(start.x - point.clientX) * 1.4 ||
         (!repeat && travel <= (now - start.time) * .55) || now - start.moved >= FLICK_PAUSE) return 0;
     // A pause or reversal before lift cancels the flick.
@@ -2983,15 +2989,14 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const catching = stop?.card.isConnected && top >= stop.from - 1 && top > feedCardTop(previous) + 1 &&
       top <= feedCardTop(stop.card) + 1 && (!stop.slow || (verticalAnchor === stop.card && top > stop.from + 1));
     const arriving = glide?.card || (catching ? stop.card : null);
+    const hit = ev.target.closest('.card');
     verticalTouch = {id:point.identifier, x:point.clientX, y:point.clientY,
+      caught:arriving === stop?.card && arriving === verticalAnchor && hit === arriving,
       minY:point.clientY, maxY:point.clientY, time:performance.now(), moved:-Infinity,
       arriving, offset:arriving ? top - feedCardTop(arriving) : 0};
     // The previous snap can cross halfway between contact and the first move.
     // Allow that handoff once, only to the card the new finger actually hit.
-    if (previous && previous === verticalAnchor) {
-      const hit = ev.target.closest('.card');
-      if (hit !== previous) settlingHit = hit;
-    }
+    if (previous && previous === verticalAnchor && hit !== previous) settlingHit = hit;
   }, {passive:true});
   feed.addEventListener('touchmove', ev => {
     const point = ev.touches[0];
@@ -3000,13 +3005,16 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       start.minY = Math.min(start.minY, point.clientY);
       start.maxY = Math.max(start.maxY, point.clientY);
       const now = performance.now();
-      // A pause ends the previous flick. Measure any fresh flick from the
-      // first sample after the pause without moving the original drag anchor.
-      if (start.grab && now - start.moved >= FLICK_PAUSE) {
-        start.grab.time = now;
-        start.grab.y = point.clientY;
+      // A held thumb can jitter. Still follow every pixel, but only real
+      // movement restarts the flick clock after a pause.
+      if (!start.grab || Math.abs(point.clientY - start.motionY) > 3) {
+        if (start.grab && now - start.moved >= FLICK_PAUSE) {
+          start.grab.time = now;
+          start.grab.y = point.clientY;
+        }
+        start.motionY = point.clientY;
+        start.moved = now;
       }
-      start.moved = now;
       const card = start.arriving, dy = start.y - point.clientY;
       // Some browsers spend a new pan stopping the previous snap. Only take
       // over an upward regrab. Ordinary vertical swipes stay native.
@@ -3417,8 +3425,22 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (tap && Math.hypot(dx, dy) > 10) clearTaps();
     if (!swiping) {
       if (Math.abs(dy)>Math.abs(dx)+8) { clearTimeout(lpTimer); touchCard=null; return; }
-      if (Math.abs(dx)>10) { swiping=true; clearTimeout(lpTimer); if (swipeEnabled) dragStart(touchCard, true); }
-      else return;
+      if (Math.abs(dx) <= 10) return;
+      clearTimeout(lpTimer);
+      // Leave a diagonal start undecided until one axis clearly leads.
+      if (dy < 0 && Math.abs(dx) <= -dy + 10) {
+        velPush(ev.touches[0].clientX);
+        if (swipeEnabled && ev.cancelable) {
+          ev.preventDefault();
+          // Cancelling a move can also cancel native scrolling. A settled
+          // card can use the same drag path if the next move goes up.
+          if (verticalTouch && !verticalTouch.arriving && touchCard === verticalAnchor &&
+              Math.abs(feed.scrollTop - feedCardTop(touchCard)) <= 1) verticalTouch.arriving = touchCard;
+        }
+        return;
+      }
+      swiping=true;
+      if (swipeEnabled) dragStart(touchCard, true);
     }
     velPush(ev.touches[0].clientX);
     if (swipeEnabled && ev.cancelable) { dragMove(dx); ev.preventDefault(); }

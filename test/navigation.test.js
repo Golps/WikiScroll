@@ -799,6 +799,108 @@ test('a second upward drag moves the rising card under the finger before release
   }
 });
 
+test('a curved upward flick can catch a nearly settled card without saving or skipping sideways', () => {
+  for (const sign of [-1, 1]) for (const top of [450, 590, 600, 0]) {
+    const h = harness(5, 600);
+    if (top) { startUp(h); h.feed.scrollTop = top; }
+    const touch = finger(h, h.cards[top ? 1 : 0]);
+    touch('start', 200, 500);
+    h.step(35); touch('move', 200 + sign * 13, 483);
+    assert.equal(vm.runInContext('feedMotionLocked', h.context), false);
+    h.step(45); touch('move', 200 + sign * 36, 430);
+    h.step(60); touch('move', 200 + sign * 97, 320);
+    assert.equal(h.feed.scrollTop, top + 180);
+    touch('end', 200 + sign * 97, 320);
+    h.step(110);
+    assert.equal(h.feed.style.overflowY, 'hidden', 'native momentum stays suspended through the glide');
+    h.step(850);
+    assert.equal(h.current(), top ? 'w3' : 'w2');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a diagonal start still allows an intentional save or skip', () => {
+  for (const sign of [-1, 1]) {
+    const h = harness(5, 600);
+    startUp(h); h.feed.scrollTop = 600;
+    const touch = finger(h, h.cards[1]);
+    touch('start', 200, 500);
+    h.step(30); touch('move', 200 + sign * 13, 483);
+    h.step(45); touch('move', 200 + sign * 70, 479);
+    h.step(50); touch('move', 200 + sign * 137, 466);
+    touch('end', 200 + sign * 137, 466);
+    h.step(900); h.step(20);
+    assert.equal(h.current(), 'w3');
+    assert.deepEqual(h.likes, sign > 0 ? ['w2'] : []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('short and longer continuous flicks work on either side of the old release cutoffs', () => {
+  for (const [distance, duration, advance] of [
+    [46, 125, true], [57, 190, true], [60, 240, true], [98, 250, true], [152, 310, true],
+    [42, 105, false], [58, 330, false], [98, 490, false],
+  ]) {
+    const h = harness(5, 600);
+    startUp(h); h.feed.scrollTop = 585;
+    const touch = finger(h, h.cards[1]);
+    touch('start', 200, 500);
+    for (let i = 1; i <= 5; i++) {
+      h.step(duration / 5);
+      touch('move', 200, 500 - distance * i / 5);
+    }
+    touch('end', 200, 500 - distance);
+    h.step(850);
+    assert.equal(h.feed.scrollTop, advance ? 1200 : 600, distance + 'px in ' + duration + 'ms');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('ambiguous moves still count toward the release speed of a sideways swipe', () => {
+  for (const sign of [-1, 1]) for (const fast of [false, true]) {
+    const h = harness(4), touch = finger(h);
+    const path = fast
+      ? [[13,17],[15,19],[16,20],[17,21],[18,22],[19,23],[45,25],[72,27]]
+      : [[18,14],[37,30],[44,36],[48,39],[50,41],[55,42]];
+    touch('start', 200, 500);
+    for (const [dx, up] of path) {
+      h.step(fast ? 20 : 16); touch('move', 200 + sign * dx, 500 - up);
+    }
+    const [dx, up] = path.at(-1);
+    touch('end', 200 + sign * dx, 500 - up);
+    h.step(900); h.step(20);
+    assert.equal(h.current(), fast ? 'w2' : 'w1');
+    assert.deepEqual(h.likes, fast && sign > 0 ? ['w1'] : []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('holding with slight jitter, dragging slowly or touching the departing card never earns another stop', () => {
+  for (const [top, path] of [
+    [585, [[35,25],[65,60],[90,83],[175,82],[255,83],[330,83]]],
+    [585, [[20,55],[75,54],[155,55],[215,54]]],
+    [585, Array.from({length:20}, (_, i) => [(i+1)*40, (i+1)*10.5])],
+    [275, [[50,15],[95,30],[145,45]]],
+  ]) {
+    const h = harness(5, 600);
+    startUp(h); h.feed.scrollTop = top;
+    const touch = finger(h, h.cards[top < 300 ? 0 : 1]);
+    touch('start', 200, 295);
+    let last = 0;
+    for (const [time, up] of path) {
+      h.step(time - last); touch('move', 200 + time % 2, 295 - up);
+      last = time;
+    }
+    touch('end', 200, 295 - path.at(-1)[1]);
+    h.step(900);
+    assert.equal(h.feed.scrollTop, 600, JSON.stringify(path.at(-1)));
+    assert.deepEqual(h.likes, []);
+  }
+});
+
 test('a held regrab owns the offset until the finger moves again', () => {
   const h = harness(8, 600);
   startUp(h);

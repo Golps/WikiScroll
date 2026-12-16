@@ -218,6 +218,25 @@ test('two completed taps on the same card save once, even with a little finger j
   assert.equal(h.current(), 'w1');
 });
 
+test('a delayed double-tap removal only confirms on the original visible card after success', async () => {
+  for (const state of ['confirmed', 'failed', 'scrolled', 'replaced', 'overlay']) {
+    const h = harness(3), touch = finger(h), write = Promise.withResolvers(), icons = [];
+    h.context.liked.set('w1', {});
+    h.context.toggleLike = id => write.promise.then(ok => ok && h.context.liked.delete(id));
+    h.context.uiIcon = name => name;
+    h.context.document.body.appendChild = icon => icons.push(icon.className);
+    touch('start'); touch('end'); h.step(100); touch('start'); touch('end');
+    assert.deepEqual(icons, []);
+    if (state === 'scrolled') h.feed.scrollTop = h.feed.clientHeight;
+    if (state === 'replaced') h.cards[0].dataset.id = 'w3';
+    if (state === 'overlay') h.overlay('burgerMenu');
+    write.resolve(state !== 'failed');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.context.liked.has('w1'), state === 'failed', state);
+    assert.deepEqual(icons, state === 'confirmed' ? ['heart unsaved'] : [], state);
+  }
+});
+
 test('tap timing and distance limits still apply, and a flight ignores touches', () => {
   for (const [delay, x] of [[340, 220], [180, 260]]) {
     const h = harness(3), touch = finger(h);
@@ -741,7 +760,126 @@ test('native touch momentum in either direction cannot run through a second snap
   }
 });
 
-test('a second flick can start on a settling neighbour only if that card is current by the first move', () => {
+function startUp(h) {
+  const first = finger(h);
+  first('start', 200, 500); h.step(70);
+  first('move', 200, 310);
+  h.feed.scrollTop = 180; h.dispatch('feed', 'scroll');
+  first('end', 200, 310);
+  h.step(55);
+  h.feed.scrollTop = 280; h.dispatch('feed', 'scroll');
+}
+
+test('each fresh upward flick can take over a moving card before the snap finishes', () => {
+  const h = harness(9, 600);
+  startUp(h);
+  for (let i = 1; i < 5; i++) {
+    const touch = finger(h, h.cards[i]);
+    const top = h.feed.scrollTop;
+    touch('start', 200, 500, i);
+    assert.equal(h.feed.scrollTop, top, 'contact must not jump to a snap point');
+    h.step(20); touch('move', 200, 434, i);
+    h.feed.scrollTop = 600 * i - 65; h.dispatch('feed', 'scroll');
+    h.step(55); touch('move', 200, 275, i); touch('end', 200, 275, i);
+    h.step(120);
+    assert.ok(h.feed.scrollTop > 600 * i && h.feed.scrollTop < 600 * (i + 1));
+  }
+  h.step(800);
+  assert.equal(h.current(), 'w6');
+  assert.equal(h.feed.scrollTop, 3000);
+  assert.equal(h.feed.style.scrollSnapType, '');
+  assert.equal(h.feed.style.overflowY, '');
+  assert.deepEqual(h.likes, []);
+  assert.equal(h.refreshes, 0);
+});
+
+test('regrabbing a settling card needs a deliberate second flick and an available destination', () => {
+  for (const mode of ['tap', 'small', 'hold', 'reverse', 'cancel', 'pinch', 'tail', 'slow', 'returning']) {
+    const h = harness(mode === 'tail' ? 2 : 5, 600);
+    startUp(h);
+    if (mode === 'returning') h.feed.scrollTop = 123;
+    const next = finger(h, h.cards[1]);
+    next('start', 200, 500);
+    h.step(mode === 'slow' ? 550 : 55);
+    const y = mode === 'tap' ? 500 : mode === 'small' ? 484 : 280;
+    if (mode !== 'tap') next('move', 200, y);
+    h.feed.scrollTop = 435; h.dispatch('feed', 'scroll');
+    if (mode === 'hold') h.step(180);
+    if (mode === 'pinch') h.dispatch('feed', 'touchstart', {touches: [{}, {}]});
+    next(mode === 'cancel' ? 'cancel' : 'end', 200, mode === 'reverse' ? 370 : y);
+    h.step(900);
+    assert.ok(h.feed.scrollTop <= 600, mode);
+    assert.equal(h.current(), 'w2', mode);
+    assert.deepEqual(h.likes, [], mode);
+  }
+});
+
+test('a fresh flick back interrupts the rise, even after a delayed animation frame', () => {
+  const h = harness(6, 600);
+  startUp(h);
+  const up = finger(h, h.cards[1]);
+  up('start', 200, 500); h.step(55); up('move', 200, 300);
+  h.feed.scrollTop = 495; h.dispatch('feed', 'scroll');
+  up('end', 200, 300); h.step(120);
+  const top = h.feed.scrollTop;
+  h.tick(270); h.step(16);
+  assert.ok(h.feed.scrollTop > top && h.feed.scrollTop < 1200, 'a slow frame must not release the stop');
+  const back = finger(h, h.cards[2]);
+  back('start', 200, 200); h.step(55); back('move', 200, 340);
+  h.feed.scrollTop = 1030; h.dispatch('feed', 'scroll');
+  back('end', 200, 340); h.step(360);
+  assert.equal(h.current(), 'w2');
+  assert.ok(h.feed.scrollTop > 600 && h.feed.scrollTop < 700);
+  // Back on the second card, a new forward flick need not wait either.
+  up('start', 200, 500); h.step(50); up('move', 200, 365);
+  h.feed.scrollTop = 780; h.dispatch('feed', 'scroll');
+  up('end', 200, 365); h.step(800);
+  assert.equal(h.current(), 'w3');
+  assert.equal(h.feed.scrollTop, 1200);
+  assert.deepEqual(h.likes, []);
+  assert.equal(h.refreshes, 0);
+});
+
+test('trimming old cards during a paused rise preserves its exact destination', () => {
+  const h = harness(24, 600);
+  const origin = 14 * 600;
+  h.feed.scrollTop = origin;
+  const first = finger(h, h.cards[14]), next = finger(h, h.cards[15]);
+  first('start', 200, 500); h.step(70); first('move', 200, 310);
+  h.feed.scrollTop = origin + 180; first('end', 200, 310);
+  h.step(55); h.feed.scrollTop = origin + 390;
+  next('start', 200, 500); h.step(55); next('move', 200, 300);
+  h.feed.scrollTop = origin + 545; next('end', 200, 300);
+  h.step(180); h.dispatch('feed', 'scroll');
+  h.tick(450); // The old-card timer can fire while animation frames are paused.
+  assert.ok(h.cards.length < 24);
+  h.step(400);
+  assert.equal(h.current(), 'w17');
+  assert.equal(h.feed.scrollTop, 12 * 600);
+});
+
+test('a cancelled vertical handoff cannot move a resized or replaced feed', () => {
+  for (const mode of ['reset', 'resize', 'cancel', 'key']) {
+    const h = harness(6, 600);
+    startUp(h);
+    const next = finger(h, h.cards[1]);
+    next('start', 200, 500); h.step(55); next('move', 200, 300);
+    h.feed.scrollTop = 495; h.dispatch('feed', 'scroll');
+    next('end', 200, 300); h.step(90);
+    assert.ok(h.feed.scrollTop > 600);
+    if (mode === 'reset') h.reset();
+    if (mode === 'resize') h.dispatch('window', 'resize');
+    if (mode === 'cancel') { next('start'); next('cancel'); }
+    if (mode === 'key') h.key('ArrowUp');
+    const top = h.feed.scrollTop;
+    h.step(900);
+    assert.equal(h.feed.scrollTop, top, mode);
+    assert.equal(h.feed.style.scrollSnapType, '', mode);
+    assert.equal(h.feed.style.overflowY, '', mode);
+  }
+});
+
+test('after a slow drag only the neighbour current by the first move can take over', () => {
   for (const sign of [-1, 1]) {
     for (const mode of ['handoff','original','late','single']) {
       const h = harness(8, 600);
@@ -749,7 +887,7 @@ test('a second flick can start on a settling neighbour only if that card is curr
       at(0);
       if (mode !== 'single') {
         const first = finger(h, h.cards[3]);
-        first('start'); first('move', 220, 310 - sign * 160);
+        first('start'); h.step(380); first('move', 220, 310 - sign * 160);
         at(240);
         first('end', 220, 310 - sign * 160);
         at(294);

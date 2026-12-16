@@ -66,6 +66,7 @@ body.light .ws-icon[data-ui-icon="check"] { --ui-icon-color:#3c7757; }
 .topic-chip .ws-icon,.btopic .ws-icon { width:18px; height:18px; }
 .empty-ico .ws-icon,.err-ico .ws-icon { width:1em; height:1em; }
 .heart .ws-icon { width:64px; height:64px; filter:drop-shadow(0 2px 12px #0005); }
+body.how .heart .ws-icon { color:var(--voyage); }
 .hi-time .ws-icon { width:14px; height:14px; margin-inline-end:3px; }
 .map-loading-text,.ambient-label { display:flex; align-items:center; justify-content:center; gap:8px; }
 .language-code { font-size:11px; font-weight:650; letter-spacing:.04em; color:var(--muted); min-width:24px; display:inline-block; }

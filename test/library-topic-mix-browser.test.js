@@ -222,7 +222,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   // A Save drag moves the outgoing card past the feed's right edge. Residual
   // horizontal scrolling must not carry the rising card left until landing.
   await send('Emulation.setTouchEmulationEnabled',{enabled:true});
-  const touch=(type,x)=>send('Input.dispatchTouchEvent',{type,touchPoints:x?[{x,y:480}]:[]});
+  const touch=(type,x,y=480)=>send('Input.dispatchTouchEvent',{type,touchPoints:x?[{x,y}]:[]});
   await run("const rising=getCurrentFeedCard().nextElementSibling");
   await touch('touchStart',80);
   await touch('touchMove',245);
@@ -234,6 +234,33 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   assert.equal(await eventually(()=>run('window.previewLeft'),Number.isFinite,'Horizontal scroll during drag'),0);
   await touch('touchEnd');
   await eventually(()=>run("!feedMotionLocked && getCurrentFeedCard()===rising"),Boolean,'One Save landing');
+  // The right swipe kept the first save. Double taps toggle only the next guide.
+  const tapY=await run("const titleBox=rising.querySelector('.art-title').getBoundingClientRect(); titleBox.y+titleBox.height/2");
+  for(const on of [true,false]){
+    for(let i=0;i<2;i++){await touch('touchStart',100,tapY);await touch('touchEnd');}
+    await eventually(()=>run(`(()=>{
+      const key=feedKey(rising.dataset.id), icons=document.querySelectorAll('.heart');
+      const green=getComputedStyle(rising.querySelector('.chip')).color;
+      return getCurrentFeedCard()===rising && liked.has(key)===${on} &&
+        rising.querySelector('.acts button').classList.contains('liked')===${on} &&
+        icons.length===1 && icons[0].classList.contains('unsaved')===${!on} &&
+        getComputedStyle(icons[0].querySelector('.ws-icon')).color===green &&
+        (${on} || getComputedStyle(icons[0],'::after').backgroundColor===green);
+    })()`),Boolean,on?'Double-tap save':'Double-tap unsave');
+  }
+  // Start each new upward flick while the previous guide is still rising.
+  await run("const guides=[...document.querySelectorAll('#feed .card[data-id]')].slice(1,5)");
+  for(let i=0;i<3;i++){
+    await touch('touchStart',195,636);
+    // Start with an unambiguous page turn before testing two short flicks.
+    const steps=i?[588,540,492]:[516,396,276,156];
+    for(const y of steps){await sleep(8);await touch('touchMove',195,y);}
+    await touch('touchEnd');
+    if(i<2)await eventually(()=>run(`guides[${i+1}].getBoundingClientRect().top`),y=>y>0&&y<380,'Moving guide '+(i+1));
+  }
+  await eventually(()=>run(`getCurrentFeedCard()===guides[3] && Math.abs(guides[3].getBoundingClientRect().top)<1 &&
+    getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Three flicks, three guides');
+  assert.deepEqual(await run("JSON.parse(localStorage.ws_liked).map(a=>a.id)"),[saved]);
   await send('Emulation.setTouchEmulationEnabled',{enabled:false});
   await send('Network.setBypassServiceWorker',{bypass:false});
   await run("navigator.serviceWorker.ready.then(()=>{window.shellReady=true});void 0");
@@ -241,7 +268,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   const setOffline=offline=>send('Network.emulateNetworkConditions',{offline,latency:0,downloadThroughput:0,uploadThroughput:0});
   await setOffline(true);
   await send('Page.reload');
-  await eventually(()=>run("!navigator.onLine && document.readyState==='complete' && typeof liked!=='undefined' && liked.has("+JSON.stringify(saved)+") && !!document.querySelector('link[rel=stylesheet]')?.sheet && typeof button==='undefined'"),Boolean,'Offline saved library and stylesheet',15000);
+  await eventually(()=>run("!navigator.onLine && document.readyState==='complete' && typeof liked!=='undefined' && liked.size===1 && liked.has("+JSON.stringify(saved)+") && !!document.querySelector('link[rel=stylesheet]')?.sheet && typeof button==='undefined'"),Boolean,'Offline saved library and stylesheet',15000);
   // Open and save a shared article using the installed shell on a phone.
   const shared=lang=>send('Page.navigate',{url:origin+'/?a=w123&lang='+lang});
   const article='#feed .card[data-id=w123]';

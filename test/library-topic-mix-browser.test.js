@@ -240,9 +240,12 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
     for(let i=0;i<2;i++){await touch('touchStart',100,tapY);await touch('touchEnd');}
     await eventually(()=>run(`(()=>{
       const key=feedKey(rising.dataset.id), icons=document.querySelectorAll('.heart');
+      const green=getComputedStyle(rising.querySelector('.chip')).color;
       return getCurrentFeedCard()===rising && liked.has(key)===${on} &&
         rising.querySelector('.acts button').classList.contains('liked')===${on} &&
-        icons.length===1 && icons[0].classList.contains('unsaved')===${!on};
+        icons.length===1 && icons[0].classList.contains('unsaved')===${!on} &&
+        getComputedStyle(icons[0].querySelector('.ws-icon')).color===green &&
+        (${on} || getComputedStyle(icons[0],'::after').backgroundColor===green);
     })()`),Boolean,on?'Double-tap save':'Double-tap unsave');
   }
   assert.deepEqual(await run("JSON.parse(localStorage.ws_liked).map(a=>a.id)"),[saved]);

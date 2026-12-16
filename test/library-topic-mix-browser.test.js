@@ -270,16 +270,22 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
       await sleep(55);
       assert.ok(Math.abs(await position()-atContact)<=1,'Card stays under the stationary finger');
     }
-    // Start with an unambiguous page turn before testing two short flicks.
-    const distances=i?[48,96,144]:[120,240,360,480];
-    for(const dy of distances){await sleep(8);await touch('touchMove',195,y0-dy);}
+    // On the last flick the thumb starts diagonally, then moves mostly up.
+    if(i===2){
+      for(const [dx,dy] of [[13,17],[36,70],[71,125],[97,180]]){
+        await sleep(16);await touch('touchMove',195+dx,y0-dy);
+        assert.equal(await run("feedMotionLocked"),false,'Upward flick must not take the sideways lock');
+      }
+    }else{
+      for(const dy of (i?[48,96,144]:[120,240,360,480])){await sleep(8);await touch('touchMove',195,y0-dy);}
+    }
     if(i>0)assert.ok(atContact-await position()>=140,'Next guide follows the drag before lift');
     if(i===1){
       assert.equal(await run("finishImageFallback(movingPhoto); movingPhoto.isConnected"),true,'Do not detach a live touch target');
     }
     await touch('touchEnd');
     if(i===1)assert.equal(await run("movingPhoto.isConnected"),false,'Retire the failed photo on lift');
-    if(i<2)await eventually(()=>run(`guides[${i+1}].getBoundingClientRect().top`),y=>y>0&&y<380,'Moving guide '+(i+1));
+    if(i<2)await eventually(()=>run(`guides[${i+1}].getBoundingClientRect().top`),y=>y>0&&y<(i===1?35:380),'Moving guide '+(i+1));
   }
   await eventually(()=>run(`getCurrentFeedCard()===guides[3] && Math.abs(guides[3].getBoundingClientRect().top)<1 &&
     getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Three flicks, three guides');

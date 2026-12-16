@@ -122,6 +122,15 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   catch(error){
     throw Error(error.message+'; '+JSON.stringify({exceptions, page:await run("({href:location.href,title:document.title,feed:document.querySelector('#feed')?.innerText?.slice(0,300),scripts:[...document.scripts].map(s=>s.getAttribute('src')).filter(Boolean),shards:window.wikiTestRequests,lang:document.querySelector('#langTxt')?.innerText})")}));
   }
+  // CSS snap-stop alone can still skip several articles in one wheel event.
+  await eventually(titles,x=>x?.length>=6,'Enough cards to detect an overshoot');
+  const [x,y,height]=await run(`(()=>{
+    const feed=document.querySelector('#feed');
+    feed.addEventListener('scrollend',()=>{window.wheelStop=feed.scrollTop;},{once:true});
+    return [innerWidth/2,innerHeight/2,feed.clientHeight];
+  })()`);
+  await send('Input.dispatchMouseEvent',{type:'mouseWheel',x,y,deltaX:0,deltaY:height*4});
+  assert.equal(await eventually(()=>run('window.wheelStop'),Number.isFinite,'Wheel snap'),height);
   await run("document.querySelector('#topicsBtn').click(); for(const key of ['arts','history','food'])document.querySelector('#topicSheet [data-tid='+key+']').click();document.querySelector('#topicClose').click();");
   await mix('es');
   await send('Page.reload');
@@ -226,7 +235,8 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   const point=await eventually(()=>run(`(()=>{
     const badge=document.querySelector('${article} button.today-badge');
     const rect=badge.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
-    return Number(getComputedStyle(badge).opacity)===1 && badge.contains(document.elementFromPoint(x,y)) && {x,y};
+    return badge.parentElement.matches('.chip') && rect.height>=44 && rect.bottom<=badge.closest('.panel').querySelector('.art-title').getBoundingClientRect().top+1 &&
+      Number(getComputedStyle(badge).opacity)===1 && badge.contains(document.elementFromPoint(x,y)) && {x,y};
   })()`),Boolean,'Visible and clickable anniversary badge');
   for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   assert.equal(await run("document.querySelector('#todayDialog[open] .today-explanation')?.textContent"),todayText);

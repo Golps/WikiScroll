@@ -159,10 +159,10 @@ function anniversaryBadge(lang, match, current = true) {
   const dialog = {querySelector: key => parts[key] ??= {}, showModal() { this.open = true; }};
   let badge;
   const card = {dataset: {id: 'w7'}, classList: {contains: () => false, add() {}},
-    querySelector: key => key === '.meta-row' ? {prepend(el) { badge = el; }} : null};
+    querySelector: key => key === '.chip' ? {append(el) { badge = el; }} : null};
   Object.assign(c, {articles: [article], match, URL, uiIcon: () => '', getCurrentFeedCard: () => current ? card : null,
     document: {getElementById: id => id === 'todayDialog' ? dialog : null,
-      createElement: tag => ({tag, querySelector: () => ({}), append() {},
+      createElement: tag => ({tag, querySelector: () => ({append() {}}),
         setAttribute(key, value) { this[key] = value; }, addEventListener(key, fn) { this[key] = fn; }})}});
   vm.runInContext(app.slice(app.indexOf('function articleLang('), app.indexOf('function wireId(')) +
     'todayInfo.matches.w7 = match;', c);

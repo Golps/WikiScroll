@@ -26,7 +26,7 @@ function harness(count, height = 700, anims = null) {
   const raf = new Map(), likes = [], timers = new Map();
   let timer = 0, refreshes = 0;
   const feed = {
-    style: {}, scrollTop: 0, clientHeight: height, offsetTop: 30, offsetParent: null,
+    style: {}, classList: classList(), scrollTop: 0, clientHeight: height, offsetTop: 30, offsetParent: null,
     getBoundingClientRect: () => ({top: 30}),
     querySelectorAll: () => cards,
     addEventListener: listen('feed'),
@@ -37,6 +37,8 @@ function harness(count, height = 700, anims = null) {
     const card = {
       ...element(), dataset: {id: 'w' + id}, offsetParent: feed,
       get offsetTop() { return cards.indexOf(this) * height; },
+      get previousElementSibling() { return cards[cards.indexOf(this) - 1]; },
+      get nextElementSibling() { return cards[cards.indexOf(this) + 1]; },
       getBoundingClientRect() { return {top: 30 + (this.visualTop ?? this.offsetTop - feed.scrollTop)}; },
       get isConnected() { return cards.includes(this); },
       querySelector: () => null,
@@ -304,7 +306,11 @@ test('fast touch flicks hand off after both saves and skips without a stamp dela
     const lift = anims.at(-1);
     assert.equal(lift.el, h.cards[i + 1]);
     assert.equal(lift.frames.length, 2, 'the next card starts rising immediately');
-    assert.ok(lift.options.duration > 0 && lift.options.duration <= 180);
+    const fly = anims.at(-2);
+    assert.equal(lift.options.duration, 200, 'use the same longer landing on fast saves and skips');
+    assert.ok(Number.isFinite(lift.startTime));
+    assert.equal(lift.startTime, fly.startTime);
+    assert.equal(lift.frames[0].easing, fly.frames[0].easing);
     h.step(90);
   }
   h.step(); h.step();
@@ -553,6 +559,136 @@ test('navigation uses actual card geometry when mobile viewport height differs',
   assert.equal(h.current(), 'w22');
 });
 
+
+test('one vertical wheel gesture can move only to the adjacent page, including its momentum', () => {
+  for (const sign of [-1, 1]) {
+    for (const [deltaMode, amount] of [[0, 3100], [1, 135], [2, 3]]) {
+      const h = harness(8);
+      h.feed.scrollTop = 3 * 700;
+      const scroll = delta => h.dispatch('feed', 'wheel', {deltaMode, deltaY: sign * delta});
+      assert.ok(scroll(amount).prevented);
+      assert.equal(h.current(), 'w' + (4 + sign));
+      for (let i = 0; i < 24; i++) {
+        h.tick(35);
+        assert.ok(scroll(amount / (i + 1)).prevented);
+        assert.equal(h.current(), 'w' + (4 + sign));
+      }
+      h.tick(260);
+      assert.ok(scroll(amount).prevented);
+      assert.equal(h.current(), 'w' + (4 + 2 * sign));
+      assert.deepEqual(h.likes, []);
+    }
+  }
+});
+
+test('small native wheel deltas keep their feel and a large final packet stops at the original neighbour', () => {
+  for (const swipe of [true, false]) {
+    const h = harness(6);
+    h.context.swipeEnabled = swipe;
+    for (const deltaY of [42, 172, 246]) {
+      assert.equal(h.dispatch('feed','wheel',{deltaY}).prevented, false);
+      h.feed.scrollTop += deltaY; // native scroll before the next packet
+      h.dispatch('feed','scroll');
+      h.tick(20);
+    }
+    assert.ok(h.dispatch('feed','wheel',{deltaY: 520}).prevented);
+    assert.equal(h.feed.scrollTop, 700);
+    assert.ok(h.dispatch('feed','wheel',{deltaY: 185}).prevented);
+    assert.equal(h.current(), 'w2');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('native touch momentum in either direction cannot run through a second snap point', () => {
+  for (const sign of [-1, 1]) {
+    const h = harness(8, 616);
+    h.feed.scrollTop = 3 * 616;
+    const touch = finger(h, h.cards[3]);
+    touch('start'); touch('move', 220, 310 - sign * 120);
+    h.feed.scrollTop += sign * 550;
+    h.dispatch('feed', 'scroll');
+    assert.equal(h.feed.scrollTop, 3 * 616 + sign * 550, 'ordinary scrolling stays native');
+    touch('end', 220, 310 - sign * 120);
+    for (const delta of [590, 604, 835]) {
+      h.tick(105);
+      h.feed.scrollTop = 3 * 616 + sign * delta;
+      h.dispatch('feed', 'scroll');
+    }
+    assert.equal(h.feed.scrollTop, (3 + sign) * 616);
+    assert.ok(h.feed.classList.contains('stopping-fling'));
+    h.step(16);
+    assert.ok(h.feed.classList.contains('stopping-fling'));
+    h.step(16);
+    assert.equal(h.feed.classList.contains('stopping-fling'), false);
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a second flick can start on a settling neighbour only if that card is current by the first move', () => {
+  for (const sign of [-1, 1]) {
+    for (const mode of ['handoff','original','late','single']) {
+      const h = harness(8, 600);
+      const at = px => { h.feed.scrollTop = 1800 + sign * px; h.dispatch('feed','scroll'); };
+      at(0);
+      if (mode !== 'single') {
+        const first = finger(h, h.cards[3]);
+        first('start'); first('move', 220, 310 - sign * 160);
+        at(240);
+        first('end', 220, 310 - sign * 160);
+        at(294);
+      }
+      const next = finger(h, h.cards[mode === 'original' ? 3 : 3 + sign]);
+      next('start');
+      if (mode !== 'late') at(320);
+      next('move', 220, 310 - sign * 40);
+      at(410);
+      next('move', 220, 310 - sign * 120); next('end', 220, 310 - sign * 120);
+      at(1430);
+      assert.equal(h.feed.scrollTop, 1800 + sign * (mode === 'handoff' ? 1200 : 600), mode);
+      assert.deepEqual(h.likes, []);
+    }
+  }
+});
+
+test('a new finger, keyboard action, resize or source change immediately releases a native stop', () => {
+  for (const next of ['touch', 'cancel', 'keyboard', 'reset', 'resize']) {
+    const h = harness(6);
+    const touch = finger(h);
+    touch('start'); touch('move', 220, 50); touch('end', 220, 50);
+    h.feed.scrollTop = 950; h.dispatch('feed', 'scroll');
+    assert.equal(h.feed.scrollTop, 700);
+    h.step(16);
+    if (next === 'touch' || next === 'cancel') {
+      const second = finger(h, h.cards[1]);
+      second('start');
+      if (next === 'cancel') second('cancel');
+      else { second('move', 220, 50); second('end', 220, 50); }
+    } else if (next === 'keyboard') h.key('ArrowDown');
+    else if (next === 'reset') h.reset();
+    else h.dispatch('window', 'resize');
+    assert.equal(h.feed.classList.contains('stopping-fling'), false, next);
+    h.step(32);
+    if (next !== 'reset' && next !== 'keyboard') h.feed.scrollTop = next === 'touch' ? 1400 : 2100;
+    h.dispatch('feed', 'scroll');
+    assert.equal(h.feed.scrollTop, next === 'reset' ? 0 : ['cancel', 'resize'].includes(next) ? 2100 : 1400, next);
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('non-cancelable wheel momentum is bounded and modified input remains native', () => {
+  const h = harness(6);
+  const e = h.dispatch('feed', 'wheel', {deltaY: 2450, cancelable: false});
+  assert.equal(e.prevented, false);
+  h.feed.scrollTop = 2450;
+  h.dispatch('feed', 'scroll');
+  assert.equal(h.feed.scrollTop, 700);
+  for (const key of ['ctrlKey','metaKey','altKey','shiftKey']) {
+    assert.equal(h.dispatch('feed', 'wheel', {deltaY: 3000, [key]: true}).prevented, false);
+  }
+  assert.equal(h.current(), 'w2');
+  assert.deepEqual(h.likes, []);
+});
 
 test('rightward natural trackpad swipe likes once despite a long momentum tail',()=>{
  const h=harness(5);

@@ -2929,22 +2929,27 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     glide = {card, frame:requestAnimationFrame(frame)};
   }
-  const FLICK_PAUSE = 120;
-  function flickDirection(start, point, now) {
+  const FLICK_WINDOW = 240, FLICK_PAUSE = 120;
+  const FLICK_TAIL = FLICK_PAUSE / 2, FLICK_SPEED = .55;
+  function flickDirection(start, point, now, fastFinish) {
     const dy = start.y - point.clientY, travel = Math.abs(dy);
     const grab = start.grab;
     let repeat = false;
-    if (grab && dy > 0) {
-      const elapsed = start.moved - start.time, distance = Math.min(60, feed.clientHeight * .15);
-      // On the visible incoming card, scale the first 60px to the time
-      // actually spent moving. Beyond 240ms require the usual flick speed.
-      const required = elapsed <= 240 ? distance * elapsed / 240 : distance + (elapsed - 240) * .55;
-      const continuous = start.caught && grab.time - start.time < FLICK_PAUSE && dy >= required;
-      const resumed = grab.y - point.clientY > Math.max(42, (start.moved - grab.time) * .55);
-      repeat = continuous || (dy >= distance && (elapsed <= 240 || resumed));
+    if (dy > 0 && (grab || fastFinish)) {
+      const elapsed = start.moved - start.time, distance = start.flickDistance;
+      // Use the same pace during a rise and from rest. Scale the first
+      // 60px to time spent moving, then require the usual flick speed.
+      const quick = elapsed <= FLICK_WINDOW;
+      const required = quick ? distance * elapsed / FLICK_WINDOW : distance + (elapsed - FLICK_WINDOW) * FLICK_SPEED;
+      const segment = start.restart || grab;
+      const continuous = fastFinish || (start.caught && segment.time - start.time < FLICK_PAUSE);
+      const resumed = segment && segment.y - point.clientY > Math.max(42, (start.moved - segment.time) * FLICK_SPEED);
+      // Travel before a hold cannot turn a small adjustment into a flick.
+      if (start.restart && !resumed) return 0;
+      repeat = (continuous && dy >= required) || (dy >= distance && (resumed || (grab && quick)));
     }
     if (travel <= 42 || travel <= Math.abs(start.x - point.clientX) * 1.4 ||
-        (!repeat && travel <= (now - start.time) * .55) || now - start.moved >= FLICK_PAUSE) return 0;
+        (!repeat && travel <= (now - start.time) * FLICK_SPEED) || now - start.moved >= FLICK_PAUSE) return 0;
     // A pause or reversal before lift cancels the flick.
     if (dy > 0) return point.clientY <= start.minY + 12 ? 1 : 0;
     return point.clientY >= start.maxY - 12 ? -1 : 0;
@@ -2991,6 +2996,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const arriving = glide?.card || (catching ? stop.card : null);
     const hit = ev.target.closest('.card');
     verticalTouch = {id:point.identifier, x:point.clientX, y:point.clientY,
+      flickDistance:Math.min(60, feed.clientHeight * .15),
       caught:arriving === stop?.card && arriving === verticalAnchor && hit === arriving,
       resting:!arriving && hit && hit === verticalAnchor && Math.abs(top - feedCardTop(hit)) <= 1,
       minY:point.clientY, maxY:point.clientY, time:ev.timeStamp ?? performance.now(), moved:-Infinity,
@@ -3010,16 +3016,23 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       // release. Check the last upward segment, ignoring stationary jitter.
       const up = (start.upY ?? start.y) - point.clientY;
       if (start.resting && up > 12) {
-        start.fastEnd = up > (now - (start.upTime ?? start.time)) * .55;
+        const dt = now - (start.upTime ?? start.time);
+        // Require real travel in the release window. After a pause the
+        // last sample must establish a fresh flick on its own.
+        start.fastEnd = up > dt * (dt < FLICK_PAUSE ? 12 / FLICK_TAIL : FLICK_SPEED);
         start.upY = point.clientY;
         start.upTime = now;
       }
       // A held thumb can jitter. Still follow every pixel, but only real
       // movement restarts the flick clock after a pause.
-      if (!start.grab || Math.abs(point.clientY - start.motionY) > 3) {
-        if (start.grab && now - start.moved >= FLICK_PAUSE) {
-          start.grab.time = now;
-          start.grab.y = point.clientY;
+      if (start.motionY == null || Math.abs(point.clientY - start.motionY) > 3) {
+        const gap = now - start.moved;
+        if (start.motionY != null && gap >= FLICK_PAUSE) {
+          // A short flick can be sampled sparsely. Only keep its earlier
+          // travel if the finger stayed on pace across the gap.
+          const onPace = now - start.time <= FLICK_WINDOW &&
+            start.motionY - point.clientY >= start.flickDistance * gap / FLICK_WINDOW;
+          if (!onPace) start.restart = {time:now, y:point.clientY};
         }
         start.motionY = point.clientY;
         start.moved = now;
@@ -3054,8 +3067,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     fingerDown = false;
     const start = verticalTouch, point = ev.changedTouches?.[0], now = ev.timeStamp ?? performance.now();
     verticalTouch = null;
+    const fastFinish = start?.fastEnd && now - start.upTime < FLICK_TAIL && point?.clientY <= start.minY + 3;
     const direction = start && point && point.identifier === start.id && !ev.touches.length &&
-      verticalAnchor?.isConnected && !feedMotionLocked && !feedInputBlocked() && flickDirection(start, point, now);
+      verticalAnchor?.isConnected && !feedMotionLocked && !feedInputBlocked() && flickDirection(start, point, now, fastFinish);
     // Even a slow first pan can launch a native snap. Remember its position
     // but require visible forward progress before a later touch can use it.
     const slow = !glide && direction === 0 && start.y - point.clientY > 42 && point.clientY <= start.minY + 12;
@@ -3067,9 +3081,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (next) {
         risingStop = {card:next, from:feed.scrollTop, slow};
         if (!slow && (start.arriving === verticalAnchor || start.grab)) glideTo(next);
-        else if (!slow && start.fastEnd && now - start.upTime < FLICK_PAUSE / 2 && point.clientY <= start.minY + 3) {
+        else if (!slow && fastFinish) {
           const distance = feed.scrollTop - feedCardTop(verticalAnchor);
-          if (distance > 42 && distance < feed.clientHeight / 2) risingStop.watch = {peak:distance, time:performance.now()};
+          if (distance > 0 && distance < feed.clientHeight / 2) risingStop.watch = {peak:distance, time:performance.now()};
         }
       }
     } else if (direction < 0 && glide && start.arriving === verticalAnchor) {

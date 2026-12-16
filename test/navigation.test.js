@@ -775,6 +775,51 @@ function nativeRelease(h, mode = '') {
   touch(mode === 'cancel' ? 'cancel' : 'end', 200, mode === 'reverse' ? 254 : 244, 1, lift);
 }
 
+// A straight drag starts native scrolling. A diagonal start can leave the
+// reader in control after it prevents the first ambiguous move.
+function settledDrag(drift, path, lift = 8) {
+  const h = harness(5, 844), touch = finger(h, h.cards[1]);
+  h.feed.scrollTop = 844;
+  touch('start', 200, 600, 4, 2000);
+  for (const [ms, up] of path) {
+    touch('move', 200 + drift, 600 - up, 4, 2000 + ms);
+    if (!drift) {
+      // Native scrolling can cover less ground than the finger.
+      h.feed.scrollTop = 844 + Math.max(0, up - 28);
+      h.dispatch('feed', 'scroll');
+    }
+  }
+  const [ms, up] = path.at(-1);
+  touch('end', 200 + drift, 600 - up, 4, 2000 + ms + lift);
+  if (!drift) {
+    h.feed.scrollTop -= 6;
+    h.dispatch('feed', 'scroll');
+    if (h.feed.style.scrollSnapType !== 'none') h.feed.scrollTop = 844;
+  }
+  h.step(900);
+  assert.deepEqual(h.likes, []);
+  assert.equal(h.feed.style.overflowY || '', '');
+  return h.feed.scrollTop;
+}
+
+test('a short upward flick works after settling, with or without a diagonal start', () => {
+  const path = [[25, 17], [60, 29], [98, 39], [151, 57]];
+  for (const drift of [0, 13]) {
+    assert.equal(settledDrag(drift, path), 1688, 'flick');
+    assert.equal(settledDrag(drift, path, 92), 844, 'hold');
+    assert.equal(settledDrag(drift, path.map(([t,y]) => [t * 2,y])), 844, 'slow');
+    assert.equal(settledDrag(drift, [...path.slice(0,3), [151, 42]]), 844, 'tiny');
+  }
+});
+
+test('a pause during a settled drag requires a fresh flick, even with thumb jitter', () => {
+  for (const drift of [0, 13]) for (const jitter of [[], [[160,106], [220,109]]]) {
+    const path = [[25,17], [50,56], [90,108], ...jitter, [280,122]];
+    assert.equal(settledDrag(drift, [...path, [334,136]]), 844, 'small adjustment');
+    assert.equal(settledDrag(drift, [...path, [334,193]]), 1688, 'new flick');
+  }
+});
+
 test('a fast native flick that starts sliding back can still reach its one adjacent stop', () => {
   for (const again of [false, true]) {
     const h = harness(5, 600);
@@ -940,6 +985,9 @@ test('ambiguous moves still count toward the release speed of a sideways swipe',
 test('holding with slight jitter, dragging slowly or touching the departing card never earns another stop', () => {
   for (const [top, path] of [
     [585, [[35,25],[65,60],[90,83],[175,82],[255,83],[330,83]]],
+    // The initial fast drag must not outweigh the small adjustment after a hold.
+    [585, [[25,17],[50,89],[90,178],[280,192],[334,208]]],
+    [585, [[20,60],[205,70],[230,85]]],
     [585, [[20,55],[75,54],[155,55],[215,54]]],
     [585, Array.from({length:20}, (_, i) => [(i+1)*40, (i+1)*10.5])],
     [275, [[50,15],[95,30],[145,45]]],

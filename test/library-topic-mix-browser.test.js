@@ -57,6 +57,12 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   let id=0;const pending=new Map(),exceptions=[];
   ws.addEventListener('message',({data})=>{
     const msg=JSON.parse(data);
+    if(msg.method==='Fetch.requestPaused'){
+      send('Fetch.fulfillRequest',{requestId:msg.params.requestId,responseCode:200,
+        responseHeaders:[{name:'Content-Type',value:'image/gif'}],
+        body:'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='}).catch(e=>exceptions.push(e.message));
+      return;
+    }
     if(msg.method==='Runtime.exceptionThrown')exceptions.push(msg.params.exceptionDetails.exception?.description||msg.params.exceptionDetails.text);
     if(!msg.id||!pending.has(msg.id))return;
     const {resolve,reject,timer}=pending.get(msg.id);pending.delete(msg.id);clearTimeout(timer);
@@ -73,6 +79,8 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   };
   await send('Runtime.enable');
   await send('Network.enable');
+  // Keep the travel photo available until its failure is triggered during a swipe.
+  await send('Fetch.enable',{patterns:[{urlPattern:'https://example.invalid/wiki-fixture.gif'}]});
   await send('Network.setBypassServiceWorker',{bypass:true});
   // Serve fixture shards inside a clean browser. No live API calls or writes.
   const todayText='The city opened its first public library on this date.';
@@ -251,7 +259,10 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   // Start each new upward flick while the previous guide is still rising.
   await run("const guides=[...document.querySelectorAll('#feed .card[data-id]')].slice(1,5)");
   for(let i=0;i<3;i++){
-    await touch('touchStart',195,636);
+    // Grab the moving picture itself. Its last retry can fail before lift.
+    const y0=i===1?await run(`const movingPhoto=guides[1].querySelector('.art-img');
+      const bounds=movingPhoto.getBoundingClientRect();Math.round(bounds.top+bounds.height*.35)`):636;
+    await touch('touchStart',195,y0);
     const position=()=>run(`guides[${i}].getBoundingClientRect().top`);
     const atContact=await position();
     if(i===2){
@@ -260,10 +271,14 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
       assert.ok(Math.abs(await position()-atContact)<=1,'Card stays under the stationary finger');
     }
     // Start with an unambiguous page turn before testing two short flicks.
-    const steps=i?[588,540,492]:[516,396,276,156];
-    for(const y of steps){await sleep(8);await touch('touchMove',195,y);}
+    const distances=i?[48,96,144]:[120,240,360,480];
+    for(const dy of distances){await sleep(8);await touch('touchMove',195,y0-dy);}
     if(i>0)assert.ok(atContact-await position()>=140,'Next guide follows the drag before lift');
+    if(i===1){
+      assert.equal(await run("finishImageFallback(movingPhoto); movingPhoto.isConnected"),true,'Do not detach a live touch target');
+    }
     await touch('touchEnd');
+    if(i===1)assert.equal(await run("movingPhoto.isConnected"),false,'Retire the failed photo on lift');
     if(i<2)await eventually(()=>run(`guides[${i+1}].getBoundingClientRect().top`),y=>y>0&&y<380,'Moving guide '+(i+1));
   }
   await eventually(()=>run(`getCurrentFeedCard()===guides[3] && Math.abs(guides[3].getBoundingClientRect().top)<1 &&

@@ -2693,7 +2693,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   const HAS_TOUCH = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
   const reducedMotion = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
   let flyLock = false, flightRaf = 0, flightCard = null, flightNext = null, flightAnims = [];
-  let claimSkip = null, remainingRise = null;
+  let claimLanding = null, remainingRise = null;
   const EASE_OUT = 'cubic-bezier(.33,1,.68,1)'; // easeOutCubic
   const animate = (el, frames, options) => typeof el?.animate === 'function' ? el.animate(frames, options) : null;
   function stopFlightAnims() {
@@ -2796,7 +2796,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
   }
   function releaseFlight(landed) {
-    claimSkip = null;
+    claimLanding = null;
     flightRaf = 0;
     flightCard = null;
     feed.style.scrollSnapType = '';
@@ -2873,21 +2873,23 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (end) feed.scrollTo({top: feedCardTop(end), behavior: reducedMotion?.matches ? 'instant' : 'smooth'});
       return;
     }
+    const generation = fillGeneration;
     // A right swipe confirms the save before letting this card go.
     if (dir > 0) {
-      const saved = saveArticle(articles.find(a => a.id === card.dataset.id));
+      const id = card.dataset.id;
+      const saved = saveArticle(articles.find(a => a.id === id));
       if (saved === false) { springBack(card); return; }
       if (saved?.then) {
         springBack(card);
         saved.then(ok => {
-          if (ok && !d && !flyLock && card.isConnected && card === curCard() &&
-              !feedInputBlocked() && liked.has(feedKey(card.dataset.id))) flyOff(card, dir, vel, 0);
+          if (ok && generation === fillGeneration && card.dataset.id === id &&
+              !d && !touchCard && !flyLock && card.isConnected && card === curCard() &&
+              !feedInputBlocked() && liked.has(feedKey(id))) flyOff(card, dir, vel, 0, fromTouch);
         });
         return;
       }
     }
     window.WSDiscoveryHint?.learned('swipe');
-    const generation = fillGeneration;
     flyLock = true;
     feedMotionLocked = true;
     flightCard = card;
@@ -2904,17 +2906,16 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const startScroll = feed.scrollTop;
     const endScroll = feedCardTop(nextCard);
 
-    // Exit speed scales with throw speed; ease-out launch always outruns the finger
+    // Bring the next article into reach before another quick touch. Keep the
+    // same easing and visibility threshold for both saves and skips.
     const absVel = Math.abs(vel || 0);
-    const dur = reducedMotion?.matches ? 0.01 : Math.max(0.26, Math.min(0.46, 0.46 - absVel * 0.10));
+    const dur = reducedMotion?.matches ? 0.01
+      : fromTouch ? Math.max(0.12, 0.16 - absVel * 0.02)
+      : Math.max(0.26, Math.min(0.46, 0.46 - absVel * 0.10));
 
-    // STAMP MOMENT — a fly that starts with little or no drag (keyboard
-    // arrows, micro-flicks) never showed its SAVE/SKIP stamp: the stamp
-    // appeared the same instant the card launched. Hold the card briefly
-    // with a small wind-up toward the exit while the stamp pops in, THEN
-    // fly. Drag-triggered swipes skip this — the stamp faded in under the
-    // finger already.
-    const hold = (reducedMotion?.matches || Math.abs(startX) >= 60) ? 0 : 0.22;
+    // Even a short touch flick shows its stamp as it leaves. Keep the wind-up
+    // for keyboard, wheel and short mouse gestures.
+    const hold = (fromTouch || reducedMotion?.matches || Math.abs(startX) >= 60) ? 0 : 0.22;
     const windX = hold ? dir * Math.max(Math.abs(startX), 28) : startX;
     const stampFrom = stamp ? (parseFloat(stamp.style.opacity) || 0) : 1;
     if (!hold && stamp) stamp.style.opacity = '1'; // drag path: instant full flash
@@ -2988,11 +2989,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     flightRaf = requestAnimationFrame(frame);
 
-    if (fromTouch && dir < 0) {
+    if (fromTouch) {
       const nextId = nextCard.dataset.id;
-      // A fresh touch must actually hit this skip's destination, with at least
+      // A fresh touch must actually hit this swipe's destination, with at least
       // four fifths of the card on screen. Never replay a touch from the old card.
-      claimSkip = (target, defer = false) => {
+      claimLanding = (target, defer = false) => {
         if (target !== nextCard || target.dataset.id !== nextId || generation !== fillGeneration ||
             !card.isConnected || !nextCard.isConnected) return false;
         const y = nextCard.getBoundingClientRect().top - feed.getBoundingClientRect().top;
@@ -3063,7 +3064,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // WebKit's click. Check eligibility now, then land only if the finger moves.
     const image = !!ev.target.closest('[data-image-inspect]');
     const handoff = flyLock;
-    if (handoff && (!swipeEnabled || !claimSkip?.(card, image))) return clearTaps();
+    if (handoff && (!swipeEnabled || !claimLanding?.(card, image))) return clearTaps();
     startX=ev.touches[0].clientX; startY=ev.touches[0].clientY;
     swiping=false; touchCard=card;
     touchId=ev.touches[0].identifier; touchArticle=card.dataset.id;
@@ -3081,7 +3082,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const dx=ev.touches[0].clientX-startX, dy=ev.touches[0].clientY-startY;
     if (flyLock) {
       if (Math.hypot(dx, dy) <= 8) return; // still an image tap
-      if (!claimSkip?.(touchCard)) return cancelTouch();
+      if (!claimLanding?.(touchCard)) return cancelTouch();
     }
     if (tap && Math.hypot(dx, dy) > 10) clearTaps();
     if (!swiping) {

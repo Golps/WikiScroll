@@ -252,9 +252,17 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await run("const guides=[...document.querySelectorAll('#feed .card[data-id]')].slice(1,5)");
   for(let i=0;i<3;i++){
     await touch('touchStart',195,636);
+    const position=()=>run(`guides[${i}].getBoundingClientRect().top`);
+    const atContact=await position();
+    if(i===2){
+      // The thumb must catch the second rise before starting its own drag.
+      await sleep(55);
+      assert.ok(Math.abs(await position()-atContact)<=1,'Card stays under the stationary finger');
+    }
     // Start with an unambiguous page turn before testing two short flicks.
     const steps=i?[588,540,492]:[516,396,276,156];
     for(const y of steps){await sleep(8);await touch('touchMove',195,y);}
+    if(i>0)assert.ok(atContact-await position()>=140,'Next guide follows the drag before lift');
     await touch('touchEnd');
     if(i<2)await eventually(()=>run(`guides[${i+1}].getBoundingClientRect().top`),y=>y>0&&y<380,'Moving guide '+(i+1));
   }

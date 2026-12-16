@@ -770,6 +770,110 @@ function startUp(h) {
   h.feed.scrollTop = 280; h.dispatch('feed', 'scroll');
 }
 
+test('a second upward drag moves the rising card under the finger before release', () => {
+  for (const progress of [280, 300, 450, 555, 600]) {
+    const h = harness(5, 600);
+    startUp(h);
+    h.feed.scrollTop = progress;
+    const second = finger(h, h.cards[1]);
+    second('start', 200, 500, 2);
+    assert.equal(h.feed.scrollTop, progress);
+    // No native scroll in response to the second touch. A browser may use
+    // that touch to stop the old snap instead of starting a new pan.
+    h.step(55); second('move', 201, 476, 2);
+    assert.equal(h.feed.scrollTop, progress + 24, 'follow the first upward move');
+    h.step(55); second('move', 202, 450, 2);
+    assert.equal(h.feed.scrollTop, progress + 50);
+    h.step(65); second('move', 201, 420, 2);
+    assert.equal(h.feed.scrollTop, progress + 80);
+    second('end', 201, 420, 2);
+    h.step(90);
+    assert.ok(h.feed.scrollTop > progress + 80 && h.feed.scrollTop < 1200);
+    h.step(850);
+    assert.equal(h.current(), 'w3');
+    assert.equal(h.feed.scrollTop, 1200);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a held regrab owns the offset until the finger moves again', () => {
+  const h = harness(8, 600);
+  startUp(h);
+  h.feed.scrollTop = 460;
+  const second = finger(h, h.cards[1]);
+  second('start', 200, 520); h.step(40); second('move', 200, 390); second('end', 200, 390);
+  h.step(195);
+  const top = h.feed.scrollTop;
+  assert.ok(top > 900 && top < 1200);
+  const third = finger(h, h.cards[2]);
+  third('start', 200, 510); h.step(65);
+  assert.equal(h.feed.scrollTop, top, 'contact stops the prior scripted rise');
+  third('move', 200, 468);
+  const grabbed = h.feed.scrollTop;
+  assert.equal(grabbed, top + 42);
+  h.step(900);
+  assert.equal(h.feed.scrollTop, grabbed, 'no late animation can take back the drag');
+  third('move', 200, 435);
+  assert.equal(h.feed.scrollTop, grabbed + 33);
+  third('end', 200, 435);
+  h.step(900);
+  assert.equal(h.feed.scrollTop, 1200, 'a long hold does not become another flick');
+  assert.deepEqual(h.likes, []);
+});
+
+test('a slow pan is eligible only once the next page is visibly moving forward', () => {
+  for (const [position, expected] of [[450,1200], [600,1200], [310,600]]) {
+    const h = harness(5, 600), first = finger(h);
+    first('start', 210, 550); h.step(950);
+    first('move', 210, 200); h.feed.scrollTop = 340; first('end', 210, 200);
+    h.step(50); h.feed.scrollTop = position;
+    const next = finger(h, h.cards[1]);
+    next('start', 210, 500); h.step(50);
+    next('move', 210, 420); next('end', 210, 420);
+    h.step(900);
+    assert.equal(h.current(), expected === 1200 ? 'w3' : 'w2');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('late native scroll cannot displace a regrab or count as another flick', () => {
+  const h = harness(5, 600);
+  startUp(h); h.feed.scrollTop = 600;
+  const second = finger(h, h.cards[1]);
+  second('start', 200, 510);
+  h.step(85); second('move', 201, 470);
+  for (const residual of [548, 702]) {
+    h.feed.scrollTop = residual; h.dispatch('feed', 'scroll');
+    assert.equal(h.feed.scrollTop, 640);
+  }
+  h.step(90); second('move', 202, 430);
+  h.step(50); second('end', 202, 430);
+  h.step(850);
+  assert.equal(h.feed.scrollTop, 1200);
+  assert.equal(h.current(), 'w3');
+  assert.deepEqual(h.likes, []);
+});
+
+test('a short landscape regrab and a flick after resting the thumb both work', () => {
+  for (const pause of [0, 250]) {
+    const h = harness(5, 368);
+    const a = finger(h), b = finger(h, h.cards[1]);
+    a('start', 200, 300); h.step(70); a('move', 200, 130);
+    h.feed.scrollTop = 150; a('end', 200, 130);
+    h.step(40); h.feed.scrollTop = 245;
+    b('start', 200, 300); h.step(50 + pause);
+    b('move', 200, 280); h.step(pause ? 80 : 155);
+    const y = pause ? 200 : 241;
+    b('move', 200, y); b('end', 200, y);
+    h.step(800);
+    assert.equal(h.feed.scrollTop, 736);
+    assert.deepEqual(h.likes, []);
+  }
+});
+
 test('each fresh upward flick can take over a moving card before the snap finishes', () => {
   const h = harness(9, 600);
   startUp(h);

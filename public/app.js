@@ -2914,8 +2914,13 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   function flickDirection(start, point, now) {
     const dy = start.y - point.clientY, travel = Math.abs(dy);
+    // A repeat may be short, or begin with a pause while catching the page.
+    // Check the moving part, keeping the same minimum travel and end guards.
+    const grab = start.grab;
+    const repeat = grab && dy >= Math.min(60, feed.clientHeight * .15) &&
+      (start.moved - start.time <= 240 || grab.y - point.clientY > Math.max(42, (start.moved - grab.time) * .55));
     if (travel <= 42 || travel <= Math.abs(start.x - point.clientX) * 1.4 ||
-        travel <= (now - start.time) * .55 || now - start.moved >= 120) return 0;
+        (!repeat && travel <= (now - start.time) * .55) || now - start.moved >= 120) return 0;
     // A pause or reversal before lift cancels the flick.
     if (dy > 0) return point.clientY <= start.minY + 12 ? 1 : 0;
     return point.clientY >= start.maxY - 12 ? -1 : 0;
@@ -2945,7 +2950,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const previous = verticalAnchor, stop = risingStop;
     if (ev.touches.length !== 1 || feedInputBlocked()) return resetWheel();
     resetWheel({keepGlide:true});
-    if (glide) feed.style.overflowY = '';
+    // Stop a scripted rise at contact, even if the thumb rests before moving.
+    if (glide) {
+      cancelAnimationFrame(glide.frame);
+      glide.frame = 0;
+      feed.style.overflowY = '';
+    }
     fingerDown = true;
     if (flyLock) return;
     verticalAnchor = getCurrentFeedCard('.card');
@@ -2953,10 +2963,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // A glide has a known destination. For native motion, only inherit an
     // upward flick that is still advancing, never a drag that is returning.
     const catching = stop?.card.isConnected && top >= stop.from - 1 && top > feedCardTop(previous) + 1 &&
-      (top < feedCardTop(stop.card) - 1 || reducedMotion?.matches);
+      top <= feedCardTop(stop.card) + 1 && (!stop.slow || (verticalAnchor === stop.card && top > stop.from + 1));
+    const arriving = glide?.card || (catching ? stop.card : null);
     verticalTouch = {id:point.identifier, x:point.clientX, y:point.clientY,
       minY:point.clientY, maxY:point.clientY, time:performance.now(), moved:-Infinity,
-      arriving:glide?.card || (catching ? stop.card : null)};
+      arriving, offset:arriving ? top - feedCardTop(arriving) : 0};
     // The previous snap can cross halfway between contact and the first move.
     // Allow that handoff once, only to the card the new finger actually hit.
     if (previous && previous === verticalAnchor) {
@@ -2966,51 +2977,77 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }, {passive:true});
   feed.addEventListener('touchmove', ev => {
     const point = ev.touches[0];
-    if (verticalTouch && point?.identifier === verticalTouch.id) {
-      verticalTouch.minY = Math.min(verticalTouch.minY, point.clientY);
-      verticalTouch.maxY = Math.max(verticalTouch.maxY, point.clientY);
-      verticalTouch.moved = performance.now();
-      if (glide?.frame && Math.abs(point.clientY - verticalTouch.y) > 10) {
-        cancelAnimationFrame(glide.frame);
-        glide.frame = 0;
-      }
-      if (!glide && verticalTouch.arriving && flickDirection(verticalTouch, point, verticalTouch.moved) > 0) {
-        // Disarm the old snap before lift. Keep the drag itself native.
-        feed.style.scrollSnapType = 'none';
-        glide = {frame:0};
+    const start = verticalTouch;
+    if (start && ev.touches.length === 1 && point?.identifier === start.id) {
+      start.minY = Math.min(start.minY, point.clientY);
+      start.maxY = Math.max(start.maxY, point.clientY);
+      start.moved = performance.now();
+      const card = start.arriving, dy = start.y - point.clientY;
+      // Some browsers spend a new pan stopping the previous snap. Only take
+      // over an upward regrab. Ordinary vertical swipes stay native.
+      if (card?.isConnected && (start.grab || dy > Math.abs(start.x - point.clientX) + 8)) {
+        if (ev.cancelable) ev.preventDefault();
+        const top = feedCardTop(card);
+        if (!start.grab) {
+          // Account for native momentum between contact and the first move.
+          start.offset = Math.max(start.offset, feed.scrollTop - top - dy);
+          start.grab = {time:start.moved, y:point.clientY};
+          glide = {card, frame:0};
+          feed.style.scrollSnapType = 'none';
+          feed.style.overflowY = 'hidden';
+        }
+        // Keep the position relative to the card even if older cards retire.
+        const lo = feedCardTop(card.previousElementSibling || card) - top;
+        const hi = feedCardTop(card.nextElementSibling || card) - top;
+        start.grab.offset = Math.min(hi, Math.max(lo, start.offset + dy));
+        feed.scrollTop = top + start.grab.offset;
+        if (start.grab.offset >= -feed.clientHeight / 2) verticalAnchor = card;
       }
     }
     if (!settlingHit) return;
     if (settlingHit === getCurrentFeedCard('.card')) verticalAnchor = settlingHit;
     settlingHit = null;
-  }, {passive:true});
+  }, {passive:false});
   feed.addEventListener('touchend', ev => {
     fingerDown = false;
     const start = verticalTouch, point = ev.changedTouches?.[0], now = performance.now();
     verticalTouch = null;
     const direction = start && point && point.identifier === start.id && !ev.touches.length &&
       verticalAnchor?.isConnected && !feedMotionLocked && !feedInputBlocked() && flickDirection(start, point, now);
-    if (direction > 0) {
+    // Even a slow first pan can launch a native snap. Remember its position
+    // but require visible forward progress before a later touch can use it.
+    const slow = !glide && direction === 0 && start.y - point.clientY > 42 && point.clientY <= start.minY + 12;
+    if (direction > 0 || slow) {
       // A short second flick may cross halfway after its first move. Only
       // the previous destination can take over, at most once per release.
       if (start.arriving && start.arriving === getCurrentFeedCard('.card')) verticalAnchor = start.arriving;
       const next = verticalAnchor.nextElementSibling;
       if (next) {
-        risingStop = {card:next, from:feed.scrollTop};
-        if (start.arriving === verticalAnchor) glideTo(next);
+        risingStop = {card:next, from:feed.scrollTop, slow};
+        if (!slow && (start.arriving === verticalAnchor || start.grab)) glideTo(next);
       }
     } else if (direction < 0 && glide && start.arriving === verticalAnchor) {
       // While snapping is suspended, a new flick back still gets one stop.
       glideTo(verticalAnchor.previousElementSibling);
     }
     // A held or reversed drag settles on the nearest card.
-    if (glide && !glide.frame) glideTo(getCurrentFeedCard('.card'));
+    if (glide && !glide.frame) {
+      const resume = start?.arriving && point && Math.abs(start.y - point.clientY) <= 42;
+      glideTo(resume ? start.arriving : getCurrentFeedCard('.card'));
+    }
     expireVertical();
   }, {passive:true});
   feed.addEventListener('touchcancel', releaseVertical, {passive:true});
   feed.addEventListener('scroll', () => {
     if (!verticalAnchor) return;
     if (!verticalAnchor.isConnected || feedMotionLocked) return releaseVertical();
+    // The compositor can still deliver a scroll from the cancelled snap.
+    // While grabbed, only the finger can change this card's position.
+    if (verticalTouch?.grab) {
+      const position = feedCardTop(verticalTouch.arriving) + verticalTouch.grab.offset;
+      if (Math.abs(feed.scrollTop - position) > 1) feed.scrollTop = position;
+      return;
+    }
     const top = feed.scrollTop, dy = top - feedCardTop(verticalAnchor);
     const limit = verticalLimit(dy);
     if (dy > 0 ? top > limit + 1 : top < limit - 1) {

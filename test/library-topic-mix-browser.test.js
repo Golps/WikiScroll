@@ -219,6 +219,22 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   // Save on a phone-sized page, then open the actual installed shell offline.
   const saved=await run("const button=document.querySelector('#feed .card .acts button');button.click();JSON.parse(localStorage.ws_liked)[0].id");
   assert.match(saved,/^zh:v[0-9]+$/);
+  // A Save drag moves the outgoing card past the feed's right edge. Residual
+  // horizontal scrolling must not carry the rising card left until landing.
+  await send('Emulation.setTouchEmulationEnabled',{enabled:true});
+  const touch=(type,x)=>send('Input.dispatchTouchEvent',{type,touchPoints:x?[{x,y:480}]:[]});
+  await run("const rising=getCurrentFeedCard().nextElementSibling");
+  await touch('touchStart',80);
+  await touch('touchMove',245);
+  await eventually(()=>run("rising.getBoundingClientRect().top"),top=>top>0&&top<844,'Save preview');
+  await run(`document.querySelector('#feed').addEventListener('wheel',()=>{
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{window.previewLeft=rising.getBoundingClientRect().left}));
+  },{once:true})`);
+  await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:195,y:550,deltaX:24,deltaY:0});
+  assert.equal(await eventually(()=>run('window.previewLeft'),Number.isFinite,'Horizontal scroll during drag'),0);
+  await touch('touchEnd');
+  await eventually(()=>run("!feedMotionLocked && getCurrentFeedCard()===rising"),Boolean,'One Save landing');
+  await send('Emulation.setTouchEmulationEnabled',{enabled:false});
   await send('Network.setBypassServiceWorker',{bypass:false});
   await run("navigator.serviceWorker.ready.then(()=>{window.shellReady=true});void 0");
   await eventually(()=>run("window.shellReady"),Boolean,'Service worker activation',15000);

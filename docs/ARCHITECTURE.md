@@ -108,7 +108,7 @@ These rules hold across the codebase, and many are enforced by tests. Changes sh
 - **Depth means readership, not length.** Excerpt length is never used as a stand-in for depth. Pages with unknown readership never qualify as *Obscure*. The only exception is a reported Wikimedia outage, when an empty feed may show saved or starter cards from another depth under the "Waiting for Wikipedia" notice.
 - **One feed generation at a time.** Changing source, language or filters increments `fillGeneration`, aborts in-flight requests and cancels animations. Any reply or animation frame from an older generation is discarded.
 - **The visible card is never lost.** Clean-up, resizes, supply gaps and gestures keep the reader on the article they are reading.
-- **Swipe right only saves.** Swiping right and double-tapping add a save and never remove one. Only the Save button and <kbd>L</kbd> toggle.
+- **Swipe right only saves.** Double-tapping a card toggles its saved state, just like the Save button and <kbd>L</kbd>. A minus on the bookmark confirms removal.
 - **Shared content is re-verified.** Collection links carry IDs. Displayed titles, excerpts and images come from Wikimedia, not from the link.
 - **Rate limits fail closed.** If a rate-limit binding is missing or errors, the Worker refuses expensive work instead of doing it without a limit.
 - **Mirrored tables stay identical.** `app.js` keeps copies of `VIEW_SCALE`, the list of Wikivoyage languages, `HELP_LANGS` and the 15 languages (`worker/languages.js`) from the Worker. Tests fail if they drift.

@@ -1264,10 +1264,22 @@ body.light .ptr-indicator.ready svg, body.light .ptr-indicator.loading svg {
 .heart {
   pointer-events: none;
   z-index: 999;
-  font-size: 68px;
+  display: grid;
   animation: .7s ease-out forwards hpop;
   position: fixed;
   transform: translate(-50%, -50%);
+}
+
+.heart.unsaved::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: linear-gradient(var(--paper) 0 0) center / 12px 3px no-repeat var(--accent);
+  box-shadow: 0 0 0 2px var(--paper);
 }
 
 @keyframes hpop {

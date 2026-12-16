@@ -1954,7 +1954,7 @@ function toggleLike(id) {
   if (liked.has(key)) return removeLike(key);
   return saveArticle(a);
 }
-// Swipes, double taps and WebMCP only save. If a removal is in flight, wait
+// Swipes and WebMCP only save. If a removal is in flight, wait
 // for it and save the same article even if the reader has switched editions.
 function saveArticle(a) {
   if (!a) return false;
@@ -3187,9 +3187,14 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     clearTaps();
     if (ev.cancelable) ev.preventDefault();
-    // Double-tap only ever saves; the bookmark confirms it, like the swipe.
-    if (!await saveArticle(articles.find(a => a.id === card.dataset.id)) || !card.isConnected) return;
-    const h = document.createElement('div'); h.className = 'heart'; h.innerHTML = uiIcon('bookmark');
+    const id = card.dataset.id;
+    if (!await toggleLike(id) || !card.isConnected || card.dataset.id !== id ||
+        card !== curCard() || feedMotionLocked || feedInputBlocked()) return;
+    // A quick undo can arrive while the first bookmark is still visible.
+    document.querySelector('.heart')?.remove();
+    const h = document.createElement('div');
+    h.className = liked.has(feedKey(id)) ? 'heart' : 'heart unsaved';
+    h.innerHTML = uiIcon('bookmark');
     h.style.cssText = `left:${x}px;top:${y}px`;
     document.body.appendChild(h); setTimeout(() => h.remove(), 750);
   }

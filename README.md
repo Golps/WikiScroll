@@ -168,7 +168,7 @@ Group saved articles into named collections, and share one as a link. The link o
 | **Your library** | Saved articles (also kept in IndexedDB for offline reading), reading history for the last 50 articles, and named collections, with undo when one is deleted. |
 | **Sharing** | Article links get a preview in messaging apps. Offline, a link can open your saved copy of that exact page and language. If there’s no copy, choose whether to retry or continue browsing. Collections are shared as a snapshot of up to 30 articles, verified again when the link is opened. |
 | **Languages** | 15 content languages, and the interface translated into all of them. Each reader downloads only their own language. Arabic and Hebrew get a right-to-left layout. |
-| **Input** | Touch swipes, double-tap to save, pull to refresh, two-finger trackpad swipes, and keyboard shortcuts. Desktop text selection and image dragging retain their native behavior. |
+| **Input** | Touch swipes, double-tap to save or unsave, pull to refresh, two-finger trackpad swipes, and keyboard shortcuts. Desktop text selection and image dragging retain their native behavior. |
 | **Install and offline** | Installable as a Progressive Web App. The app shell and recently viewed images are cached, so saved articles and cached content work offline. A bundled backup pool in every language covers openings with no connection. New discoveries and maps need a connection. |
 | **Appearance** | Dark theme by default, with a light theme. Responsive layouts for phones, tablets and wide desktops. |
 
@@ -195,7 +195,7 @@ Shortcuts are ignored while a panel or dialog is open, while typing, and when a 
 The interface is meant to feel calm and predictable. A lot of that comes from small details:
 
 - **The visible card is protected.** Swipes, resizes, rotations and background clean-up never move you away from the article you are reading. If the next card isn't ready, a swipe springs back instead of showing an empty screen.
-- **Gestures do one thing.** A trackpad swipe and its momentum count as one action. Swiping right or double-tapping only ever saves; it never removes a save. Vertical scrolling, pinch-zoom and small movements don't trigger anything.
+- **Gestures do one thing.** A trackpad swipe and its momentum count as one action. Swiping right always saves. Double-tap a card to save it or remove an existing save. Vertical scrolling, pinch-zoom and small movements don't trigger anything.
 - **Text fits the space.** Introductions are measured against the room available and cut at sentence boundaries (using `Intl.Segmenter` where available), in cards and in ambient mode, so there is no hidden scrolling and no text cut mid-line.
 - **Accessibility.** Native `<dialog>` modals with Escape and outside-click dismissal, and focus returns to the button that opened them. Closed drawers are made `inert`; an open drawer takes keyboard focus and gives it back when it closes; and only the card on screen is in the Tab order. The feed is the page's main landmark, and menu buttons announce whether their panel is open. Switches and radio groups use proper ARIA roles and states. Notifications are announced with `role="status"`. Form inputs are at least 16 px, and pinch-zoom is never disabled.
 - **Reduced motion.** With `prefers-reduced-motion`, transitions, card flights, smooth scrolling and map fly-to animations are replaced by instant changes.

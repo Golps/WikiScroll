@@ -218,6 +218,25 @@ test('two completed taps on the same card save once, even with a little finger j
   assert.equal(h.current(), 'w1');
 });
 
+test('a delayed double-tap removal only confirms on the original visible card after success', async () => {
+  for (const state of ['confirmed', 'failed', 'scrolled', 'replaced', 'overlay']) {
+    const h = harness(3), touch = finger(h), write = Promise.withResolvers(), icons = [];
+    h.context.liked.set('w1', {});
+    h.context.toggleLike = id => write.promise.then(ok => ok && h.context.liked.delete(id));
+    h.context.uiIcon = name => name;
+    h.context.document.body.appendChild = icon => icons.push(icon.className);
+    touch('start'); touch('end'); h.step(100); touch('start'); touch('end');
+    assert.deepEqual(icons, []);
+    if (state === 'scrolled') h.feed.scrollTop = h.feed.clientHeight;
+    if (state === 'replaced') h.cards[0].dataset.id = 'w3';
+    if (state === 'overlay') h.overlay('burgerMenu');
+    write.resolve(state !== 'failed');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.context.liked.has('w1'), state === 'failed', state);
+    assert.deepEqual(icons, state === 'confirmed' ? ['heart unsaved'] : [], state);
+  }
+});
+
 test('tap timing and distance limits still apply, and a flight ignores touches', () => {
   for (const [delay, x] of [[340, 220], [180, 260]]) {
     const h = harness(3), touch = finger(h);

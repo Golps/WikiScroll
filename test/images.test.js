@@ -9,7 +9,7 @@ function harness(){
  const card={querySelector:()=>({getAttribute:()=> 'https://image/current'})};
  const context=vm.createContext({Image,HTMLImageElement:Image,navigator:{onLine:true},document:{hidden:false,querySelectorAll:()=>[card],addEventListener:(name,fn)=>handlers.set(name,fn)},getCurrentFeedCard:()=>card,queue:Array.from({length:24},(_,i)=>({img:'https://image/'+i})),setTimeout:(fn,ms)=>{timers.set(++id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
  vm.runInContext(source.slice(source.indexOf('const _imgCache = new Map();'),source.indexOf('function feedContextKey()')),context);
- vm.runInContext(source.slice(source.indexOf('function finishImageFallback'),source.indexOf('function toast')),context);
+ vm.runInContext(source.slice(source.indexOf('const touchedPhotos ='),source.indexOf('function toast')),context);
  return {context,started,timers,handlers,Image,run:code=>vm.runInContext(code,context),tick(ms){for(const [id,t] of [...timers])if(t.ms===ms){timers.delete(id);t.fn();}}};
 }
 test('image preloading prioritizes the visible card and caps active speculative requests',()=>{
@@ -64,4 +64,24 @@ test('a hung image releases its background slot after the deadline',()=>{
  const h=harness();h.run('preloadQueueImages()');h.tick(15000);
  assert.equal(h.run('imageLoads'),4);assert.equal(h.started.length,8);
  assert.equal(h.started[0].src,'');
+});
+
+test('failed pictures keep their touch targets until the last lift or cancellation',()=>{
+ const h=harness();
+ function photo(){
+  const img=new h.Image(),classes=new Set();
+  return Object.assign(img,{dataset:{fallback:'media',imageRetried:'1'},isConnected:true,getAttribute:()=> 'https://image/photo',
+   closest:name=>name==='.art-media'?{classList:classes}:classes.has(name.slice(1))?{}:null,
+   remove(){this.isConnected=false;}});
+ }
+ const a=photo(),b=photo(),other=photo(),good=photo();
+ const touch=(type,target,remaining=0)=>h.handlers.get(type)({target,targetTouches:Array(remaining)});
+ for(const img of [a,b,good])touch('touchstart',img,1);
+ for(const img of [a,b,other])h.handlers.get('error')({target:img});
+ assert.ok(a.closest('.image-unavailable'));assert.equal(other.isConnected,false);
+ touch('touchend',a,1);assert.ok(a.isConnected);
+ touch('touchcancel',b);assert.equal(b.isConnected,false);assert.ok(a.isConnected);
+ touch('touchend',a);assert.equal(a.isConnected,false);
+ touch('touchend',good);assert.ok(good.isConnected);
+ h.handlers.get('error')({target:good});assert.equal(good.isConnected,false);
 });

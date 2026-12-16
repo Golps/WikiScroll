@@ -824,6 +824,24 @@ test('a held regrab owns the offset until the finger moves again', () => {
   assert.deepEqual(h.likes, []);
 });
 
+test('a deliberate new flick after pausing mid-drag continues the rise only once', () => {
+  for (const [tail, delay, expected] of [[43, 48, 1200], [36, 48, 600], [43, 110, 600]]) {
+    const h = harness(5, 600);
+    startUp(h); h.feed.scrollTop = 430;
+    const second = finger(h, h.cards[1]);
+    second('start', 200, 500); h.step(35); second('move', 200, 453);
+    h.step(218);
+    assert.equal(h.feed.scrollTop, 477, 'no movement while held');
+    second('move', 200, 399); h.step(delay);
+    second('move', 200, 399 - tail); second('end', 200, 399 - tail);
+    h.step(900);
+    assert.equal(h.feed.scrollTop, expected);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
 test('a slow pan is eligible only once the next page is visibly moving forward', () => {
   for (const [position, expected] of [[450,1200], [600,1200], [310,600]]) {
     const h = harness(5, 600), first = finger(h);

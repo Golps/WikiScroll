@@ -270,10 +270,27 @@ const IDB = (() => {
 // ── HELPERS ────────────────────────────────────────────────────────────────
 function esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 function stripHtml(s) { return String(s||'').replace(/<[^>]+>/g,''); }
+// Touch events stay on the original target. If a photo fails under a finger,
+// show the fallback now but keep the target attached until the feed receives
+// the last touchend or touchcancel, including during a second upward swipe.
+const touchedPhotos = new WeakSet();
+document.addEventListener('touchstart', ev => {
+  if (ev.target instanceof HTMLImageElement && ev.target.dataset.fallback === 'media') touchedPhotos.add(ev.target);
+}, {passive:true});
+function releasePhoto(ev) {
+  if (ev.targetTouches.length || !touchedPhotos.delete(ev.target)) return;
+  if (ev.target.closest('.image-unavailable')) ev.target.remove();
+}
+document.addEventListener('touchend', releasePhoto, {passive:true});
+document.addEventListener('touchcancel', releasePhoto, {passive:true});
+
 // A transient image failure gets one delayed retry without holding the feed.
 // Capture listeners keep fallback handling compatible with the site's CSP.
 function finishImageFallback(img) {
-  if (img.dataset.fallback === 'media') img.closest('.art-media')?.classList.add('image-unavailable');
+  if (img.dataset.fallback === 'media') {
+    img.closest('.art-media')?.classList.add('image-unavailable');
+    if (touchedPhotos.has(img)) return;
+  }
   (img.dataset.fallback === 'parent' ? img.parentElement : img).remove();
 }
 document.addEventListener('error', event => {
@@ -2912,6 +2929,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     glide = {card, frame:requestAnimationFrame(frame)};
   }
+  const FLICK_PAUSE = 120;
   function flickDirection(start, point, now) {
     const dy = start.y - point.clientY, travel = Math.abs(dy);
     // A repeat may be short, or begin with a pause while catching the page.
@@ -2920,7 +2938,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const repeat = grab && dy >= Math.min(60, feed.clientHeight * .15) &&
       (start.moved - start.time <= 240 || grab.y - point.clientY > Math.max(42, (start.moved - grab.time) * .55));
     if (travel <= 42 || travel <= Math.abs(start.x - point.clientX) * 1.4 ||
-        (!repeat && travel <= (now - start.time) * .55) || now - start.moved >= 120) return 0;
+        (!repeat && travel <= (now - start.time) * .55) || now - start.moved >= FLICK_PAUSE) return 0;
     // A pause or reversal before lift cancels the flick.
     if (dy > 0) return point.clientY <= start.minY + 12 ? 1 : 0;
     return point.clientY >= start.maxY - 12 ? -1 : 0;
@@ -2981,7 +2999,14 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (start && ev.touches.length === 1 && point?.identifier === start.id) {
       start.minY = Math.min(start.minY, point.clientY);
       start.maxY = Math.max(start.maxY, point.clientY);
-      start.moved = performance.now();
+      const now = performance.now();
+      // A pause ends the previous flick. Measure any fresh flick from the
+      // first sample after the pause without moving the original drag anchor.
+      if (start.grab && now - start.moved >= FLICK_PAUSE) {
+        start.grab.time = now;
+        start.grab.y = point.clientY;
+      }
+      start.moved = now;
       const card = start.arriving, dy = start.y - point.clientY;
       // Some browsers spend a new pan stopping the previous snap. Only take
       // over an upward regrab. Ordinary vertical swipes stay native.

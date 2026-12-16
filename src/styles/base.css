@@ -671,6 +671,8 @@ dialog.privacy-dialog::backdrop {
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
   outline: none;
+  /* A card flying out to the right must not let the feed pan sideways. */
+  overflow-x: hidden;
   overflow-y: scroll;
 }
 

@@ -3439,7 +3439,7 @@ function updateKbHints() {
 // ── ON THIS DAY (Easter egg) ────────────────────────────────────────────────
 // Wikipedia's daily "On this day" list, matched by exact page ID (worker/today.js).
 // A card whose subject was born, died, happened or is celebrated today gets a
-// badge that flips in once when the card is reached. In the unfiltered
+// badge beside the source that gleams once when the card is reached. In the unfiltered
 // Wikipedia feed, one of today's articles is also slipped in now and then:
 // every new card rolls independently (never a fixed spacing), with a short
 // minimum gap so two never arrive close together. Average: about 1 in 40.
@@ -3531,14 +3531,13 @@ function decorateToday(card) {
     badge.title = 'Why today?';
     badge.addEventListener('click', () => openTodayExplanation(article, match));
   }
-  badge.innerHTML = '<span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span>';
+  badge.innerHTML = '<span class="today-pill"><span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span></span>';
   badge.querySelector('.today-label').textContent = TODAY_LABELS[match.k];
   if (Number.isInteger(match.y) && match.y > 0) {
-    const year = document.createElement('span'); year.className = 'today-year'; year.textContent = String(match.y); badge.append(year);
+    const year = document.createElement('span'); year.className = 'today-year'; year.textContent = String(match.y);
+    badge.querySelector('.today-pill').append(year);
   }
-  const media = card.querySelector('.art-media');
-  if (media) { const sheen = document.createElement('span'); sheen.className = 'today-sheen'; sheen.setAttribute('aria-hidden', 'true'); media.append(sheen, badge); }
-  else card.querySelector('.meta-row')?.prepend(badge);
+  card.querySelector('.chip').append(badge);
   card.classList.add('is-today');
   if (card === getCurrentFeedCard()) revealToday(card);
   // The feed's focus observer watches new cards, not late badge insertions.

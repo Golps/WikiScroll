@@ -1,50 +1,70 @@
-/* ── On this day (release 69) ────────────────────────────────────────────
-   Badge on cards whose subject's anniversary is today (worker/today.js).
-   It flips in once, with one light sweep across the photo, when the card is
-   reached. Styled like the map button so it belongs to the card. */
+/* Anniversary matches sit beside the source, clear of the photo. The entire
+   44px row height is tappable over the pill, even when its label fits one line. */
+.card.is-today .panel > .art-media { margin-bottom: 0; }
+.card.is-today .panel > .chip {
+  width: 100%; min-width: 0; margin-bottom: 0;
+  align-items: center; justify-content: space-between; gap: 8px; letter-spacing: .02em;
+}
+.rtl-ui .is-today .chip { direction: rtl; }
 .today-badge {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 7px 12px 7px 10px; border-radius: 12px;
-  font: 600 12px/1.2 var(--sans); color: var(--ink);
-  background: var(--surface); border: 1px solid var(--rule);
-  box-shadow: 0 3px 12px #0003; white-space: nowrap;
+  --today-gold: #f4d18b;
+  min-width: 0; min-height: 44px; padding: 0; border: 0; background: none;
+  display: inline-flex; align-items: center; position: relative; color: var(--ink);
+  font: 500 12px/1.2 var(--sans); letter-spacing: normal;
 }
-button.today-badge { cursor: pointer; pointer-events: auto; min-height: 34px; }
-button.today-badge .today-label { overflow: hidden; text-overflow: ellipsis; }
-button.today-badge::after { content: ""; width: 6px; height: 6px; flex: none; border-block-start: 1.5px solid; border-inline-end: 1.5px solid; transform: rotate(45deg); }
-.rtl-ui button.today-badge::after { transform: rotate(-45deg); }
-button.today-badge:is(:hover,:focus-visible) { border-color: var(--accent); }
-.card button.today-badge:focus-visible { opacity: 1; transform: none; animation: none; outline: 2px solid var(--accent); outline-offset: 2px; }
-.today-year { color: var(--accent); font-variant-numeric: tabular-nums; }
+body.light .today-badge { --today-gold: #845812; }
+button.today-badge { cursor: pointer; }
+.today-pill {
+  display: inline-flex; align-items: center; gap: 6px; position: relative; overflow: hidden;
+  min-height: 26px; padding: 3px 9px; border-radius: 18px;
+  background: #1a2a40; border: 1px solid #354b68; transform-origin: right center;
+}
+.rtl-ui .today-pill { transform-origin: left center; }
+body.light .today-pill { background: #eff5ff; border-color: #bdcfea; }
+.today-badge .today-label { min-width: 0; text-wrap: balance; overflow-wrap: anywhere; text-align: center; }
+.today-ico { display: inline-flex; position: relative; flex: none; }
+.today-ico .ws-icon { width: 16px; height: 16px; }
+.today-ico::after, .today-badge::before {
+  content: ""; position: absolute; right: -1px; bottom: -1px; pointer-events: none;
+  width: 8px; height: 8px; background: var(--today-gold);
+  clip-path: polygon(50% 0, 65% 35%, 100% 50%, 65% 65%, 50% 100%, 35% 65%, 0 50%, 35% 35%);
+}
+.today-badge::before { inset: 5px 14% auto auto; opacity: 0; }
+.today-year { color: var(--today-gold, var(--accent)); font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
 .today-year::before { content: "·"; color: var(--muted); margin-inline-end: 6px; }
-.art-media > .today-badge {
-  position: absolute; z-index: 3; top: 12px; inset-inline-start: 12px;
-  max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis;
-  opacity: 0; transform: perspective(500px) rotateX(-75deg) translateY(-6px); transform-origin: 50% 0;
-}
-.meta-row > .today-badge { margin-inline-end: 8px; opacity: 0; transform: translateY(4px) scale(.96); }
-.art-media > .today-sheen {
-  position: absolute; inset: 0; z-index: 2; pointer-events: none;
-  background: linear-gradient(105deg, transparent 30%, rgba(255,255,255,.26) 48%, rgba(255,255,255,.08) 56%, transparent 70%);
-  transform: translateX(-130%); opacity: 0;
-}
-.card.today-revealed .today-badge { animation: today-badge-in var(--motion-open) var(--ease-spring) 240ms both; }
-.card.today-revealed .today-sheen { animation: today-sheen 1100ms cubic-bezier(.45, 0, .2, 1) 420ms both; }
-.card.today-revealed .today-ico { display: inline-block; animation: today-ico 520ms var(--ease-spring) 560ms both; }
+button.today-badge:is(:hover,:focus-visible) .today-pill { border-color: var(--accent); }
+.card button.today-badge:focus-visible { outline: none; }
+button.today-badge:focus-visible .today-pill { outline: 2px solid var(--accent); outline-offset: -2px; }
 .today-dialog { width: min(440px, 100vw - 32px); overflow-wrap: anywhere; }
 #todayClose { position: absolute; top: 10px; inset-inline-end: 10px; }
 #todayEvent { display: flex; align-items: center; gap: 6px; padding-inline-end: 36px; color: var(--accent); font: 600 14px/1.4 var(--sans); }
 #todayTitle { margin: 14px 0; font-size: clamp(24px, 5vw, 32px); }
 #todayExplanation { color: var(--ink); font: 400 calc(17px * var(--reading-scale, 1))/1.55 var(--serif); margin: 0; }
 .today-source { display: inline-block; margin-top: 16px; padding: 6px 0; color: var(--accent); font: 600 14px/1.5 var(--sans); }
-@keyframes today-badge-in { to { opacity: 1; transform: none; } }
-@keyframes today-sheen { 0% { opacity: 1; transform: translateX(-130%); } 100% { opacity: 1; transform: translateX(130%); } }
-@keyframes today-ico { 0% { transform: scale(1); } 45% { transform: scale(1.28) rotate(-8deg); } 100% { transform: none; } }
-@media (prefers-reduced-motion: reduce) {
-  .card.is-today .today-badge { opacity: 1; transform: none; animation: none !important; }
-  .card.is-today .today-sheen { display: none; }
-  .card.is-today .today-ico { animation: none !important; }
+/* One glint per revealed card. Leave the label readable throughout. */
+@media (prefers-reduced-motion: no-preference) {
+  .today-revealed .today-pill { animation: today-glow 1050ms ease-in-out 180ms; }
+  .today-revealed .today-badge::before { animation: today-glint 480ms ease-in-out 630ms; }
+  .today-revealed .today-ico { animation: today-ico 720ms ease-in-out 220ms; }
+  .today-revealed .today-pill::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(104deg, transparent 25%, #ffdc902b 42%, #fff5c976 50%, transparent 68%);
+    opacity: 0; animation: today-sheen 920ms ease-in-out 230ms;
+  }
 }
+@keyframes today-glow {
+  45% { transform: translateY(-1px) scale(1.02); border-color: var(--today-gold); box-shadow: 0 0 12px #e2ad524d; }
+}
+@keyframes today-sheen {
+  from { transform: translateX(-100%); }
+  30%, 70% { opacity: 1; }
+  to { transform: translateX(100%); }
+}
+@keyframes today-glint {
+  50% { opacity: 1; transform: translateY(-2px) rotate(45deg) scale(1.4); }
+  to { transform: translateY(-4px) rotate(90deg); }
+}
+@keyframes today-ico { 40% { transform: rotate(-9deg) scale(1.14); } 70% { transform: rotate(4deg); } }
 
 /* Language lists: languages without a Wikivoyage edition are hidden in
    Wikivoyage mode (syncLangOptions); the option styles set display, which

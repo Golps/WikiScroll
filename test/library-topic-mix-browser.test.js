@@ -226,7 +226,8 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   const point=await eventually(()=>run(`(()=>{
     const badge=document.querySelector('${article} button.today-badge');
     const rect=badge.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
-    return Number(getComputedStyle(badge).opacity)===1 && badge.contains(document.elementFromPoint(x,y)) && {x,y};
+    return badge.parentElement.matches('.chip') && rect.height>=44 && rect.bottom<=badge.closest('.panel').querySelector('.art-title').getBoundingClientRect().top+1 &&
+      Number(getComputedStyle(badge).opacity)===1 && badge.contains(document.elementFromPoint(x,y)) && {x,y};
   })()`),Boolean,'Visible and clickable anniversary badge');
   for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   assert.equal(await run("document.querySelector('#todayDialog[open] .today-explanation')?.textContent"),todayText);

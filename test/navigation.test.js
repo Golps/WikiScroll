@@ -1705,6 +1705,23 @@ test('flick speed affects the early glide, while refresh rate changes only the f
   }
 });
 
+test('a short flick after resting on the arriving card advances once', () => {
+  for (const top of [675, 760, 827]) {
+    for (const [distance, duration, hold, advance] of [
+      [54, 80, 12, true], [54, 160, 12, true], [76, 175, 12, true],
+      [34, 65, 12, false], [54, 320, 12, false], [75, 95, 125, false],
+    ]) {
+      const h = harness(5, 844);
+      startUp(h); h.feed.scrollTop = top;
+      thumbSwipe(h, distance, duration, {rest:155, drift:6, hold});
+      h.step(850);
+      assert.equal(h.feed.scrollTop, advance ? 1688 : 844, [top, distance, duration, hold].join('/'));
+      assert.deepEqual(h.likes, []);
+      assert.equal(h.refreshes, 0);
+    }
+  }
+});
+
 test('a steady upward swipe on a settling article advances once at normal thumb speed', () => {
   for (const [top, distance, duration, options, advance] of [
     [700, 150, 440, {}, true],

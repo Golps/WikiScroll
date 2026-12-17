@@ -359,6 +359,54 @@ test('fresh swipes can take over the visible destination of a touch skip', () =>
   assert.equal(h.refreshes, 0);
 });
 
+test('a sideways lead follows the finger before either action is eligible', () => {
+  for (const sign of [-1, 1]) for (const drift of [0, 1, 2, 3]) {
+    const h = harness(4, 800, [], false, true), [a, b] = h.cards;
+    h.feed.clientWidth = 400;
+    const touch = finger(h, a);
+    touch('start', 180, 400);
+    const check = dx => {
+      assert.ok(a.style.transform?.startsWith('translate3d(' + sign * dx + 'px,0,0)'), [sign, drift, dx].join('/'));
+      const lift = Number(b.style.transform.match(/,-([\d.]+)px/)[1]);
+      assert.ok(Math.abs(lift - 2 * dx) < .01);
+      assert.equal(h.feed.scrollTop, 0);
+      assert.deepEqual(h.likes, []);
+    };
+    h.dispatch('feed', 'pointermove', {pointerType:'touch', isPrimary:true,
+      target:{closest:() => a}, clientX:180 + sign * 3, clientY:400});
+    check(3);
+    for (const dx of [6, 9, 12, 20, 29, 30, 31, 36]) {
+      h.step(30); touch('move', 180 + sign * dx, 400 + drift);
+      check(dx);
+      if (dx <= (drift ? 30 : 10)) assert.equal(vm.runInContext('feedMotionLocked', h.context), false);
+    }
+    touch('cancel', 180 + sign * 36, 400 + drift); h.step(900);
+    assert.equal(h.current(), 'w1');
+    assert.deepEqual(h.likes, []);
+    assert.ok(!b.style.transform);
+  }
+});
+
+test('a sideways preview yields to a vertical swipe, lift, reset or cancellation', () => {
+  for (const sign of [-1, 1]) for (const end of ['up', 'end', 'cancel', 'reset']) {
+    const h = harness(5, 800, []), [a, b] = h.cards, touch = finger(h, a);
+    touch('start', 180, 400); h.step(18); touch('move', 180 + sign * 24, 402);
+    assert.ok(b.style.transform);
+    if (end === 'up') {
+      h.step(40); touch('move', 180 + sign * 25, 320);
+      h.step(42); touch('move', 180 + sign * 25, 250);
+      touch('end', 180 + sign * 25, 250);
+    } else if (end === 'reset') h.reset();
+    else touch(end, 180 + sign * 24, 402);
+    h.step(950);
+    assert.equal(h.current(), end === 'up' ? 'w2' : end === 'reset' ? 'w1000' : 'w1');
+    assert.ok(!b.style.transform && !a.style.zIndex);
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+    assert.equal(vm.runInContext('feedMotionLocked', h.context), false);
+  }
+});
+
 test('touch saves and skips track the finger and continue at the same position on release', () => {
   for (const sign of [-1, 1]) {
     const anims = [], h = harness(4, 800, anims), [a, b, c] = h.cards;
@@ -1703,6 +1751,52 @@ test('flick speed affects the early glide, while refresh rate changes only the f
     const at120 = replay(120, accelerating);
     for (let i = 0; i < at60.length; i++) assert.ok(Math.abs(at60[i] - at120[2 * i]) < .01);
   }
+});
+
+test('a short flick after a rest works with coalesced moves across the landing', () => {
+  for (const delay of [340, 450, 500, 600, 720, 900]) {
+    for (const first of [1, 3, 4]) {
+      for (const [distance, duration, hold, advance] of [
+        [54, 80, 12, true], [54, 160, 12, true], [54, 320, 12, false],
+        // A delayed first report at 32px, then two 11px moves 50ms apart.
+        [54, 250, 12, true],
+        [34, 80, 12, false], [54, 80, 110, false],
+      ]) {
+        const h = harness(5, 844);
+        startUp(h); h.step(delay);
+        const top = h.feed.scrollTop;
+        assert.ok(top > 844 * .9 && (delay < 720 ? top < 844 : top === 844));
+        const touch = finger(h, h.cards[1]);
+        touch('start', 190, 620); h.step(155);
+        // Same path and timing, but the browser may combine the early samples.
+        for (let i = first; i <= 5; i++) {
+          h.step(duration * (i === first ? first : 1) / 5);
+          touch('move', 190 + i, 620 - Math.round(distance * i / 5));
+        }
+        assert.equal(h.feed.scrollTop, top + distance);
+        h.step(hold); touch('end', 195, 620 - distance); h.step(900);
+        assert.equal(h.feed.scrollTop, advance ? 1688 : 844, [delay, first, distance, duration, hold].join('/'));
+        assert.deepEqual(h.likes, []);
+        assert.equal(h.refreshes, 0);
+      }
+    }
+  }
+});
+
+test('a busy callback before a glide frame cannot change its position on the same timeline', () => {
+  function positions(late) {
+    const h = harness(5, 844);
+    startUp(h);
+    const clock = h.context.performance.now;
+    const offsets = [];
+    for (let i = 0; i < 12; i++) {
+      h.context.performance.now = () => clock() + (late && i % 2 ? 8 : 0);
+      h.step(1000 / 60);
+      offsets.push(h.feed.scrollTop);
+    }
+    return offsets;
+  }
+  assert.deepEqual(positions(true), positions(false));
 });
 
 test('a short flick after resting on the arriving card advances once', () => {

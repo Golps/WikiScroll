@@ -10,7 +10,7 @@ const pull = source.slice(source.indexOf('// ── PULL TO REFRESH'), source.in
 const navigationStart = source.indexOf('(function() {', source.indexOf('// rAF-driven swipe engine'));
 const navigation = source.slice(navigationStart, source.indexOf('// ── MAP EXPLORER', navigationStart));
 
-function harness(count, height = 700, anims = null) {
+function harness(count, height = 700, anims = null, reduced = false) {
   const handlers = {document: new Map(), window: new Map(), feed: new Map()};
   const listen = scope => (type, callback) => {
     const list = handlers[scope].get(type) || [];
@@ -36,7 +36,7 @@ function harness(count, height = 700, anims = null) {
   function addCard(id) {
     const card = {
       ...element(), dataset: {id: 'w' + id}, offsetParent: feed,
-      get offsetTop() { return cards.indexOf(this) * height; },
+      get offsetTop() { return cards.indexOf(this) * feed.clientHeight; },
       get previousElementSibling() { return cards[cards.indexOf(this) - 1]; },
       get nextElementSibling() { return cards[cards.indexOf(this) + 1]; },
       getBoundingClientRect() { return {top: 30 + (this.visualTop ?? this.offsetTop - feed.scrollTop)}; },
@@ -90,6 +90,7 @@ function harness(count, height = 700, anims = null) {
     liked: new Map(), feedSeen: new Set(cards.map(card => card.dataset.id)),
     fillGeneration: 0, swipeEnabled: true, ambientEnabled: true,
   });
+  if (reduced) context.window.matchMedia = context.matchMedia = () => ({matches:true});
   vm.runInContext(savedKeys + geometry + pull + navigation, context);
   function dispatch(scope, type, event = {}) {
     const ev = {target: {closest: () => null}, cancelable: true, prevented: false, preventDefault() { this.prevented = true; }, ...event};
@@ -858,7 +859,7 @@ test('a fast native flick that starts sliding back can still reach its one adjac
     const h = harness(5, 600);
     nativeRelease(h);
     assert.notEqual(h.feed.style.scrollSnapType, 'none', 'leave normal native scrolling alone');
-    for (const top of [233, 215]) {
+    for (const top of [239, 233, 215]) {
       h.tick(16);
       h.feed.scrollTop = top; h.dispatch('feed', 'scroll');
       assert.equal(h.feed.scrollTop, 241, 'discard the late backward frame');
@@ -875,6 +876,49 @@ test('a fast native flick that starts sliding back can still reach its one adjac
     assert.equal(h.feed.scrollTop, again ? 1200 : 600);
     assert.equal(h.feed.style.scrollSnapType, '');
     assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('after an animated landing a programmatic previous-article move is immediately available', () => {
+  const h = harness(5, 600);
+  nativeRelease(h);
+  h.tick(16);
+  h.feed.scrollTop = 232; h.dispatch('feed', 'scroll');
+  h.step(750);
+  assert.equal(h.feed.scrollTop, 600);
+  assert.equal(h.feed.style.scrollSnapType, '');
+  h.feed.scrollTo({top:0, behavior:'instant'}); h.dispatch('feed', 'scroll');
+  assert.equal(h.feed.scrollTop, 0);
+});
+
+test('late momentum cannot undo an instant landing, and a fresh touch immediately owns it', () => {
+  for (const mode of ['late', 'down', 'up', 'reset', 'key', 'expired']) {
+    const h = harness(6, 600, null, true);
+    nativeRelease(h);
+    h.tick(16);
+    h.feed.scrollTop = 233; h.dispatch('feed', 'scroll');
+    assert.equal(h.feed.scrollTop, 600, 'reduced motion lands immediately');
+    h.step(95);
+    assert.equal(h.feed.style.overflowY, '');
+    const touch = finger(h, h.cards[1]);
+    if (mode === 'reset') h.reset();
+    if (mode === 'key') h.key('Escape');
+    if (mode === 'expired') h.tick(280);
+    if (mode === 'up' || mode === 'down') {
+      touch('start', 210, 500);
+      h.step(45); touch('move', 210, mode === 'up' ? 474 : 542);
+    }
+    if (mode === 'up') {
+      h.step(65); touch('move', 210, 432); touch('end', 210, 432);
+      assert.equal(h.feed.scrollTop, 1200);
+    } else {
+      for (const y of [580, 548, 0]) {
+        h.feed.scrollTop = y; h.dispatch('feed', 'scroll');
+        assert.equal(h.feed.scrollTop, mode === 'late' ? 600 : y, mode);
+      }
+    }
+    assert.equal(h.refreshes, 0);
     assert.deepEqual(h.likes, []);
   }
 });
@@ -906,6 +950,244 @@ function startUp(h) {
   h.step(55);
   h.feed.scrollTop = 280; h.dispatch('feed', 'scroll');
 }
+
+function changeFeedHeight(h, height) {
+  h.feed.clientHeight = height;
+  h.dispatch('window', 'resize');
+}
+
+test('browser bar changes preserve an accepted native or interrupted rise, including across a new touch', () => {
+  for (const previous of [false, true]) for (const repeat of [false, true]) {
+    const h = harness(7, 800);
+    startUp(h);
+    if (previous) {
+      const touch = finger(h, h.cards[1]);
+      touch('start', 200, 580);
+      for (let i = 1; i <= 7; i++) { h.step(22); touch('move', 200, 580 - 16 * i); }
+      touch('end', 200, 468); h.step(90);
+    }
+    const target = previous ? 2 : 1;
+    for (const height of [855, 780, 820]) {
+      const ratio = h.feed.scrollTop / h.feed.clientHeight;
+      changeFeedHeight(h, height);
+      const top = h.feed.scrollTop;
+      assert.ok(Math.abs(top - ratio * height) < 1, 'keep fractional progress on the same article');
+      for (const badSnap of [0, target * height]) {
+        h.feed.scrollTop = badSnap; h.dispatch('feed', 'scroll');
+        assert.equal(h.feed.scrollTop, top, 'discard a stale snap in either direction');
+      }
+      h.step(20);
+      assert.ok(h.feed.scrollTop > top && h.feed.scrollTop < target * height);
+    }
+    if (repeat) {
+      const next = finger(h, h.cards[target]);
+      next('start', 200, 600);
+      for (let i = 1; i <= 8; i++) { h.step(20); next('move', 200, 600 - 7 * i); }
+      next('end', 200, 544);
+    }
+    h.step(!repeat && previous ? 590 : 800);
+    assert.equal(h.feed.scrollTop, (target + Number(repeat)) * 820);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('height changes during a drag keep the finger in charge, including deliberate holds and cancellations', () => {
+  for (const rising of [false, true]) for (const finish of ['up', 'cancel', 'hold']) {
+    const h = harness(5, 800);
+    if (rising) startUp(h);
+    const contact = finger(h, h.cards[Number(rising)]);
+    contact('start', 200, 570);
+    h.step(42); contact('move', 200, 540);
+    if (!rising) h.feed.scrollTop = 18;
+    changeFeedHeight(h, 860);
+    const top = h.feed.scrollTop;
+    h.step(48); contact('move', 202, 511);
+    assert.ok(Math.abs(h.feed.scrollTop - top - 29) < 1, 'new height keeps the next finger delta');
+    if (finish === 'hold') h.step(145);
+    contact(finish === 'cancel' ? 'cancel' : 'end', 202, 511);
+    h.step(900);
+    const expected = Number(rising) + Number(finish === 'up');
+    // A cancelled first pan returns control to native snap. The unit
+    // harness has no browser momentum, so there must be no scripted move.
+    assert.equal(h.current(), 'w' + (expected + 1), finish);
+    if (!rising && finish === 'cancel') assert.equal(h.feed.scrollTop, top + 29);
+    else assert.equal(h.feed.scrollTop, expected * 860, finish);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('rotation, zoom, dialogs, a cancelled contact and a replaced feed still discard the old rise', () => {
+  for (const mode of ['rotate', 'zoom', 'hidden', 'dialog', 'cancel', 'reset']) {
+    const h = harness(5, 800);
+    startUp(h);
+    if (mode === 'rotate') h.context.window.innerWidth = 610;
+    if (mode === 'zoom') h.context.window.visualViewport = {scale:2};
+    if (mode === 'hidden') h.context.document.hidden = true;
+    if (mode === 'dialog') h.overlay('reader', true, true);
+    if (mode === 'cancel') { const press = finger(h); press('start'); press('cancel'); }
+    if (mode === 'reset') h.reset();
+    changeFeedHeight(h, 740);
+    const top = h.feed.scrollTop;
+    h.step(900);
+    assert.equal(h.feed.scrollTop, top, mode);
+    assert.equal(h.feed.style.scrollSnapType, '', mode);
+    assert.equal(h.feed.style.overflowY, '', mode);
+  }
+});
+
+test('a light stroke can immediately follow another, even after a cancelled or resting touch', () => {
+  for (const pause of ['none', 'rest', 'drift', 'interrupt', 'cancel', 'hold']) {
+    const h = harness(5, 844);
+    const touch = finger(h);
+    touch('start', 190, 620);
+    for (let i = 1; i <= 5; i++) {
+      h.step(34); touch('move', 190, 620 - 12 * i);
+      h.feed.scrollTop = Math.max(0, i * 12 - 17); h.dispatch('feed', 'scroll');
+    }
+    touch('end', 190, 560);
+    h.step(18); h.feed.scrollTop = 58; h.dispatch('feed', 'scroll');
+    if (pause !== 'none') {
+      touch('start', 190, 600);
+      const drag = pause === 'cancel' || pause === 'hold';
+      const y = drag ? 544 : pause === 'drift' ? 605 : 600;
+      if (drag) { h.step(49); touch('move', 190, 578); }
+      if (y !== 600) { h.step(65); touch('move', 190, y); }
+      if (pause === 'hold') h.step(145);
+      touch(pause === 'cancel' || pause === 'interrupt' ? 'cancel' : 'end', 190, y);
+      h.step(28);
+    }
+    touch('start', 190, 620);
+    for (let i = 1; i <= 8; i++) { h.step(20); touch('move', 190, 620 - 7 * i); }
+    touch('end', 190, 564);
+    h.step(850);
+    assert.equal(h.current(), 'w3', pause);
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a canceled contact before the first move only retains a live, unfinished stop', () => {
+  for (const mode of ['coast', 'reset', 'resize', 'key', 'hidden', 'dialog', 'expired']) {
+    const h = harness(5, 844);
+    startUp(h);
+    const contact = finger(h);
+    contact('start'); contact('cancel');
+    h.step(25);
+    assert.equal(h.feed.scrollTop, 280, 'the canceled contact schedules no movement');
+    if (mode === 'reset') h.reset();
+    if (mode === 'resize') h.dispatch('window', 'resize');
+    if (mode === 'key') h.key('Escape');
+    if (mode === 'hidden') h.context.document.hidden = true;
+    if (mode === 'dialog') h.overlay('reader', true, true);
+    if (mode === 'expired') h.tick(300);
+    // Only active native motion is allowed to finish the original swipe.
+    h.feed.scrollTop = 265;
+    h.dispatch('feed', 'scroll');
+    if (mode === 'coast') assert.equal(h.feed.scrollTop, 280, 'no backward frame');
+    h.step(900);
+    assert.equal(h.feed.scrollTop, mode === 'coast' ? 844 : 265, mode);
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a tap during a rise cannot activate a different control that slides under the thumb', () => {
+  for (const same of [false, true]) {
+    const h = harness(5, 844);
+    startUp(h);
+    const photo = {closest: () => photo};
+    const target = {closest: s => s === '.card' ? h.cards[1] : same ? photo : null};
+    const point = {clientX:190, clientY:620, identifier:3};
+    h.dispatch('feed', 'touchstart', {target, touches:[point]});
+    h.context.document.elementFromPoint = () => photo;
+    h.feed.scrollTop = 546; h.dispatch('feed', 'scroll');
+    const lift = h.dispatch('feed', 'touchend', {target, touches:[], changedTouches:[point]});
+    assert.equal(lift.prevented, !same);
+    h.step(850);
+    assert.equal(h.current(), 'w2');
+  }
+});
+
+test('a held thumb cannot pump an early rise by wobbling back to the same spot', () => {
+  const h = harness(7, 844);
+  startUp(h); h.feed.scrollTop = 686;
+  thumbSwipe(h, 60, 160);
+  h.step(31);
+  const touch = finger(h, h.cards[1]);
+  touch('start', 190, 620);
+  // WebKit needs the controls on both visible pages to stay hit-testable.
+  assert.deepEqual(h.cards.filter(c => c.style.contentVisibility === 'visible'), h.cards.slice(1, 3));
+  h.step(38); touch('move', 190, 590);
+  const grabbed = h.feed.scrollTop;
+  h.step(167);
+  for (const jitter of [3,0,1,0,2,0]) {
+    h.step(25); touch('move', 190, 590 + jitter);
+    assert.equal(h.feed.scrollTop, grabbed - jitter);
+  }
+  touch('end', 190, 590);
+  h.step(900);
+  assert.equal(h.current(), 'w3');
+  assert.equal(h.cards.some(c => c.style.contentVisibility), false);
+  assert.deepEqual(h.likes, []);
+});
+
+test('each new stroke inherits the last committed destination, including before halfway', () => {
+  for (const [distance, duration, gap] of [[48,145,0], [56,180,8], [60,160,65], [124,150,35], [132,360,45]]) {
+    const height = 844, h = harness(11, height);
+    startUp(h); // Only a third of the next article is visible.
+    for (let i = 1; i <= 7; i++) {
+      const top = h.feed.scrollTop;
+      const touch = finger(h, h.cards[Math.floor((top + 590) / height)]);
+      touch('start', 190, 620, i);
+      assert.equal(h.feed.scrollTop, top);
+      for (let n = 1; n <= 10; n++) {
+        const before = h.feed.scrollTop;
+        h.step(duration / 10);
+        touch('move', 190 + n, 620 - distance * n / 10, i);
+        h.dispatch('feed', 'scroll');
+        assert.ok(h.feed.scrollTop >= before, 'stay under the moving thumb');
+      }
+      assert.ok(h.feed.scrollTop > (i - 1) * height, 'each destination has to come into view');
+      assert.ok(h.feed.scrollTop < (i + 1) * height, 'no skipped article');
+      touch('end', 200, 620 - distance, i);
+      h.step(gap);
+    }
+    h.step(850);
+    assert.equal(h.current(), 'w9', distance + 'px in ' + duration + 'ms');
+    assert.equal(h.feed.scrollTop, 8 * height);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('stale native frames cannot drag an interrupted rise backwards before the move or after lift', () => {
+  const h = harness(6, 844);
+  startUp(h);
+  const touch = finger(h, h.cards[0]);
+  touch('start', 190, 510);
+  h.feed.scrollTop = 290; h.dispatch('feed', 'scroll');
+  h.feed.scrollTop = 253; h.dispatch('feed', 'scroll');
+  assert.equal(h.feed.scrollTop, 290);
+  assert.equal(h.feed.style.scrollSnapType, 'none');
+  h.step(55); touch('move', 190, 490);
+  h.step(70); touch('move', 190, 450);
+  const atLift = h.feed.scrollTop;
+  touch('end', 190, 450);
+  h.feed.scrollTop -= 33; h.dispatch('feed', 'scroll');
+  assert.equal(h.feed.scrollTop, atLift);
+  h.step(850);
+  assert.equal(h.current(), 'w3');
+  assert.equal(h.feed.style.scrollSnapType, '');
+  assert.deepEqual(h.likes, []);
+});
 
 test('a second upward drag moves the rising card under the finger before release', () => {
   for (const progress of [280, 300, 450, 555, 600]) {
@@ -954,6 +1236,66 @@ test('a curved upward flick can catch a nearly settled card without saving or sk
     assert.equal(h.current(), top ? 'w3' : 'w2');
     assert.equal(h.feed.style.overflowY, '');
     assert.equal(h.feed.style.scrollSnapType, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a curved start before, across or after alignment stays available to the upward stroke', () => {
+  for (const sign of [-1, 1]) for (const phase of ['rising', 'crossing', 'landed', 'resting']) {
+    const h = harness(5, 844);
+    startUp(h);
+    h.feed.scrollTop = phase === 'rising' ? 665 : phase === 'crossing' ? 835 : 844;
+    if (phase === 'resting') h.tick(310);
+    const contact = h.feed.scrollTop;
+    const touch = finger(h, h.cards[1]);
+    touch('start', 200, 620);
+    if (phase === 'crossing') { h.feed.scrollTop = 844; h.dispatch('feed', 'scroll'); }
+    for (const [ms, dx, up] of [[34,19,7],[31,22,20],[33,22,36],[63,24,68],[64,25,100],[50,26,124],[48,27,148],[62,28,180]]) {
+      h.step(ms); touch('move', 200 + sign * dx, 620 - up);
+      assert.equal(vm.runInContext('feedMotionLocked', h.context), false, phase);
+    }
+    assert.equal(h.feed.scrollTop, contact + 180, 'do not count the last native frame twice');
+    touch('end', 200 + sign * 28, 440); h.step(850);
+    assert.equal(h.current(), 'w3', phase);
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('the last small samples of a slowing stroke count until a real pause', () => {
+  for (const hold of [55, 95]) {
+    const h = harness(5, 844);
+    startUp(h); h.feed.scrollTop = 835;
+    const touch = finger(h, h.cards[1]);
+    touch('start', 200, 600, 2, 500);
+    for (const [t,y] of [[31,24],[98,66],[162,99],[225,123],[257,132],[290,138],
+        [307,141],[322,143],[339,144],[355,145]]) touch('move', 200, 600 - y, 2, 500 + t);
+    touch('end', 200, 455, 2, 855 + hold); h.step(850);
+    assert.equal(h.current(), hold === 55 ? 'w3' : 'w2');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('a steady stroke on a settled card survives native snap-back after a gentle finish', () => {
+  const path = [[80,17],[97,23],[131,40],[148,49],[196,80],[245,111],[278,129],
+    [327,149],[341,154],[360,157],[375,159],[392,160]];
+  assert.equal(settledDrag(0, path, 10), 1688);
+  assert.equal(settledDrag(0, path, 95), 844);
+});
+
+test('a fresh upward stroke can move a settled card even if the browser consumes the pan', () => {
+  for (const end of ['end','cancel','hold','reverse']) {
+    const h = harness(5, 844);
+    startUp(h); h.feed.scrollTop = 844; h.tick(320);
+    const touch = finger(h, h.cards[1]);
+    touch('start', 190, 620);
+    for (let i = 1; i <= 10; i++) { h.step(44); touch('move', 190, 620 - i * 15); }
+    assert.equal(h.feed.scrollTop, 994, 'move under the thumb before it lifts');
+    if (end === 'hold') h.step(150);
+    touch(end === 'cancel' ? 'cancel' : 'end', 190, end === 'reverse' ? 510 : 470);
+    h.step(900);
+    assert.equal(h.current(), end === 'end' ? 'w3' : 'w2', end);
     assert.deepEqual(h.likes, []);
     assert.equal(h.refreshes, 0);
   }

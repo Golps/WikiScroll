@@ -292,21 +292,54 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   // Repeat an ordinary, slightly diagonal stroke while the next guide is
   // rising. Keep the input timestamps independent of the test runner's load.
   await run("const middleGuide=guides[3].nextElementSibling, lastGuide=middleGuide.nextElementSibling");
-  const ordinarySwipe=async()=>{
+  const upwardSwipe=async(step=15,interval=44)=>{
     const start=Date.now();
     for(let i=0;i<=10;i++){
-      const time=start+i*44;
+      const time=start+i*interval;
       if(i)await sleep(Math.max(0,time-Date.now()));
       await send('Input.dispatchTouchEvent',{type:i?'touchMove':'touchStart',timestamp:time/1000,
-        touchPoints:[{x:195+i*2,y:636-i*15}]});
+        touchPoints:[{x:195+i*2,y:636-i*step}]});
     }
-    await send('Input.dispatchTouchEvent',{type:'touchEnd',timestamp:(start+452)/1000,touchPoints:[]});
+    await send('Input.dispatchTouchEvent',{type:'touchEnd',timestamp:(start+interval*10+12)/1000,touchPoints:[]});
   };
-  await ordinarySwipe();
+  await upwardSwipe();
   await eventually(()=>run("middleGuide.getBoundingClientRect().top"),y=>y>0&&y<250,'Rising guide at normal pace');
-  await ordinarySwipe();
+  await upwardSwipe();
   await eventually(()=>run(`getCurrentFeedCard()===lastGuide && Math.abs(lastGuide.getBoundingClientRect().top)<1 &&
     getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Two ordinary swipes, two guides');
+  // The first small sideways shift of an upward stroke must not lock in a
+  // save or skip. Test a new contact immediately after the guide lines up.
+  await run("const afterCurve=lastGuide.nextElementSibling");
+  await touch('touchStart',195,620);
+  for(const [dx,dy] of [[20,7],[21,15],[23,41],[24,80],[25,121],[27,160]]){
+    await sleep(32);await touch('touchMove',195+dx,620-dy);
+    assert.equal(await run("feedMotionLocked"),false,'Curved stroke must stay available for scrolling');
+  }
+  assert.ok(await run("lastGuide.getBoundingClientRect().top < -125"),'Guide follows the finger');
+  await touch('touchEnd');
+  await eventually(()=>run(`getCurrentFeedCard()===afterCurve && Math.abs(afterCurve.getBoundingClientRect().top)<1 &&
+    getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'One guide after alignment');
+  // No reset or wait for a stop between these light strokes. A pair alone
+  // misses a lost handoff on the third or fourth guide.
+  await run("const deck=[...document.querySelectorAll('#feed .card[data-id]')], fourth=deck[deck.indexOf(afterCurve)+4]");
+  assert.ok(await run('!!fourth'));
+  for(let i=0;i<4;i++){
+    if(i)await sleep(65);
+    await upwardSwipe(6,16);
+  }
+  await eventually(()=>run(`getCurrentFeedCard()===fourth && Math.abs(fourth.getBoundingClientRect().top)<1 &&
+    getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Four light swipes, four guides');
+  // A mobile toolbar can change the height between two strokes. Resizing
+  // during the second rise must not return the reader to the previous guide.
+  await run("const afterBar=fourth.nextElementSibling?.nextElementSibling?.nextElementSibling");
+  assert.ok(await run('!!afterBar?.dataset.id'));
+  await upwardSwipe(12,24); await sleep(90);
+  await upwardSwipe(12,24);
+  await resize(390,782);
+  await sleep(40); await upwardSwipe(12,24);
+  await eventually(()=>run(`getCurrentFeedCard()===afterBar && Math.abs(afterBar.getBoundingClientRect().top)<1 &&
+    getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Three guides across a height change');
+  await resize(390,844);
   assert.deepEqual(await run("JSON.parse(localStorage.ws_liked).map(a=>a.id)"),[saved]);
   await send('Emulation.setTouchEmulationEnabled',{enabled:false});
   await send('Network.setBypassServiceWorker',{bypass:false});

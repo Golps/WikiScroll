@@ -1705,6 +1705,52 @@ test('flick speed affects the early glide, while refresh rate changes only the f
   }
 });
 
+test('a short flick after a rest works with coalesced moves across the landing', () => {
+  for (const delay of [340, 450, 500, 600, 720, 900]) {
+    for (const first of [1, 3, 4]) {
+      for (const [distance, duration, hold, advance] of [
+        [54, 80, 12, true], [54, 160, 12, true], [54, 320, 12, false],
+        // A delayed first report at 32px, then two 11px moves 50ms apart.
+        [54, 250, 12, true],
+        [34, 80, 12, false], [54, 80, 110, false],
+      ]) {
+        const h = harness(5, 844);
+        startUp(h); h.step(delay);
+        const top = h.feed.scrollTop;
+        assert.ok(top > 844 * .9 && (delay < 720 ? top < 844 : top === 844));
+        const touch = finger(h, h.cards[1]);
+        touch('start', 190, 620); h.step(155);
+        // Same path and timing, but the browser may combine the early samples.
+        for (let i = first; i <= 5; i++) {
+          h.step(duration * (i === first ? first : 1) / 5);
+          touch('move', 190 + i, 620 - Math.round(distance * i / 5));
+        }
+        assert.equal(h.feed.scrollTop, top + distance);
+        h.step(hold); touch('end', 195, 620 - distance); h.step(900);
+        assert.equal(h.feed.scrollTop, advance ? 1688 : 844, [delay, first, distance, duration, hold].join('/'));
+        assert.deepEqual(h.likes, []);
+        assert.equal(h.refreshes, 0);
+      }
+    }
+  }
+});
+
+test('a busy callback before a glide frame cannot change its position on the same timeline', () => {
+  function positions(late) {
+    const h = harness(5, 844);
+    startUp(h);
+    const clock = h.context.performance.now;
+    const offsets = [];
+    for (let i = 0; i < 12; i++) {
+      h.context.performance.now = () => clock() + (late && i % 2 ? 8 : 0);
+      h.step(1000 / 60);
+      offsets.push(h.feed.scrollTop);
+    }
+    return offsets;
+  }
+  assert.deepEqual(positions(true), positions(false));
+});
+
 test('a short flick after resting on the arriving card advances once', () => {
   for (const top of [675, 760, 827]) {
     for (const [distance, duration, hold, advance] of [

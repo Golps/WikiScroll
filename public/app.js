@@ -2992,10 +2992,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       const previous = Math.max(0, 1 - elapsed / FLICK_PAUSE);
       return (distance - extra) * remaining * (1 - coast) + extra * previous * previous;
     }
-    function frame() {
+    function frame(timestamp) {
       if (!card.isConnected || feedMotionLocked || document.hidden || feedInputBlocked()) return releaseVertical();
       // Pruning earlier cards while frames are paused can move the same stop.
-      const elapsed = performance.now() - start;
+      // Use the same clock as the animated pair. Work earlier in this
+      // frame must not speed up this step and slow down the next one.
+      const elapsed = Math.max(0, timestamp - start);
       // Even an instant landing must outlast the browser's last momentum
       // frames. A fresh touch always gets control immediately.
       if (elapsed >= duration) {
@@ -3080,11 +3082,16 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         steady = drag > Math.max(MIN_VERTICAL_TRAVEL, distance * moving / FLICK_WINDOW) &&
           (travel > elapsed * FLICK_SPEED / 2 || drag > (moving - FLICK_WINDOW) * FLICK_SPEED);
       }
-      // A thumb can rest on a rising article before flicking again. Require
-      // a continuing stroke at the usual pace after the axis is clear.
-      const caughtFlick = start.caught && start.handoff?.sign === direction && !start.restart &&
-        moving > 0 && moving <= FLICK_WINDOW && drag >= travel / 2 && drag >= distance * moving / FLICK_WINDOW;
-      repeat = caughtFlick || (continuous && travel >= required) || (travel >= distance && (steady || resumed || restart || quick));
+      // A resting thumb can flick just before or after landing. The first
+      // move may already include most of the stroke. Check the pace of the
+      // remaining movement, not how much the browser combined into that move.
+      // For a short stroke, project its actual travel over the flick
+      // window, allowing the same finger jitter as the movement clock.
+      const pacedDistance = Math.min(distance, travel - MOVE_JITTER);
+      const restedFlick = (start.resting || (start.caught && start.handoff?.sign === direction)) &&
+        !start.restart && moving > 0 && moving <= FLICK_WINDOW && drag > MOVE_JITTER &&
+        drag >= pacedDistance * moving / FLICK_WINDOW;
+      repeat = restedFlick || (continuous && travel >= required) || (travel >= distance && (steady || resumed || restart || quick));
     }
     if (travel <= MIN_VERTICAL_TRAVEL || travel <= Math.abs(start.x - point.clientX) * 1.4 ||
         (!repeat && travel <= (now - start.time) * FLICK_SPEED) || now - start.moved >= FLICK_PAUSE) return 0;

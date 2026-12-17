@@ -2788,22 +2788,26 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       const badge = ind(card, cls);
       if (badge) badge.style.transition = 'none';
     }
-    d = { card, held, fadeFrom, cardTop: feedCardTop(card), dx: 0, raf: 0, live: true };
+    d = { ...prepareDrag(card, touch, position), held, fadeFrom, raf: 0, live: true };
+    feedMotionLocked = true;
+  }
+  function prepareDrag(card, touch, position) {
+    const drag = {card, cardTop: feedCardTop(card), dx: 0};
     // Let the prepared card follow a sideways touch just as the next page
     // follows a vertical scroll. Only paint a preview, never move the snap point.
     const next = card.nextElementSibling;
     if (touch && next?.dataset.id && typeof next.animate === 'function' &&
-        !reducedMotion?.matches && (held || Math.abs(feed.scrollTop - d.cardTop) <= 1)) {
-      d.next = next;
-      d.width = feed.clientWidth || window.innerWidth;
-      d.rise = feedCardTop(next) - (position ?? d.cardTop);
-      d.lift = 0;
+        !reducedMotion?.matches && (position != null || Math.abs(feed.scrollTop - drag.cardTop) <= 1)) {
+      drag.next = next;
+      drag.width = feed.clientWidth || window.innerWidth;
+      drag.rise = feedCardTop(next) - (position ?? drag.cardTop);
+      drag.lift = 0;
       card.style.zIndex = '2';
       next.style.contentVisibility = 'visible';
     }
-    feedMotionLocked = true;
     card.style.transition = 'none';
     card.style.willChange = 'transform';
+    return drag;
   }
   function dragFrame() {
     if (!d || !d.live) return;
@@ -2818,27 +2822,34 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // forces layout), so the drag isn't held to requestAnimationFrame's rate.
   function dragMove(dx) {
     if (!d || !d.live) return;
-    d.dx = dx;
-    const rot = Math.max(-16, Math.min(16, dx * 0.035));
-    d.card.style.transform = `translate3d(${dx}px,0,0) rotate(${rot}deg)`;
-    if (d.next) {
-      d.lift = Math.min(0.85, Math.abs(dx) / d.width) * d.rise;
-      d.next.style.transform = `translate3d(0,${-d.lift}px,0)`;
-    }
+    paintDrag(d, dx);
     setIndicators(d.card, dx, d.fadeFrom);
     if (!d.raf) d.raf = requestAnimationFrame(dragFrame);
+  }
+  function paintDrag(drag, dx) {
+    drag.dx = dx;
+    const rot = Math.max(-16, Math.min(16, dx * 0.035));
+    drag.card.style.transform = `translate3d(${dx}px,0,0) rotate(${rot}deg)`;
+    if (drag.next) {
+      drag.lift = Math.min(0.85, Math.abs(dx) / drag.width) * drag.rise;
+      drag.next.style.transform = `translate3d(0,${-drag.lift}px,0)`;
+    }
   }
   function dragEndInternal(transfer = false) {
     if (d?.held && !transfer) restoreSnap();
     if (d?.raf) cancelAnimationFrame(d.raf);
-    if (d?.next) {
-      d.card.style.zIndex = '';
-      d.next.style.transform = '';
-      d.next.style.contentVisibility = '';
-    }
-    if (d?.card) d.card.style.willChange = '';
+    if (d) clearDrag(d);
     d = null;
     if (!flyLock) feedMotionLocked = false;
+  }
+
+  function clearDrag(drag) {
+    if (drag.next) {
+      drag.card.style.zIndex = '';
+      drag.next.style.transform = '';
+      drag.next.style.contentVisibility = '';
+    }
+    drag.card.style.willChange = '';
   }
 
   function springBack(card, drag = null) {
@@ -3840,6 +3851,35 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // ── TOUCH ──
   let startX=0, startY=0, swiping=false, lpTimer=null, touchCard=null;
   let touchId, touchArticle, touchTime, arriving, ignoredX;
+  // Show the sideways movement without claiming the gesture. A short
+  // horizontal lead can still turn into a vertical swipe or a tap.
+  let lead = null;
+  function clearLead(retract = false) {
+    if (!lead) return;
+    clearDrag(lead);
+    if (retract && Math.abs(lead.dx) > 10 && !glide && lead.card.isConnected) springBack(lead.card, lead);
+    else lead.card.style.transform = '';
+    lead = null;
+  }
+  function previewSide(dx, dy) {
+    const width = Math.abs(dx), ahead = width - Math.abs(dy);
+    if (ahead <= 0 || !swipeEnabled || !touchCard || arriving || flyLock || feedMotionLocked ||
+        touchCard.dataset.id !== touchArticle || verticalTouch?.grab || window.visualViewport?.scale > 1.05)
+      return clearLead();
+    if (!lead) {
+      if (touchCard !== curCard() || (verticalTouch?.handoff && touchCard !== glide?.card)) return;
+      lead = prepareDrag(touchCard, true, glide ? feed.scrollTop : null);
+    }
+    // Fade out near the diagonal. At the axis decision the offset is
+    // already one to one, including when the thumb drifts a few pixels.
+    paintDrag(lead, dx * Math.min(1, ahead / Math.min(10, width / 2)));
+  }
+  // Some browsers deliver pointer positions before the first touchmove.
+  if ('ontouchstart' in window) feed.addEventListener('pointermove', ev => {
+    if (ev.pointerType !== 'touch' || !ev.isPrimary || !touchCard || swiping || ignoredX ||
+        !verticalTouch || verticalTouch.motionY != null || ev.target.closest('.card') !== touchCard) return;
+    previewSide(ev.clientX - startX, ev.clientY - startY);
+  }, {passive:true});
   // A second touch might be another skip. Only pair completed, stationary
   // taps on the same card, using the original start-to-start window.
   let tap = null, lastTap = null, zoomUntil = 0;
@@ -3917,7 +3957,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (time < zoomUntil || image || ev.target.closest('.cbg')) clearTaps();
     else tap = {card, time, x:startX, y:startY, id:touchId, landingTop:handoff ? feed.scrollTop : null};
     velReset(startX);
-    if(ambientEnabled)lpTimer = setTimeout(()=>{ if(ambientEnabled&&!swiping){ openAmbient(card); touchCard=null; } lpTimer=null; },620);
+    if(ambientEnabled)lpTimer = setTimeout(()=>{ if(ambientEnabled&&!swiping){ clearLead(); openAmbient(card); touchCard=null; } lpTimer=null; },620);
   },{passive:true});
 
   document.addEventListener('touchmove', ev => {
@@ -3947,12 +3987,13 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     if (tap && Math.hypot(dx, dy) > 10) clearTaps();
     if (!swiping) {
-      if (Math.abs(dy)>Math.abs(dx)+8) { clearTimeout(lpTimer); touchCard=null; return; }
-      if (Math.abs(dx) <= 10) return;
+      if (Math.abs(dy)>Math.abs(dx)+8) { clearLead(); clearTimeout(lpTimer); touchCard=null; return; }
+      if (Math.abs(dx) <= 10) return previewSide(dx, dy);
       clearTimeout(lpTimer);
       // A short sideways lead can curve into either vertical direction.
       // Wait until a sideways flick could actually commit.
       if (dy !== 0 && (Math.abs(dx) <= SIDE_FLICK_MIN || Math.abs(dx) <= Math.abs(dy) + 10)) {
+        previewSide(dx, dy);
         velPush(ev.touches[0].clientX);
         if (swipeEnabled && ev.cancelable) {
           ev.preventDefault();
@@ -3967,6 +4008,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       // discard the prior vertical stop on an early or stale contact.
       if (glide && (touchCard !== curCard() || (verticalTouch?.handoff && touchCard !== glide.card)))
         return cancelTouch();
+      clearLead();
       swiping=true;
       if (swipeEnabled) dragStart(touchCard, true, dy === 0 ? 10 : SIDE_FLICK_MIN);
     }
@@ -3978,6 +4020,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     clearTimeout(lpTimer);
     if (touchCard && (ev.touches.length || ev.changedTouches?.[0]?.identifier !== touchId ||
         touchCard.dataset.id !== touchArticle)) return cancelTouch();
+    clearLead(true);
     if (tap) finishTap(ev);
     if (!touchCard || !swiping || flyLock) { touchCard=null; swiping=false; return; }
     const card = touchCard; touchCard=null; swiping=false;
@@ -3991,6 +4034,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   },{passive:false});
 
   function cancelTouch() {
+    clearLead();
     clearTaps();
     clearTimeout(lpTimer);
     if (d) {

@@ -359,6 +359,54 @@ test('fresh swipes can take over the visible destination of a touch skip', () =>
   assert.equal(h.refreshes, 0);
 });
 
+test('a sideways lead follows the finger before either action is eligible', () => {
+  for (const sign of [-1, 1]) for (const drift of [0, 1, 2, 3]) {
+    const h = harness(4, 800, [], false, true), [a, b] = h.cards;
+    h.feed.clientWidth = 400;
+    const touch = finger(h, a);
+    touch('start', 180, 400);
+    const check = dx => {
+      assert.ok(a.style.transform?.startsWith('translate3d(' + sign * dx + 'px,0,0)'), [sign, drift, dx].join('/'));
+      const lift = Number(b.style.transform.match(/,-([\d.]+)px/)[1]);
+      assert.ok(Math.abs(lift - 2 * dx) < .01);
+      assert.equal(h.feed.scrollTop, 0);
+      assert.deepEqual(h.likes, []);
+    };
+    h.dispatch('feed', 'pointermove', {pointerType:'touch', isPrimary:true,
+      target:{closest:() => a}, clientX:180 + sign * 3, clientY:400});
+    check(3);
+    for (const dx of [6, 9, 12, 20, 29, 30, 31, 36]) {
+      h.step(30); touch('move', 180 + sign * dx, 400 + drift);
+      check(dx);
+      if (dx <= (drift ? 30 : 10)) assert.equal(vm.runInContext('feedMotionLocked', h.context), false);
+    }
+    touch('cancel', 180 + sign * 36, 400 + drift); h.step(900);
+    assert.equal(h.current(), 'w1');
+    assert.deepEqual(h.likes, []);
+    assert.ok(!b.style.transform);
+  }
+});
+
+test('a sideways preview yields to a vertical swipe, lift, reset or cancellation', () => {
+  for (const sign of [-1, 1]) for (const end of ['up', 'end', 'cancel', 'reset']) {
+    const h = harness(5, 800, []), [a, b] = h.cards, touch = finger(h, a);
+    touch('start', 180, 400); h.step(18); touch('move', 180 + sign * 24, 402);
+    assert.ok(b.style.transform);
+    if (end === 'up') {
+      h.step(40); touch('move', 180 + sign * 25, 320);
+      h.step(42); touch('move', 180 + sign * 25, 250);
+      touch('end', 180 + sign * 25, 250);
+    } else if (end === 'reset') h.reset();
+    else touch(end, 180 + sign * 24, 402);
+    h.step(950);
+    assert.equal(h.current(), end === 'up' ? 'w2' : end === 'reset' ? 'w1000' : 'w1');
+    assert.ok(!b.style.transform && !a.style.zIndex);
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+    assert.equal(vm.runInContext('feedMotionLocked', h.context), false);
+  }
+});
+
 test('touch saves and skips track the finger and continue at the same position on release', () => {
   for (const sign of [-1, 1]) {
     const anims = [], h = harness(4, 800, anims), [a, b, c] = h.cards;

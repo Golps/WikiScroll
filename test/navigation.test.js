@@ -36,7 +36,7 @@ function harness(count, height = 700, anims = null, reduced = false) {
   function addCard(id) {
     const card = {
       ...element(), dataset: {id: 'w' + id}, offsetParent: feed,
-      get offsetTop() { return cards.indexOf(this) * height; },
+      get offsetTop() { return cards.indexOf(this) * feed.clientHeight; },
       get previousElementSibling() { return cards[cards.indexOf(this) - 1]; },
       get nextElementSibling() { return cards[cards.indexOf(this) + 1]; },
       getBoundingClientRect() { return {top: 30 + (this.visualTop ?? this.offsetTop - feed.scrollTop)}; },
@@ -950,6 +950,96 @@ function startUp(h) {
   h.step(55);
   h.feed.scrollTop = 280; h.dispatch('feed', 'scroll');
 }
+
+function changeFeedHeight(h, height) {
+  h.feed.clientHeight = height;
+  h.dispatch('window', 'resize');
+}
+
+test('browser bar changes preserve an accepted native or interrupted rise, including across a new touch', () => {
+  for (const previous of [false, true]) for (const repeat of [false, true]) {
+    const h = harness(7, 800);
+    startUp(h);
+    if (previous) {
+      const touch = finger(h, h.cards[1]);
+      touch('start', 200, 580);
+      for (let i = 1; i <= 7; i++) { h.step(22); touch('move', 200, 580 - 16 * i); }
+      touch('end', 200, 468); h.step(90);
+    }
+    const target = previous ? 2 : 1;
+    for (const height of [855, 780, 820]) {
+      const ratio = h.feed.scrollTop / h.feed.clientHeight;
+      changeFeedHeight(h, height);
+      const top = h.feed.scrollTop;
+      assert.ok(Math.abs(top - ratio * height) < 1, 'keep fractional progress on the same article');
+      for (const badSnap of [0, target * height]) {
+        h.feed.scrollTop = badSnap; h.dispatch('feed', 'scroll');
+        assert.equal(h.feed.scrollTop, top, 'discard a stale snap in either direction');
+      }
+      h.step(20);
+      assert.ok(h.feed.scrollTop > top && h.feed.scrollTop < target * height);
+    }
+    if (repeat) {
+      const next = finger(h, h.cards[target]);
+      next('start', 200, 600);
+      for (let i = 1; i <= 8; i++) { h.step(20); next('move', 200, 600 - 7 * i); }
+      next('end', 200, 544);
+    }
+    h.step(!repeat && previous ? 590 : 800);
+    assert.equal(h.feed.scrollTop, (target + Number(repeat)) * 820);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('height changes during a drag keep the finger in charge, including deliberate holds and cancellations', () => {
+  for (const rising of [false, true]) for (const finish of ['up', 'cancel', 'hold']) {
+    const h = harness(5, 800);
+    if (rising) startUp(h);
+    const contact = finger(h, h.cards[Number(rising)]);
+    contact('start', 200, 570);
+    h.step(42); contact('move', 200, 540);
+    if (!rising) h.feed.scrollTop = 18;
+    changeFeedHeight(h, 860);
+    const top = h.feed.scrollTop;
+    h.step(48); contact('move', 202, 511);
+    assert.ok(Math.abs(h.feed.scrollTop - top - 29) < 1, 'new height keeps the next finger delta');
+    if (finish === 'hold') h.step(145);
+    contact(finish === 'cancel' ? 'cancel' : 'end', 202, 511);
+    h.step(900);
+    const expected = Number(rising) + Number(finish === 'up');
+    // A cancelled first pan returns control to native snap. The unit
+    // harness has no browser momentum, so there must be no scripted move.
+    assert.equal(h.current(), 'w' + (expected + 1), finish);
+    if (!rising && finish === 'cancel') assert.equal(h.feed.scrollTop, top + 29);
+    else assert.equal(h.feed.scrollTop, expected * 860, finish);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('rotation, zoom, dialogs, a cancelled contact and a replaced feed still discard the old rise', () => {
+  for (const mode of ['rotate', 'zoom', 'hidden', 'dialog', 'cancel', 'reset']) {
+    const h = harness(5, 800);
+    startUp(h);
+    if (mode === 'rotate') h.context.window.innerWidth = 610;
+    if (mode === 'zoom') h.context.window.visualViewport = {scale:2};
+    if (mode === 'hidden') h.context.document.hidden = true;
+    if (mode === 'dialog') h.overlay('reader', true, true);
+    if (mode === 'cancel') { const press = finger(h); press('start'); press('cancel'); }
+    if (mode === 'reset') h.reset();
+    changeFeedHeight(h, 740);
+    const top = h.feed.scrollTop;
+    h.step(900);
+    assert.equal(h.feed.scrollTop, top, mode);
+    assert.equal(h.feed.style.scrollSnapType, '', mode);
+    assert.equal(h.feed.style.overflowY, '', mode);
+  }
+});
 
 test('a light stroke can immediately follow another, even after a cancelled or resting touch', () => {
   for (const pause of ['none', 'rest', 'drift', 'interrupt', 'cancel', 'hold']) {

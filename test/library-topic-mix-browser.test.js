@@ -329,6 +329,17 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   }
   await eventually(()=>run(`getCurrentFeedCard()===fourth && Math.abs(fourth.getBoundingClientRect().top)<1 &&
     getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Four light swipes, four guides');
+  // A mobile toolbar can change the height between two strokes. Resizing
+  // during the second rise must not return the reader to the previous guide.
+  await run("const afterBar=fourth.nextElementSibling?.nextElementSibling?.nextElementSibling");
+  assert.ok(await run('!!afterBar?.dataset.id'));
+  await upwardSwipe(12,24); await sleep(90);
+  await upwardSwipe(12,24);
+  await resize(390,782);
+  await sleep(40); await upwardSwipe(12,24);
+  await eventually(()=>run(`getCurrentFeedCard()===afterBar && Math.abs(afterBar.getBoundingClientRect().top)<1 &&
+    getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Three guides across a height change');
+  await resize(390,844);
   assert.deepEqual(await run("JSON.parse(localStorage.ws_liked).map(a=>a.id)"),[saved]);
   await send('Emulation.setTouchEmulationEnabled',{enabled:false});
   await send('Network.setBypassServiceWorker',{bypass:false});

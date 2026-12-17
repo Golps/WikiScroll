@@ -812,6 +812,39 @@ test('a short upward flick works after settling, with or without a diagonal star
   }
 });
 
+test('a diagonal start that cancels native scroll still accepts a normal swipe', () => {
+  const path = Array.from({length:10}, (_, i) => [(i + 1) * 44, (i + 1) * 15]);
+  assert.equal(settledDrag(13, path), 1688);
+  assert.equal(settledDrag(13, path, 90), 844, 'a pause before lift stays put');
+  const eased = [[50,16],[105,35],[162,52],[230,74],[305,96],[370,120],[440,144],
+    [505,165],[553,175],[568,177],[584,179],[600,180]];
+  assert.equal(settledDrag(13, eased, 30), 1688, 'the last small samples still belong to the swipe');
+});
+
+test('the article touched during a slow snap can become current by the first move', () => {
+  const h = harness(5, 844), first = finger(h);
+  first('start', 190, 620);
+  for (let i = 1; i <= 10; i++) {
+    h.step(44); first('move', 190, 620 - i * 15);
+    h.feed.scrollTop = i * 14;
+  }
+  first('end', 190, 470);
+  h.step(65); h.feed.scrollTop = 390;
+  const next = finger(h, h.cards[1]);
+  next('start', 190, 620);
+  // The native snap progresses while the browser waits for touch slop.
+  h.feed.scrollTop = 495;
+  for (let i = 1; i <= 10; i++) {
+    h.step(44); next('move', 190, 620 - i * 15);
+  }
+  assert.equal(h.feed.scrollTop, 630, 'count the native motion only once');
+  next('end', 190, 470); h.step(850);
+  assert.equal(h.current(), 'w3');
+  assert.equal(h.feed.scrollTop, 1688);
+  assert.deepEqual(h.likes, []);
+  assert.equal(h.refreshes, 0);
+});
+
 test('a pause during a settled drag requires a fresh flick, even with thumb jitter', () => {
   for (const drift of [0, 13]) for (const jitter of [[], [[160,106], [220,109]]]) {
     const path = [[25,17], [50,56], [90,108], ...jitter, [280,122]];
@@ -960,6 +993,74 @@ test('short and longer continuous flicks work on either side of the old release 
     h.step(850);
     assert.equal(h.feed.scrollTop, advance ? 1200 : 600, distance + 'px in ' + duration + 'ms');
     assert.deepEqual(h.likes, []);
+  }
+});
+
+function thumbSwipe(h, distance, duration, {rest = 0, hold = 12, drift = 0} = {}) {
+  const touch = finger(h, h.cards[1]);
+  const top = h.feed.scrollTop;
+  touch('start', 190, 620);
+  h.step(rest);
+  const steps = Math.round(duration / 16);
+  for (let i = 1; i <= steps; i++) {
+    h.step(duration / steps);
+    touch('move', 190 + drift * i / steps, 620 - distance * i / steps);
+  }
+  assert.equal(h.feed.scrollTop, top + distance, 'the card follows the whole stroke');
+  h.step(hold);
+  touch('end', 190 + drift, 620 - distance);
+}
+
+test('a steady upward swipe on a settling article advances once at normal thumb speed', () => {
+  for (const [top, distance, duration, options, advance] of [
+    [700, 150, 440, {}, true],
+    [818, 120, 355, {drift:-24}, true],
+    [842, 94, 370, {drift:12}, true],
+    [844, 198, 540, {}, true],
+    [740, 180, 380, {rest:190}, true],
+    [740, 208, 720, {drift:25}, true],
+    [740, 210, 800, {}, false],
+    // A short lift delay is normal. Stopping before lift should cancel
+    // both a shorter swipe and a longer one, as in a native pan.
+    [740, 95, 295, {hold:75}, true],
+    [740, 95, 295, {hold:85}, false],
+    [740, 180, 600, {hold:75}, true],
+    [740, 180, 600, {hold:85}, false],
+    [740, 125, 420, {hold:90}, false],
+    [740, 150, 440, {hold:160}, false],
+    [740, 58, 330, {rest:190}, false],
+  ]) {
+    const h = harness(5, 844);
+    startUp(h); h.feed.scrollTop = top;
+    thumbSwipe(h, distance, duration, options);
+    h.step(850);
+    assert.equal(h.feed.scrollTop, advance ? 1688 : 844, distance + 'px in ' + duration + 'ms at ' + top);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a fresh swipe can interrupt the return from a held drag on the same article', () => {
+  for (const [delay, distance, duration, hold, advance] of [
+    [95, 140, 310, 12, true], [310, 140, 310, 12, true], [710, 140, 310, 12, true],
+    [225, 57, 190, 12, true], [225, 57, 190, 90, false], [185, 150, 325, 90, false],
+  ]) {
+    const h = harness(5, 844);
+    startUp(h); h.feed.scrollTop = 840;
+    thumbSwipe(h, 67, 275, {hold:160});
+    h.step(delay);
+    assert.equal(h.current(), 'w2');
+    assert.ok(h.feed.scrollTop >= 844 && h.feed.scrollTop < 903);
+    thumbSwipe(h, distance, duration, {hold});
+    h.step(850);
+    assert.equal(h.feed.scrollTop, advance ? 1688 : 844, 'swipe after ' + delay + 'ms with ' + hold + 'ms hold');
+    assert.equal(h.current(), advance ? 'w3' : 'w2');
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
   }
 });
 

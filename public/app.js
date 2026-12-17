@@ -2930,6 +2930,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   function stopGlide() {
     if (!glide) return;
+    glide.takeOver?.();
     cancelAnimationFrame(glide.frame);
     glide = null;
     feed.style.touchAction = '';
@@ -2985,30 +2986,62 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const stop = verticalStop?.card === card ? verticalStop : null;
     if (stop) { stop.nativeOffset = null; stop.floor = instant ? 0 : -distance; }
     if (instant) feed.scrollTop = destination;
+    function distanceLeft(elapsed) {
+      const remaining = instant ? 0 : (Math.exp(-rate * elapsed / duration) - end) / (1 - end);
+      const coast = carry ? carry * (1 - Math.exp(-elapsed / FLICK_TAIL)) : 0;
+      const previous = Math.max(0, 1 - elapsed / FLICK_PAUSE);
+      return (distance - extra) * remaining * (1 - coast) + extra * previous * previous;
+    }
     function frame() {
       if (!card.isConnected || feedMotionLocked || document.hidden || feedInputBlocked()) return releaseVertical();
       // Pruning earlier cards while frames are paused can move the same stop.
-      const elapsed = performance.now() - start, top = feedCardTop(card);
+      const elapsed = performance.now() - start;
       // Even an instant landing must outlast the browser's last momentum
       // frames. A fresh touch always gets control immediately.
       if (elapsed >= duration) {
         // Only instant landings can still have browser momentum at this point.
+        const top = feedCardTop(card);
         if (stop) stop.floor = instant ? 0 : null;
         stopGlide();
         feed.scrollTop = top;
         expireVertical();
         return;
       }
-      const remaining = instant ? 0 : (Math.exp(-rate * elapsed / duration) - end) / (1 - end);
-      const coast = carry ? carry * (1 - Math.exp(-elapsed / FLICK_TAIL)) : 0;
-      const previous = Math.max(0, 1 - elapsed / FLICK_PAUSE);
-      const left = (distance - extra) * remaining * (1 - coast) + extra * previous * previous;
+      if (glide.takeOver) {
+        glide.frame = requestAnimationFrame(frame);
+        return;
+      }
+      const top = feedCardTop(card), left = distanceLeft(elapsed);
       const y = top - left * (stop ? stop.height / height : 1);
       // The compositor can be ahead of the last scroll event at release.
       const position = stop?.rebased ? y : distance > 0 ?
         Math.min(top, Math.max(feed.scrollTop, y)) : Math.max(top, Math.min(feed.scrollTop, y));
       if (stop) stop.floor = position - top;
       feed.scrollTop = position;
+      // Once the destination is current, let the visible pair finish on the
+      // same curve without writing a rounded scroll offset every frame.
+      if (glide.direct && stop && !instant && !stop.rebased && elapsed >= FLICK_PAUSE &&
+          Math.abs(left) < height * .48 && Math.abs(left) > 2 && document.timeline?.currentTime != null) {
+        const other = neighbor(card, -distance);
+        if (other?.dataset.id && card.animate && other.animate) {
+          const span = duration - elapsed, offset = top - feed.scrollTop;
+          const frames = Array.from({length:25}, (_, i) => ({
+            transform: 'translate3d(0,' + (distanceLeft(elapsed + span * i / 24) - offset) + 'px,0)'
+          }));
+          const pair = [card, other].map(el => el.animate(frames, {duration:span, fill:'both'}));
+          for (const anim of pair) anim.startTime = document.timeline.currentTime;
+          glide.takeOver = () => {
+            const resume = card.isConnected && stop.floor != null;
+            const shift = resume ? new DOMMatrixReadOnly(getComputedStyle(card).transform).m42 : 0;
+            for (const anim of pair) anim.cancel();
+            delete glide.takeOver;
+            if (resume) {
+              stop.floor = -(offset + shift);
+              feed.scrollTop = feedCardTop(card) + stop.floor;
+            }
+          };
+        }
+      }
       glide.frame = requestAnimationFrame(frame);
     }
     glide = {card, direct:glide?.direct, frame:requestAnimationFrame(frame),
@@ -3151,6 +3184,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       ev.target === feed && flyLock ? flightNext : ev.target.closest('.card');
     // Stop the glide at contact, even if the thumb rests before moving.
     if (glide) {
+      glide.takeOver?.();
       cancelAnimationFrame(glide.frame);
       glide.frame = 0;
       if (!glide.direct || glide.halfLife || heldCards.length) {
@@ -3511,6 +3545,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         !active.height || !height || feedMotionLocked || document.hidden ||
         feedInputBlocked() || window.visualViewport?.scale > 1.05) return false;
 
+    glide?.takeOver?.();
     const ratio = height / active.height;
     active.height = height;
     if (verticalTouch) {

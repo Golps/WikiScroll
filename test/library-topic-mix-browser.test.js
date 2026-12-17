@@ -320,8 +320,14 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
     await send('Input.dispatchTouchEvent',{type:'touchEnd',timestamp:(start+interval*10+12)/1000,touchPoints:[]});
   };
   await verticalSwipe();
-  await eventually(()=>run("guideTop(middleGuide)"),y=>y>0&&y<250,'Rising guide at normal pace');
+  await eventually(()=>run("guideTop(middleGuide)"),y=>y>0&&y<205,'Rising guide at normal pace');
+  // Returning the animated displacement to scrollTop must preserve the visible position.
+  await run(`guideFeed.addEventListener('touchstart',()=>{
+    const before=guideTop(middleGuide);
+    guideFeed.addEventListener('touchstart',()=>{window.grabShift=guideTop(middleGuide)-before},{once:true});
+  },{capture:true,once:true})`);
   await verticalSwipe();
+  assert.ok(Math.abs(await run("window.grabShift"))<=1,'No jump on contact during a glide');
   await eventually(()=>run(`getCurrentFeedCard()===lastGuide && Math.abs(guideTop(lastGuide))<1 &&
     getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Two ordinary swipes, two guides');
   // The first small sideways shift of an upward stroke must not lock in a

@@ -289,6 +289,24 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   }
   await eventually(()=>run(`getCurrentFeedCard()===guides[3] && Math.abs(guides[3].getBoundingClientRect().top)<1 &&
     getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Three flicks, three guides');
+  // Repeat an ordinary, slightly diagonal stroke while the next guide is
+  // rising. Keep the input timestamps independent of the test runner's load.
+  await run("const middleGuide=guides[3].nextElementSibling, lastGuide=middleGuide.nextElementSibling");
+  const ordinarySwipe=async()=>{
+    const start=Date.now();
+    for(let i=0;i<=10;i++){
+      const time=start+i*44;
+      if(i)await sleep(Math.max(0,time-Date.now()));
+      await send('Input.dispatchTouchEvent',{type:i?'touchMove':'touchStart',timestamp:time/1000,
+        touchPoints:[{x:195+i*2,y:636-i*15}]});
+    }
+    await send('Input.dispatchTouchEvent',{type:'touchEnd',timestamp:(start+452)/1000,touchPoints:[]});
+  };
+  await ordinarySwipe();
+  await eventually(()=>run("middleGuide.getBoundingClientRect().top"),y=>y>0&&y<250,'Rising guide at normal pace');
+  await ordinarySwipe();
+  await eventually(()=>run(`getCurrentFeedCard()===lastGuide && Math.abs(lastGuide.getBoundingClientRect().top)<1 &&
+    getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Two ordinary swipes, two guides');
   assert.deepEqual(await run("JSON.parse(localStorage.ws_liked).map(a=>a.id)"),[saved]);
   await send('Emulation.setTouchEmulationEnabled',{enabled:false});
   await send('Network.setBypassServiceWorker',{bypass:false});

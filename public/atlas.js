@@ -224,7 +224,9 @@ function installViewportContinuity(feed,win=window){
   win.addEventListener('resize',()=>{
     resizing=true;if(frame)cancelAnimationFrame(frame);
     frame=requestAnimationFrame(()=>{
-      if(anchor?.isConnected&&feed.contains(anchor)){
+      // The touch handler preserves the exact offset through toolbar resizes.
+      // Snapping here would show the whole card for one frame before it resumes.
+      if(anchor?.isConnected&&feed.contains(anchor)&&feed.style.scrollSnapType!=='none'){
         const snap=feed.style.scrollSnapType;feed.style.scrollSnapType='none';
         feed.scrollTop=feedCardTop(anchor);feed.style.scrollSnapType=snap;
       }

@@ -995,11 +995,13 @@ body.light, body.light.how {
 }
 
 @media (width <= 767px) {
+  :root { --reader-header: 118px; }
+
   .hdr, body.light .hdr {
     grid-template-rows: 68px 46px;
     grid-template-columns: 44px minmax(0, 1fr) 44px;
     gap: 0;
-    height: 118px;
+    height: var(--reader-header);
     padding: 0 18px;
   }
 
@@ -1055,8 +1057,18 @@ body.light, body.light.how {
     font-size: 13px;
   }
 
+  /* Reserve the fixed header once, outside the scrolling cards. */
+  .feed {
+    margin-top: var(--reader-header);
+    height: calc(var(--vh) - var(--reader-header));
+  }
+
+  .feed > .spin-wrap { height: 100%; }
+
   .card, body.light .card {
-    padding: 134px 22px 38px;
+    height: 100%;
+    contain-intrinsic-size: 100vw calc(var(--vh) - var(--reader-header));
+    padding: 16px 22px 38px;
   }
 
   .panel, body.light .panel {

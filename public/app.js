@@ -3080,7 +3080,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         steady = drag > Math.max(MIN_VERTICAL_TRAVEL, distance * moving / FLICK_WINDOW) &&
           (travel > elapsed * FLICK_SPEED / 2 || drag > (moving - FLICK_WINDOW) * FLICK_SPEED);
       }
-      repeat = (continuous && travel >= required) || (travel >= distance && (steady || resumed || restart || quick));
+      // A thumb can rest on a rising article before flicking again. Require
+      // a continuing stroke at the usual pace after the axis is clear.
+      const caughtFlick = start.caught && start.handoff?.sign === direction && !start.restart &&
+        moving > 0 && moving <= FLICK_WINDOW && drag >= travel / 2 && drag >= distance * moving / FLICK_WINDOW;
+      repeat = caughtFlick || (continuous && travel >= required) || (travel >= distance && (steady || resumed || restart || quick));
     }
     if (travel <= MIN_VERTICAL_TRAVEL || travel <= Math.abs(start.x - point.clientX) * 1.4 ||
         (!repeat && travel <= (now - start.time) * FLICK_SPEED) || now - start.moved >= FLICK_PAUSE) return 0;

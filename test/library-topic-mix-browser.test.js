@@ -249,7 +249,15 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   },{once:true})`);
   await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:195,y:550,deltaX:24,deltaY:0});
   assert.equal(await eventually(()=>run('window.previewLeft'),Number.isFinite,'Horizontal scroll during drag'),0);
+  // Overflow hidden can still retain a horizontal offset as the saved card exits.
+  const checkCenter=async phase=>{
+    await run(`window.centeredLeft=null;guideFeed.scrollLeft=26;
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{window.centeredLeft=rising.getBoundingClientRect().left}));`);
+    assert.equal(await eventually(()=>run("window.centeredLeft"),Number.isFinite,phase),0);
+  };
+  await checkCenter('Save preview stays centered');
   await touch('touchEnd');
+  await checkCenter('Save landing stays centered');
   await eventually(()=>run("!feedMotionLocked && getCurrentFeedCard()===rising"),Boolean,'One Save landing');
   // The right swipe kept the first save. Double taps toggle only the next guide.
   const tapY=await run("const titleBox=rising.querySelector('.art-title').getBoundingClientRect(); titleBox.y+titleBox.height/2");

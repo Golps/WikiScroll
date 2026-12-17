@@ -680,6 +680,10 @@ dialog.privacy-dialog::backdrop {
   display: none;
 }
 
+@media (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  .feed.touch-pages > .card[data-id]:not(:only-child) { touch-action: pinch-zoom; }
+}
+
 .card {
   height: var(--vh);
   scroll-snap-align: start;

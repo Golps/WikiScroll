@@ -3468,6 +3468,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     const limit = verticalLimit(dy);
     if (dy > 0 ? top > limit + 1 : top < limit - 1) {
+      // A canceled reversal can leave the last committed stop more than
+      // two cards ahead. Its glide already guards against backward motion.
+      // Let it return from the finger's position without an extra snap.
+      if (!pan && glide && verticalStop?.floor != null && verticalStop.card === glide.card &&
+          verticalStop.direction * dy < 0) return;
       // A scrollTop write alone can fight the browser's still-running fling.
       // Paint once at the stop without momentum or snapping, then restore both.
       if (wheelAxis) wheelUsed = true;

@@ -2977,3 +2977,32 @@ test('a toolbar change between touchdown and the first touchmove retains the ali
     expectVerticalStop(h, cancel ? 3 : 3 + sign);
   }
 });
+
+test('canceling a reversal returns from the held position even after a burst', () => {
+  for (const sign of [1, -1]) {
+    const h = harness(14, 648), feed = h.feed, end = 6 + 4 * sign;
+    feed.scrollTop = h.cards[6].offsetTop;
+    const at = direction => h.cards.findLastIndex(card =>
+      card.getBoundingClientRect().top <= (direction > 0 ? 540 : 300));
+    for (const gap of [0, 16, 22, 16]) {
+      if (gap) h.step(gap);
+      verticalRegrab(h, at(sign), sign, 63, 144);
+    }
+    verticalRegrab(h, at(-sign), -sign, 205, 160, 'cancel');
+    const from = feed.scrollTop, target = h.cards[end].offsetTop;
+    const extra = sign * (target - from) - 2 * feed.clientHeight;
+    assert.ok(extra > 0, 'the last accepted stop is still more than two cards away');
+    h.dispatch('feed', 'scroll');
+    assert.equal(feed.scrollTop, from, 'no snap before the first frame');
+    h.step(5);
+    const first = feed.scrollTop;
+    assert.ok((first - from) * sign > 0 && (first - from) * sign < extra);
+    feed.scrollTop = from;
+    h.dispatch('feed', 'scroll');
+    assert.equal(feed.scrollTop, first, 'reject stale momentum');
+    feed.scrollTop = target + sign * 80;
+    h.dispatch('feed', 'scroll');
+    assert.equal(feed.scrollTop, target, 'keep the destination limit');
+    expectVerticalStop(h, end);
+  }
+});

@@ -892,6 +892,32 @@ test('after an animated landing a programmatic previous-article move is immediat
   assert.equal(h.feed.scrollTop, 0);
 });
 
+test('reduced motion shows the first stop before another short swipe can advance', () => {
+  for (const gap of [24, 120]) {
+    const h = harness(5, 844, null, true);
+    for (let page = 0; page < 2; page++) {
+      const touch = finger(h, h.cards[page]);
+      touch('start', 190, 620);
+      for (let step = 1; step <= 4; step++) {
+        h.step(40);
+        touch('move', 190, 620 - step * 15);
+        if (!page) {
+          h.feed.scrollTop = step * 15 - 10;
+          h.dispatch('feed', 'scroll');
+        }
+      }
+      touch('end', 190, 560);
+      assert.equal(h.feed.scrollTop, (page + 1) * 844);
+      h.step(gap);
+    }
+    h.step(120);
+    assert.equal(h.feed.style.overflowY, '');
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
 test('late momentum cannot undo an instant landing, and a fresh touch immediately owns it', () => {
   for (const mode of ['late', 'down', 'up', 'reset', 'key', 'expired']) {
     const h = harness(6, 600, null, true);
@@ -991,6 +1017,45 @@ test('browser bar changes preserve an accepted native or interrupted rise, inclu
     assert.equal(h.feed.style.overflowY, '');
     assert.deepEqual(h.likes, []);
     assert.equal(h.refreshes, 0);
+  }
+});
+
+test('the viewport anchor cannot paint a different position during a rise or regrab', () => {
+  const atlas = fs.readFileSync(new URL('../public/atlas.js', import.meta.url), 'utf8');
+  for (const phase of ['rise', 'contact', 'drag']) {
+    const h = harness(7, 800);
+    // Install the same two resize listeners in page order. A later scroll
+    // can correct the final position while still exposing a bad frame.
+    vm.runInContext(atlas.slice(atlas.indexOf('function installViewportContinuity'),
+      atlas.lastIndexOf('installViewportContinuity(document')), h.context);
+    h.context.installViewportContinuity(h.feed, h.context.window);
+    startUp(h);
+    const touch = finger(h, h.cards[1]);
+    if (phase !== 'rise') {
+      touch('start', 195, 600);
+      h.feed.scrollTop = 360; h.dispatch('feed', 'scroll');
+      if (phase === 'drag') { h.step(32); touch('move', 195, 550); }
+    }
+    for (const height of [840, 817, 790]) {
+      changeFeedHeight(h, height);
+      const position = h.feed.scrollTop;
+      h.step(16);
+      if (phase === 'rise') assert.ok(h.feed.scrollTop > position && h.feed.scrollTop < height, 'no snap to either stop');
+      else {
+        assert.equal(h.feed.scrollTop, position, 'a resting thumb holds its place');
+        if (phase === 'contact') assert.ok(Math.abs(position - height * .45) < .01, 'preserve the latest native position');
+      }
+      h.dispatch('feed', 'scroll');
+    }
+    if (phase === 'contact') {
+      const position = h.feed.scrollTop;
+      touch('move', 195, 570);
+      assert.ok(Math.abs(h.feed.scrollTop - position - 30) < .01, 'continue from the visible offset');
+    }
+    if (phase !== 'rise') touch('cancel', 195, 570);
+    h.step(900);
+    assert.equal(h.feed.scrollTop, 790);
+    assert.equal(h.feed.style.scrollSnapType, '');
   }
 });
 
@@ -1163,6 +1228,38 @@ test('each new stroke inherits the last committed destination, including before 
     assert.equal(h.feed.scrollTop, 8 * height);
     assert.equal(h.feed.style.scrollSnapType, '');
     assert.equal(h.feed.style.overflowY, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('a second contact pauses an advancing native snap before the first drag sample', () => {
+  for (const finish of ['continue', 'back', 'adjust', 'cancel']) {
+    const h = harness(6, 844);
+    startUp(h);
+    h.feed.scrollTop = 602;
+    h.dispatch('feed', 'scroll');
+    const touch = finger(h, h.cards[1]);
+    assert.notEqual(h.feed.style.scrollSnapType, 'none', 'the initial pan stays native');
+    touch('start', 190, 500);
+    assert.equal(h.feed.style.scrollSnapType, 'none', 'pause the old snap at contact');
+    h.step(28);
+    assert.equal(h.feed.scrollTop, 602);
+    if (finish === 'cancel') touch('cancel', 190, 500);
+    else {
+      const distance = finish === 'back' ? -128 : finish === 'adjust' ? 16 : 128;
+      for (let i = 1; i <= 4; i++) {
+        h.step(33);
+        touch('move', 190, 500 - distance * i / 4);
+      }
+      assert.equal(h.feed.scrollTop, 602 + distance);
+      touch('end', 190, 500 - distance);
+    }
+    h.step(900);
+    const expected = finish === 'back' ? 0 : finish === 'continue' ? 1688 : finish === 'adjust' ? 844 : 602;
+    assert.equal(h.feed.scrollTop, expected, finish);
+    assert.notEqual(h.feed.style.overflowY, 'hidden');
+    assert.notEqual(h.feed.style.scrollSnapType, 'none');
     assert.deepEqual(h.likes, []);
     assert.equal(h.refreshes, 0);
   }
@@ -1352,6 +1449,72 @@ function thumbSwipe(h, distance, duration, {rest = 0, hold = 12, drift = 0} = {}
   h.step(hold);
   touch('end', 190 + drift, 620 - distance);
 }
+
+test('a fresh contact keeps the glide stable and follows either direction before lift', () => {
+  for (const direction of [1, -1]) {
+    const h = harness(7, 844);
+    startUp(h); h.feed.scrollTop = 814;
+    thumbSwipe(h, 156, 210);
+    h.step(260);
+    const contact = h.feed.scrollTop;
+    const touch = finger(h, h.cards[2]);
+    assert.equal(h.feed.style.overflowY, 'hidden');
+    touch('start', 194, 480);
+    h.step(40);
+    assert.equal(h.feed.scrollTop, contact);
+    assert.equal(h.feed.style.overflowY, 'hidden', 'do not reopen native scrolling for a single frame');
+    for (const dy of [22, 65, 140]) {
+      h.step(28);
+      touch('move', 195, 480 - direction * dy);
+      assert.ok(Math.abs(h.feed.scrollTop - contact - direction * dy) < .01);
+    }
+    touch('end', 195, 480 - direction * 140);
+    h.step(800);
+    assert.equal(h.feed.scrollTop, (2 + direction) * 844);
+    assert.equal(h.feed.style.overflowY, '');
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.refreshes, 0);
+  }
+});
+
+test('flick speed affects the early glide, while refresh rate changes only the frame count', () => {
+  function replay(hz, accelerating) {
+    const h = harness(5, 844);
+    startUp(h);
+    h.feed.scrollTop = 844;
+    const touch = finger(h, h.cards[1]);
+    touch('start', 190, 620);
+    // Same travel and duration. Only the speed near lift differs.
+    for (let i = 1; i <= 15; i++) {
+      const t = i / 15, distance = 380 * (t + (accelerating ? -1 : 1) * .65 * t * (1 - t));
+      h.step(16);
+      touch('move', 190, 620 - distance);
+      assert.ok(Math.abs(h.feed.scrollTop - 844 - distance) < .01);
+    }
+    h.step(12);
+    touch('end', 190, 240);
+    const positions = [h.feed.scrollTop];
+    for (let i = 1; i <= hz * .75; i++) {
+      h.step(1000 / hz);
+      const top = h.feed.scrollTop;
+      assert.ok(top >= positions.at(-1) && top <= 1688);
+      positions.push(top);
+    }
+    assert.equal(h.feed.scrollTop, 1688);
+    assert.equal(h.feed.style.scrollSnapType, '');
+    assert.deepEqual(h.likes, []);
+    return positions;
+  }
+
+  const steady = replay(60, false);
+  const fast = replay(60, true);
+  assert.ok(fast[6] > steady[6] + 20, 'a faster finish carries farther in the first 100 ms');
+  for (const [accelerating, at60] of [[false, steady], [true, fast]]) {
+    const at120 = replay(120, accelerating);
+    for (let i = 0; i < at60.length; i++) assert.ok(Math.abs(at60[i] - at120[2 * i]) < .01);
+  }
+});
 
 test('a steady upward swipe on a settling article advances once at normal thumb speed', () => {
   for (const [top, distance, duration, options, advance] of [

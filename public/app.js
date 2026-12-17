@@ -2757,8 +2757,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   function ind(card, cls) { return card?.querySelector('.'+cls); }
 
-  function setIndicators(card, dx) {
-    const p = Math.min(Math.abs(dx)/90, 1);
+  function setIndicators(card, dx, fadeFrom) {
+    // Start at zero where this drag claimed the horizontal axis.
+    const t = Math.min(1, Math.max(0, (Math.abs(dx) - fadeFrom) / (90 - fadeFrom)));
+    const p = t * t * (3 - 2 * t);
     const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
     if (dx > 0) { if(li)li.style.opacity=p; if(si)si.style.opacity=0; }
     else         { if(si)si.style.opacity=p; if(li)li.style.opacity=0; }
@@ -2770,7 +2772,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     retreat?.cancel();
     retreat = null;
   }
-  function dragStart(card, touch = false) {
+  function dragStart(card, touch = false, fadeFrom = 10) {
     stopRetreat();
     // A sideways drag can start while the touched article is still sliding
     // vertically. Transfer its visible offset before restoring native snap.
@@ -2781,7 +2783,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       suspendSnap();
       feed.scrollTop = position;
     }
-    d = { card, held, cardTop: feedCardTop(card), dx: 0, raf: 0, live: true };
+    // A canceled swipe leaves a fade-out transition on both badges.
+    for (const cls of ['like-ind', 'skip-ind']) {
+      const badge = ind(card, cls);
+      if (badge) badge.style.transition = 'none';
+    }
+    d = { card, held, fadeFrom, cardTop: feedCardTop(card), dx: 0, raf: 0, live: true };
     // Let the prepared card follow a sideways touch just as the next page
     // follows a vertical scroll. Only paint a preview, never move the snap point.
     const next = card.nextElementSibling;
@@ -2818,7 +2825,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       d.lift = Math.min(0.85, Math.abs(dx) / d.width) * d.rise;
       d.next.style.transform = `translate3d(0,${-d.lift}px,0)`;
     }
-    setIndicators(d.card, dx);
+    setIndicators(d.card, dx, d.fadeFrom);
     if (!d.raf) d.raf = requestAnimationFrame(dragFrame);
   }
   function dragEndInternal(transfer = false) {
@@ -3402,6 +3409,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     settleAt(start.arriving, !start.grab);
   }, {passive:true});
   feed.addEventListener('scroll', ev => {
+    // A departing card can widen the scroll range even with overflow-x hidden.
+    if (feedMotionLocked && feed.scrollLeft) feed.scrollLeft = 0;
     if (!verticalAnchor) return;
     if (!verticalAnchor.isConnected || feedMotionLocked ||
         (glide && (document.hidden || feedInputBlocked()))) return releaseVertical();
@@ -3913,7 +3922,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (glide && (touchCard !== curCard() || (verticalTouch?.handoff && touchCard !== glide.card)))
         return cancelTouch();
       swiping=true;
-      if (swipeEnabled) dragStart(touchCard, true);
+      if (swipeEnabled) dragStart(touchCard, true, dy === 0 ? 10 : SIDE_FLICK_MIN);
     }
     velPush(ev.touches[0].clientX);
     if (swipeEnabled && ev.cancelable) { dragMove(dx); ev.preventDefault(); }

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const app=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const read=f=>fs.readFileSync(new URL('../public/'+f,import.meta.url),'utf8');
-const classes=()=>{const set=new Set();return {add:n=>set.add(n),remove:n=>set.delete(n),contains:n=>set.has(n)}};
+const classes=()=>{const set=new Set();return {add:n=>set.add(n),remove:n=>set.delete(n),contains:n=>set.has(n),toggle:(n,on)=>(on?set.add(n):set.delete(n),on)}};
 
 test('sharing falls back to copy on failure, reports copy failure, and quietly honors cancellation',async()=>{
  const code=app.slice(app.indexOf('async function doShare'),app.indexOf('// ── TOPICS'));
@@ -35,6 +35,43 @@ test('gesture coach shows one gesture at a time, moves from scroll to swipe, and
  coachApi=load();coachApi.show({swipe:true});assert.ok(!coach.classList.contains('is-visible'),'nothing left to teach');
  delete store.ws_coach;coachApi=load();coachApi.show({swipe:false});feed.scrollTop=80;events.feedscroll();assert.ok(!coach.classList.contains('is-visible'),'no swipe tip when swiping is off');feed.scrollTop=0;
  delete store.ws_coach;coachApi=load();coachApi.show({swipe:true});events.click();assert.ok(!coach.classList.contains('is-visible'),'tap dismisses');
+});
+
+test('beside a picture the first-visit hint sits on the picture, clear of the label and title',()=>{
+ const events={},rows={scroll:{hidden:false},swipe:{hidden:false}};
+ const coach={classList:classes(),style:{},setAttribute(){},removeAttribute(){},addEventListener(){},querySelector:q=>rows[q.match(/"(\w+)"/)[1]]};
+ const feed={scrollTop:0,addEventListener:(e,f)=>events['feed'+e]=f};
+ const box=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
+ const card=parts=>({querySelector:q=>{const r=parts[q.replace('.panel > .','')];return r?{getBoundingClientRect:()=>r}:null}});
+ // 1440x900 desktop: picture column on the left, label and title on the right.
+ const wide=card({'art-media':box(100,162,617,678),'art-title':box(789,195,551,50)});
+ // Phone held upright: picture above the title.
+ const tall=card({'art-media':box(22,134,346,133),'art-title':box(22,300,346,55)});
+ // Arabic and Hebrew mirror the columns.
+ const mirrored=card({'art-media':box(723,162,617,678),'art-title':box(100,195,551,50)});
+ const noPicture=card({'art-title':box(270,345,900,50)});
+ let now=wide;
+ const window={addEventListener(){}};
+ vm.runInNewContext(read('discovery.js'),{document:{getElementById:id=>id==='coach'?coach:feed,querySelector:q=>q==='.hdr'?{getBoundingClientRect:()=>({bottom:132})}:null,addEventListener(){},documentElement:{classList:classes()}},
+  window,localStorage:{getItem:()=>null,setItem(){}},addEventListener(){},setTimeout:()=>1,clearTimeout(){},getCurrentFeedCard:()=>now});
+ const hint=window.WSDiscoveryHint;
+ hint.show({swipe:true});
+ assert.ok(coach.classList.contains('on-picture'),'boxed on the picture');
+ assert.deepEqual([coach.style.left,coach.style.maxWidth,coach.style.top],['409px','593px','174px'],'centred on the picture, inside its top edge');
+ now=tall;feed.scrollTop=20;events.feedscroll();
+ assert.ok(!coach.classList.contains('on-picture'));
+ assert.deepEqual([coach.style.left,coach.style.maxWidth,coach.style.top],['','','142px'],'an article laid out upright puts the hint back under the header');
+ now=mirrored;feed.scrollTop=24;events.feedscroll();
+ assert.deepEqual([coach.classList.contains('on-picture'),coach.style.left],[true,'1032px'],'a mirrored layout follows the picture to the right');
+ now=noPicture;feed.scrollTop=28;events.feedscroll();
+ assert.deepEqual([coach.classList.contains('on-picture'),coach.style.left,coach.style.top],[false,'','142px'],'an article without a picture keeps the centred hint');
+ hint.hide();now=wide;feed.scrollTop=30;events.feedscroll();
+ assert.equal(coach.style.left,'','a hidden hint is not moved');
+ // The next article is still gliding in, drawn a page lower than where it lands.
+ const gliding=card({'art-media':box(100,1062,617,678),'art-title':box(789,1095,551,50)});
+ gliding.getBoundingClientRect=()=>box(0,900,1440,900);feed.getBoundingClientRect=()=>box(0,0,1440,900);
+ now=gliding;feed.scrollTop=0;hint.show({swipe:true});
+ assert.deepEqual([coach.classList.contains('on-picture'),coach.style.left,coach.style.top],[true,'409px','174px'],'placed where the gliding article lands');
 });
 
 test('failed map lookup clears the old destination and keeps the failure visible',async()=>{

@@ -13,9 +13,29 @@
     clearTimeout(timer); current = '';
     coach.classList.remove('is-visible'); coach.setAttribute('aria-hidden', 'true');
   }
+  // Where the picture sits beside the text (desktop, tablets and phones held
+  // sideways), the hint sits in a small box at the top of the picture, so it
+  // never covers the "Wikipedia" label or the title. Elsewhere it stays
+  // centred under the header, over the top of the picture.
+  let placedFor = null;
+  const currentCard = () => typeof getCurrentFeedCard === 'function' ? getCurrentFeedCard() : null;
   function positionHint() {
     const header = document.querySelector?.('.hdr');
-    if (header) coach.style.top = Math.round(header.getBoundingClientRect().bottom + 10) + 'px';
+    const card = placedFor = currentCard();
+    const media = card?.querySelector('.panel > .art-media')?.getBoundingClientRect();
+    const title = card?.querySelector('.panel > .art-title')?.getBoundingClientRect();
+    const beside = !!media && !!title && media.width > 0 && title.width > 0 &&
+      (media.right <= title.left || media.left >= title.right);
+    const below = header ? Math.round(header.getBoundingClientRect().bottom + 10) : null;
+    // Place it where the article comes to rest, flush with the feed: one that
+    // is still gliding in is drawn further down.
+    const now = card?.getBoundingClientRect?.(), rest = feed.getBoundingClientRect?.();
+    const dx = now && rest ? rest.left - now.left : 0, dy = now && rest ? rest.top - now.top : 0;
+    coach.classList.toggle('on-picture', beside);
+    coach.style.left = beside ? Math.round(media.left + dx + media.width / 2) + 'px' : '';
+    coach.style.maxWidth = beside ? Math.round(media.width - 24) + 'px' : '';
+    if (beside) coach.style.top = Math.max(below ?? 0, Math.round(media.top + dy + 12)) + 'px';
+    else if (below !== null) coach.style.top = below + 'px';
   }
   // The header switches between one and two rows when rotating the cover.
   window.addEventListener('resize', () => { if (current) positionHint(); });
@@ -44,7 +64,11 @@
     learned: learn,
   };
   coach.addEventListener('click', hide);
-  feed.addEventListener('scroll', () => { if (feed.scrollTop > 36) learn('scroll'); }, {passive:true});
+  feed.addEventListener('scroll', () => {
+    if (feed.scrollTop > 36) learn('scroll');
+    // The next article can lay out differently (with or without a picture).
+    if (current && currentCard() !== placedFor) positionHint();
+  }, {passive:true});
   window.addEventListener('feed-reset', hide);
   document.addEventListener('visibilitychange', () => { if (document.hidden) hide(); });
 })();

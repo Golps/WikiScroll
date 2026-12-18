@@ -2960,6 +2960,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (touch && next?.dataset.id && typeof next.animate === 'function' &&
         !reducedMotion?.matches && Math.abs(feed.scrollTop - drag.cardTop) <= 1) {
       drag.next = next;
+      // Keep the next article quiet behind the Save/Skip panel until the
+      // swipe commits; it brightens as it rises in.
+      next.classList.add('incoming');
       drag.width = feed.clientWidth || window.innerWidth;
       drag.rise = feedCardTop(next) - drag.cardTop;
       drag.lift = 0;
@@ -2992,8 +2995,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   function paintDrag(drag, dx) {
     drag.dx = dx;
-    const rot = Math.max(-16, Math.min(16, dx * 0.035));
-    drag.card.style.transform = `translate3d(${dx}px,0,0) rotate(${rot}deg)`;
+    // A straight left/right slide, no tilt.
+    drag.card.style.transform = `translate3d(${dx}px,0,0)`;
     if (drag.next) {
       drag.lift = Math.min(0.85, Math.abs(dx) / drag.width) * drag.rise;
       drag.next.style.transform = `translate3d(0,${-drag.lift}px,0)`;
@@ -3011,6 +3014,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       drag.card.style.zIndex = '';
       drag.next.style.transform = '';
       drag.next.style.contentVisibility = '';
+      drag.next.classList.remove('incoming');
     }
     drag.card.style.willChange = '';
   }
@@ -3023,7 +3027,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       retreat = animate(drag.next, [{transform: `translate3d(0,${-drag.lift}px,0)`},
         {transform: 'none'}], timing);
     }
-    card.style.transition = 'transform .4s cubic-bezier(.175,.885,.32,1.275)';
+    // Settle straight back, without an overshoot that reads as the card
+    // pushing back against the finger.
+    card.style.transition = `transform .3s ${EASE_OUT}`;
     card.style.transform = 'translateZ(0)';
     const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
     if(li){ li.style.transition='opacity .25s'; li.style.opacity=0; li.classList.remove('armed'); }
@@ -3644,8 +3650,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
     const holdMs = hold * 1000, durMs = dur * 1000, total = holdMs + durMs;
     const rise = endScroll - startScroll;
-    const tilt = x => Math.max(-16, Math.min(16, x * 0.035)).toFixed(2);
-    const at = (x, y) => `translate3d(${x}px,${y}px,0) rotate(${tilt(x)}deg)`;
+    const at = (x, y) => `translate3d(${x}px,${y}px,0)`;
     const timing = {duration: total, fill: 'forwards'};
     // Phase 1 (hold) — the stamp moment: the card winds up while the stamp pops in.
     // Phase 2 — the flight: card X and the next card's rise on one curve.
@@ -3897,7 +3902,17 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     clearTimeout(lpTimer);
     if (touchCard && (ev.touches.length || ev.changedTouches?.[0]?.identifier !== touchId ||
         touchCard.dataset.id !== touchArticle)) return cancelTouch();
-    clearLead(true);
+    // A diagonal thumb swipe can carry the card well to the side before the
+    // axis is decided. Honour what the card shows: a release after a clear
+    // sideways preview is a save or skip, not a spring back.
+    const shown = !swiping && lead && touchCard && swipeEnabled && !flyLock ? lead.dx : 0;
+    if (Math.abs(shown) > SIDE_FLICK_MIN && !pagerBusy() && touchCard === lead.card &&
+        touchCard === curCard() && touchCard.dataset.id === touchArticle) {
+      clearLead();
+      swiping = true;
+      dragStart(touchCard, true, Math.abs(shown));
+      dragMove(shown);
+    } else clearLead(true);
     if (tap) finishTap(ev);
     if (!touchCard || !swiping || flyLock) { touchCard=null; swiping=false; return; }
     const card = touchCard; touchCard=null; swiping=false;

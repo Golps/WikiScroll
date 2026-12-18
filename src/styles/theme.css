@@ -904,9 +904,10 @@ body.light, body.light.how {
 }
 
 /* Save and Skip sit behind the card, in the gap a sideways drag opens:
-   a light tint over whatever is behind (the next article can show through),
-   with the action's icon riding just outside the card's edge. Save uses the
-   Save button's blue; Skip stays neutral, so neither reads as pass or fail. */
+   a solid tinted panel that hides whatever is behind it (the next article
+   stays out of view), with the action's icon riding just outside the card's
+   edge. Save uses the Save button's blue; Skip stays neutral, so neither
+   reads as pass or fail. Solid paint costs nothing extra per frame. */
 .card > .swipe-ind {
   --swipe-tone: var(--accent);
   top: 0;
@@ -921,8 +922,8 @@ body.light, body.light.how {
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none;
-  background: #94b8ff1f !important;
-  background: color-mix(in srgb, var(--swipe-tone) 14%, transparent) !important;
+  background: var(--paper) !important;
+  background: color-mix(in srgb, var(--swipe-tone) 12%, var(--paper)) !important;
   color: var(--swipe-tone) !important;
   font: 600 13px/1.2 var(--sans);
   letter-spacing: 0;
@@ -941,8 +942,20 @@ body.light, body.light.how {
   left: 100%;
   right: auto;
   align-items: flex-start;
-  background: #aab5c51a !important;
-  background: color-mix(in srgb, var(--swipe-tone) 12%, transparent) !important;
+  background: var(--paper) !important;
+  background: color-mix(in srgb, var(--swipe-tone) 10%, var(--paper)) !important;
+}
+
+/* The article coming up behind a sideways drag stays dimmed until the swipe
+   commits, so its text does not compete with the Save/Skip panel. Opacity
+   only: no blur or repaint while it moves. */
+.card > .panel {
+  transition: opacity .3s ease-out;
+}
+
+.card.incoming > .panel {
+  opacity: .18;
+  transition: opacity .12s ease-out;
 }
 
 .swipe-ind .swipe-ico {

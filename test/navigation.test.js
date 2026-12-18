@@ -1509,3 +1509,14 @@ test('heavy feed work waits for the landing', () => {
   assert.ok(h.cards.length < 30, 'old articles are trimmed after landing');
   assert.equal(h.current(), 'w22');
 });
+
+test('quick repeated flicks are capped so a glide never zips past in a blink', () => {
+  const anims = [], h = harness(8, 800, anims, false, true);
+  flick(h, h.cards[0], 1, {steps: [100, 300, 600], gap: 8});
+  h.step(40);
+  flick(h, h.cards[1], 1, {steps: [100, 300, 600], gap: 8});
+  const glide = liveAnims(anims)[0], frames = glide.frames;
+  const launch = (offsetOf(frames[0]) - offsetOf(frames[1])) / (glide.options.duration / (frames.length - 1));
+  assert.ok(launch <= 4.05, `launch speed ${launch} px/ms`);
+  assert.ok(glide.options.duration >= 340);
+});

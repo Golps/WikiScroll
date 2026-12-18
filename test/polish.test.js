@@ -49,7 +49,7 @@ test('failed map lookup clears the old destination and keeps the failure visible
 test('Collect in Saved Articles opens the collection chooser as a modal dialog', () => {
   const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = source.slice(source.indexOf('function openCollectionChooser('));
-  const stub = () => { const found = {}, listeners = {}; return {style: {}, hidden: false, listeners, append() {}, addEventListener(type, fn) { listeners[type] = fn; }, setCustomValidity() {}, focus() {}, querySelector: s => (found[s] ||= stub())}; };
+  const stub = () => { const found = {}, listeners = {}; return {style: {}, hidden: false, listeners, append() {}, replaceChildren() {}, addEventListener(type, fn) { listeners[type] = fn; }, setCustomValidity() {}, focus() {}, querySelector: s => (found[s] ||= stub())}; };
   const dialog = Object.assign(stub(), {showModal() { this.opened = true; }});
   const appended = [];
   const c = vm.createContext({cloneUiTemplate:()=>dialog,document: {createElement: () => dialog, body: {append: node => appended.push(node)}},

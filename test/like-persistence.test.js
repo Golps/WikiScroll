@@ -43,7 +43,7 @@ function device() {
       articles:[page], liked:new Map(), updateBadge(){}, renderLikedList(){}, atlasIcon:{bookmark:'*'},
       getCurrentFeedCard: () => ({dataset:{id:page.id}}), requestAnimationFrame: fn => fn(),
       toast: msg => messages.push(msg), HELP_MODES:['off'], HELP_TYPE_IDS:[],
-      READING_TEXT_SIZES:['standard'], applyLangUI(){}, applyTheme(){}, applyReadingPreferences(){}, syncAllToggles(){},
+      READING_TEXT_SIZES:['standard'], curLang:'en', applyLangUI(){}, applyTheme(){}, applyReadingPreferences(){}, syncAllToggles(){},
       document:{getElementById(id) {
         if (!buttons.has(id)) buttons.set(id,{innerHTML:'Save'});
         return buttons.get(id);

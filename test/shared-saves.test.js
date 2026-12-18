@@ -35,9 +35,14 @@ function copyOfApp(store, idb = new Map()) {
   });
   vm.runInContext(`
     let liked = new Map(), collections = [], history = [], activeCollection = null, articles = [];
+    let readingTextSize = 'standard', dimImages = false, showMature = false, showImageless = false, ambientEnabled = true,
+      swipeEnabled = true, kbBarEnabled = true, helpMode = 'off', helpTypes = ['sources'], lightMode = false, depthLevel = 3,
+      curLang = 'en', curTopics = new Set();
+    const TOPIC_MAP = {science: {}, history: {}, food: {}, arts: {}};
     ${section('function lsGet(', '// Page IDs repeat')}
     ${section('// Page IDs repeat across editions', 'function loadPersistedState(')}
     ${section('// Saves, collections and history are shared by every open copy', 'function saveTopics(')}
+    ${section('function saveTopics(', 'function saveHistory()')}
     ${section('function saveHistory()', '// ── INDEXEDDB')}
     ${section('function trackHistory(', 'function renderHistory(')}
     ${section('function collectionSaveFailed(', '// ── DEPTH ENGINE')}
@@ -131,4 +136,58 @@ test('the page takes up changes from other copies when they happen or when it re
   assert.equal(tab1.run('refreshSavedState()'), true);
   assert.deepEqual(JSON.parse(tab1.run('JSON.stringify(collections.map(c => c.name))')), ['Rivers']);
   assert.equal(tab1.run('refreshSavedState()'), false, 'nothing new the second time');
+});
+
+test('settings and topics changed in two open copies are both kept', () => {
+  const store = new Map([
+    ['ws_settings', JSON.stringify({lightMode: false, depth: 3, lang: 'en', swipe: true})],
+    ['ws_topics', JSON.stringify(['science', 'arts'])],
+  ]);
+  const tab1 = copyOfApp(store), tab2 = copyOfApp(store);
+  // As loadPersistedState opens the page.
+  for (const tab of [tab1, tab2]) tab.run(`settingsBase = lsGet('ws_settings'); topicsBase = lsGet('ws_topics');
+    curTopics = new Set(topicsBase); swipeEnabled = settingsBase.swipe; depthLevel = settingsBase.depth;`);
+  tab1.run('lightMode = true; saveSettings()');
+  tab2.run('depthLevel = 5; saveSettings()');
+  tab1.run('swipeEnabled = false; saveSettings()');
+  const settings = stored(store, 'ws_settings');
+  assert.equal(settings.lightMode, true, 'the first tab\'s theme survives the second tab\'s change');
+  assert.equal(settings.depth, 5, 'and the second tab\'s depth survives the first tab\'s next change');
+  assert.equal(settings.swipe, false);
+  tab1.run("curTopics.add('history'); saveTopics()");
+  tab2.run("curTopics.delete('arts'); curTopics.add('food'); saveTopics()");
+  tab1.run("curTopics.delete('science'); saveTopics()");
+  assert.deepEqual(stored(store, 'ws_topics'), ['history', 'food']);
+});
+
+test('two tabs opened before any setting was stored keep each other\'s first changes', () => {
+  // Nothing stored yet: each tab opens with the defaults.
+  const store = {};
+  const open = () => {
+    const c = vm.createContext({
+      HELP_TYPE_IDS: ['sources'], HELP_MODES: ['off', 'tags', 'only'], READING_TEXT_SIZES: ['standard', 'large', 'larger'],
+      lsGet: key => store[key] === undefined ? null : JSON.parse(store[key]), lsSet: (key, value) => { store[key] = JSON.stringify(value); return true; },
+      liked: new Map(), updateBadge() {}, IDB: {getAll: async () => []}, TOPIC_MAP: {science: {}, history: {}}, curTopics: new Set(),
+      syncTopicUI() {}, LANGS: [{c: 'en'}, {c: 'es'}], window: {location: {search: ''}}, URLSearchParams, localStorage: {},
+      applyLangUI() {}, applyTheme() {}, applyReadingPreferences() {}, syncAllToggles() {}, curLang: 'en',
+    });
+    vm.runInContext(section('// Page IDs repeat across editions', 'function saveHistory('), c);
+    vm.runInContext('loadPersistedState()', c);
+    return code => vm.runInContext(code, c);
+  };
+  const tab1 = open(), tab2 = open();
+  tab1('lightMode = true; saveSettings()');
+  tab2('depthLevel = 5; saveSettings()');
+  const settings = JSON.parse(store.ws_settings);
+  assert.equal(settings.lightMode, true);
+  assert.equal(settings.depth, 5);
+  tab1("curTopics.add('science'); saveTopics()");
+  tab2("curTopics.add('history'); saveTopics()");
+  assert.deepEqual(JSON.parse(store.ws_topics), ['science', 'history']);
+  // A shared link's language is only for its visit, as before: it is stored
+  // once that tab saves a setting.
+  const linked = (() => { const run = open(); return run; })();
+  linked("curLang = 'es'; saveSettings()");
+  assert.equal(JSON.parse(store.ws_settings).lang, 'es');
+  assert.equal(JSON.parse(store.ws_settings).lightMode, true, 'and it keeps the other tab\'s theme');
 });

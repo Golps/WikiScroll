@@ -189,6 +189,7 @@ installTravelFilters();
 // Import is a deliberate save action, never triggered just by opening a link.
 // Persist both parts before showing success or closing the import dialog.
 function saveImportedCollection(data) {
+ refreshSavedState();
  let name=data.name;while(collections.some(c=>c.name.toLowerCase()===name.toLowerCase()))name+=' (copy)';
  const ids=[],nextLiked=new Map(liked),added=[];
  for(const a of data.items){
@@ -199,13 +200,13 @@ function saveImportedCollection(data) {
   }
  }
  const previous=[...liked.values()];
- if(!lsSet('ws_liked',[...nextLiked.values()]))return collectionSaveFailed();
+ if(!saveLiked(nextLiked))return collectionSaveFailed();
  const col={name,ids};
  if(saveCollections([...collections,col])===false){
   // Restore the previous article snapshot if the second write fails. If the
   // browser also refuses that rollback, keep the UI honest about the articles
   // already stored, but never claim that the collection was saved.
-  if(!lsSet('ws_liked',previous)){liked=nextLiked;added.forEach(a=>IDB.put(a));updateBadge();renderLikedList();}
+  if(!saveLiked(new Map(previous.map(a=>[a.id,a])))){liked=nextLiked;added.forEach(a=>IDB.put(a));updateBadge();renderLikedList();}
   return collectionSaveFailed();
  }
  liked=nextLiked;collections.push(col);added.forEach(a=>IDB.put(a));

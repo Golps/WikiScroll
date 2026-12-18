@@ -165,6 +165,7 @@ function migrateSaved(items) {
   return {out, moved};
 }
 function loadPersistedState() {
+  SHARED_KEYS.forEach(rememberShared);
   collections = (lsGet('ws_collections') || []).filter(c => c && Array.isArray(c.ids));
   const retarget = moved => {
     if (!moved.size) return false;
@@ -180,6 +181,7 @@ function loadPersistedState() {
   }
   // Hydrate from IDB as fallback (e.g. localStorage cleared but IDB survives)
   const hydration = IDB.getAll().then(items => {
+    refreshSavedState(['ws_liked', 'ws_collections']);
     let changed = false;
     const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values());
     out.forEach(a => {
@@ -228,11 +230,72 @@ function loadPersistedState() {
   syncAllToggles();
   return hydration;
 }
-function saveLiked(next = liked) { return lsSet('ws_liked', [...next.values()]); }
+// Saves, collections and history are shared by every open copy of WikiScroll
+// on this device: other tabs, and the installed app beside a browser tab. Each
+// copy remembers what it last read or wrote, and before it changes anything it
+// takes up what another copy stored since, so one copy never writes over
+// another's saves or collections. The keys and their format are unchanged.
+const SHARED_KEYS = ['ws_liked', 'ws_collections', 'ws_history'];
+const storedShared = new Map();
+function readShared(key) { try { return localStorage.getItem(key); } catch { return undefined; } }
+function rememberShared(key) { const raw = readShared(key); if (raw !== undefined) storedShared.set(key, raw); }
+function storeShared(key, value) { const ok = lsSet(key, value); if (ok) storedShared.set(key, JSON.stringify(value)); return ok; }
+function sharedChanged(key) { const raw = readShared(key); return raw !== undefined && storedShared.has(key) && raw !== storedShared.get(key); }
+function parseShared(raw) { try { return JSON.parse(raw); } catch { return null; } }
+function refreshSavedState(keys = SHARED_KEYS) {
+  let saves = false, lists = false, seen = false;
+  if (keys.includes('ws_liked') && sharedChanged('ws_liked')) {
+    const before = parseShared(storedShared.get('ws_liked')), stored = parseShared(readShared('ws_liked'));
+    rememberShared('ws_liked');
+    if (Array.isArray(stored)) {
+      const known = new Set((Array.isArray(before) ? before : []).map(a => a?.id));
+      const next = new Map(migrateSaved(stored).out.map(a => [a.id, a]));
+      // A save this copy could keep only in IndexedDB (the local copy was full)
+      // was never in the stored list, so another copy can't have removed it.
+      for (const [key, a] of liked) if (!known.has(key) && !next.has(key)) next.set(key, a);
+      liked = next; saves = true;
+    }
+  }
+  if (keys.includes('ws_collections') && sharedChanged('ws_collections')) {
+    const stored = parseShared(readShared('ws_collections'));
+    rememberShared('ws_collections');
+    if (Array.isArray(stored)) {
+      const open = activeCollection === null ? null : collections[activeCollection]?.name;
+      collections = stored.filter(c => c && Array.isArray(c.ids));
+      if (open != null) { const i = collections.findIndex(c => c.name === open); activeCollection = i < 0 ? null : i; }
+      lists = true;
+    }
+  }
+  if (keys.includes('ws_history') && sharedChanged('ws_history')) {
+    const stored = parseShared(readShared('ws_history'));
+    rememberShared('ws_history');
+    if (Array.isArray(stored)) { history = stored; seen = true; }
+  }
+  if (saves) { updateBadge(); syncSavedButtons(); }
+  if ((saves || lists) && document.getElementById('lp')?.classList.contains('open')) renderLikedList();
+  if (seen && document.getElementById('hp')?.classList.contains('open')) renderHistory();
+  return saves || lists || seen;
+}
+// Collections are addressed by their position on screen. Take up stored
+// changes, then find the same collection again by its (unique) name.
+function freshCollectionIndex(colIdx) {
+  const name = collections[colIdx]?.name;
+  refreshSavedState();
+  return name === undefined ? -1 : collections.findIndex(c => c.name === name);
+}
+function syncSavedButtons() {
+  for (const a of articles) {
+    const btn = document.getElementById('lb-' + a.id), on = liked.has(savedKey(a));
+    if (!btn || btn.classList.contains('liked') === on) continue;
+    btn.className = on ? 'act liked' : 'act';
+    btn.innerHTML = atlasIcon.bookmark + `<span>${on ? 'Saved' : 'Save'}</span>`;
+  }
+}
+function saveLiked(next = liked) { return storeShared('ws_liked', [...next.values()]); }
 function saveTopics()   { lsSet('ws_topics',   [...curTopics]); }
 function saveSettings() { lsSet('ws_settings', { readingTextSize, dimImages, mature: showMature, imageless: showImageless, ambient: ambientEnabled, swipe: swipeEnabled, kbBar: kbBarEnabled, helpMode: helpMode, helpTypes, lightMode: lightMode, depth: depthLevel, lang: curLang }); }
-function saveHistory()     { lsSet('ws_history', history.slice(0, 50)); }
-function saveCollections(next = collections) { return lsSet('ws_collections', next); }
+function saveHistory()     { storeShared('ws_history', history.slice(0, 50)); }
+function saveCollections(next = collections) { return storeShared('ws_collections', next); }
 
 // ── INDEXEDDB (offline cache for liked articles) ───────────────────────────
 const IDB = (() => {
@@ -452,6 +515,7 @@ function applyTheme() {
 
 // ── HISTORY TRACKING ──────────────────────────────────────────────────────
 function trackHistory(a) {
+  refreshSavedState(['ws_history']);
   // Remove duplicate if exists
   const key = savedKey(a);
   history = history.filter(h => savedKey(h) !== key);
@@ -505,6 +569,7 @@ function collectionSaveFailed() {
 function createCollection(name, ids = []) {
   name = name.trim();
   if (!name) return false;
+  refreshSavedState();
   if (collections.some(c => c.name.toLowerCase()===name.toLowerCase())) { toast('A collection with this name already exists'); return false; }
   const col = {name, ids: [...ids]};
   if (saveCollections([...collections, col]) === false) return collectionSaveFailed();
@@ -514,6 +579,7 @@ function createCollection(name, ids = []) {
   return true;
 }
 function addToCollection(colIdx, articleId) {
+  colIdx = freshCollectionIndex(colIdx);
   const col = collections[colIdx];
   if (!col) return false;
   if (col.ids.includes(articleId)) return true;
@@ -528,6 +594,7 @@ function addToCollection(colIdx, articleId) {
 // top of Saved Articles (inside the panel, so keyboard users can reach it).
 let deletedCollection = null;
 function deleteCollection(colIdx) {
+  colIdx = freshCollectionIndex(colIdx);
   const col = collections[colIdx];
   if (!col) return;
   if (saveCollections(collections.filter((_, i) => i !== colIdx)) === false) return collectionSaveFailed();
@@ -540,6 +607,7 @@ function deleteCollection(colIdx) {
 }
 function undoDeleteCollection() {
   if (!deletedCollection) return;
+  refreshSavedState();
   const {col, index, timer} = deletedCollection;
   // A collection created with the same name in the meantime keeps its place.
   if (!collections.some(c => c.name.toLowerCase() === col.name.toLowerCase())) {
@@ -554,6 +622,7 @@ function undoDeleteCollection() {
 // Inside a collection, Remove takes the article out of that collection only;
 // it stays saved. In "All", Remove unsaves it.
 function removeFromCollection(colIdx, id) {
+  colIdx = freshCollectionIndex(colIdx);
   const col = collections[colIdx]; if (!col) return;
   const ids = col.ids.filter(x => x !== id);
   if (saveCollections(collections.map((c, i) => i === colIdx ? {...c, ids} : c)) === false) return collectionSaveFailed();
@@ -833,6 +902,62 @@ function acceptSupply(batch,gen,randomize=true) {
   if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
   return added;
 }
+// The Worker answers one topic per request (/api/topics). With several topics
+// selected, each answer waits in its topic's pool and the pools are dealt in
+// turn, so a feed served by the Worker mixes topics like the card library
+// does. No topic gets more than WORKER_MIX_LEAD cards ahead of a topic that is
+// still delivering; a topic that just answered with nothing stops holding the
+// others back for a minute.
+const WORKER_MIX_LEAD=2,WORKER_MIX_DRY_MS=60000;
+const workerMix={gen:-1,pools:new Map()};
+let lastWorkerTopic='';
+function mixingWorkerTopics(){return curMode==='wiki'&&curTopics.size>1;}
+function workerMixPools(gen=fillGeneration){
+  if(workerMix.gen!==gen){workerMix.gen=gen;workerMix.pools.clear();}
+  for(const topic of curTopics)if(!workerMix.pools.has(topic))workerMix.pools.set(topic,{cards:[],dealt:0,dryUntil:0});
+  return workerMix.pools;
+}
+function workerMixLevel(pool){return pool.dealt+pool.cards.length;}
+// The topic the next Worker batch asks for: the one with the fewest cards so
+// far, after any that just came back empty, in rotation from the batch slot.
+function nextWorkerTopic(subjects,slot){
+  const first=subjects[slot%subjects.length];
+  if(!mixingWorkerTopics())return first;
+  const pools=workerMixPools(),now=Date.now();
+  const rank=topic=>{const pool=pools.get(topic);return pool?(pool.dryUntil>now?1e9:0)+workerMixLevel(pool):1e9;};
+  let best=first;
+  for(let i=1;i<subjects.length;i++){const topic=subjects[(slot+i)%subjects.length];if(rank(topic)<rank(best))best=topic;}
+  return best;
+}
+function dealWorkerTopics(gen){
+  if(gen!==fillGeneration)return 0;
+  const pools=[...workerMixPools(gen).values()],now=Date.now();
+  const live=pools.filter(pool=>pool.dryUntil<=now);
+  const floor=live.length?Math.min(...live.map(workerMixLevel)):Infinity;
+  let added=0;
+  for(let dealing=true;dealing;){
+    dealing=false;
+    for(const pool of pools)if(pool.cards.length&&pool.dealt<floor+WORKER_MIX_LEAD){queue.push(pool.cards.shift());pool.dealt++;added++;dealing=true;}
+  }
+  if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
+  return added;
+}
+// Worker cards for the feed. asked names the topic of a request that was
+// actually sent, so an empty answer marks that topic as dry.
+function acceptWorkerSupply(batch,gen,asked=''){
+  if(gen!==fillGeneration)return 0;
+  if(!mixingWorkerTopics())return acceptSupply(batch,gen);
+  const pools=workerMixPools(gen);
+  for(const a of shuffled(batch||[])){
+    const pool=pools.get(a?.topic);
+    if(!pool||!validReserveArticle(a)||feedSeen.has(a.id)||hiddenMature(a)||hiddenImageless(a))continue;
+    if(helpOnly()&&!matchesHelpTypes(a))continue;
+    feedSeen.add(a.id);pool.cards.push(a);
+  }
+  const pool=pools.get(asked);
+  if(pool)pool.dryUntil=(batch||[]).some(a=>a?.topic===asked)?0:Date.now()+WORKER_MIX_DRY_MS;
+  return dealWorkerTopics(gen);
+}
 // The starter pool (scripts/build-starter.mjs) is grouped by source, language
 // and depth and split into shards; each visit draws one random shard of its set.
 const starterShards=new Map();
@@ -912,7 +1037,8 @@ function libraryManifest(library,refresh=false){
   return library.task;
 }
 // Each family is one feed choice across depths: a topic, a Help type, or both.
-// A group represents one selected topic, with its eligible Help types, if any.
+// A group represents one selected topic, with its eligible Help types, if any,
+// or one Help type when no topic is selected.
 function libraryFamilyGroups(){
   const lang=libraryLang();
   if(!LIBRARY_LANGS.has(lang))return null;
@@ -920,7 +1046,9 @@ function libraryFamilyGroups(){
   const topics=[...curTopics],types=helpOnly()?activeHelpTypes():[];
   if(topics.length&&types.length)return topics.map(t=>types.map(type=>d=>`topic-${lang}-${t}-help-${type}-${d}`));
   if(topics.length)return topics.map(t=>[d=>`topic-${lang}-${t}-${d}`]);
-  if(types.length)return [types.map(type=>d=>`help-${lang}-${type}-${d}`)];
+  // Each Help type is its own group, so a draw mixes the chosen types
+  // instead of filling a whole shard with one of them.
+  if(types.length)return types.map(type=>[d=>`help-${lang}-${type}-${d}`]);
   return [[d=>`wiki-${lang}-${d}`]];
 }
 function libraryFamilies(){return libraryFamilyGroups()?.flat()??null;}
@@ -1284,6 +1412,7 @@ async function noteWorkerCooldown(response,gen,key,payload){
  return {delay,code};
 }
 async function fetchWorkerBatch(gen) {
+  lastWorkerTopic='';
   if(Date.now()<workerCooldownUntil){
     if(pendingWorkerBatch?.cacheRecovery&&articles.length)return fetchCachedSupply(pendingWorkerBatch,gen);
     // A feed opened or switched during a known outage (a new depth or filter
@@ -1305,12 +1434,13 @@ async function fetchWorkerBatch(gen) {
       const bytes=crypto.getRandomValues(new Uint8Array(16));
       params.set('draw',Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join(''));
     }
-    if(subjects.length){params.set('topic',subjects[slot%subjects.length]);if(help)params.set('help','1');}
+    if(subjects.length){params.set('topic',nextWorkerTopic(subjects,slot));if(help)params.set('help','1');}
     else if(help)params.set('topic','help');
     if(help && helpTypeQuery())params.set('needs',helpTypeQuery());
     pendingWorkerBatch={context,params,startedAt:Date.now(),failures:0};
   }
   const pending=pendingWorkerBatch,params=pending.params;
+  lastWorkerTopic=params.get('topic')||'';
   try {
     const response=await fetch((topical?'/api/topics?':'/api/articles?')+params,{signal:controller.signal,cache:'no-store'});
     if(gen!==fillGeneration)return [];
@@ -1383,7 +1513,7 @@ function collectLateSupply(pending,gen) {
         }
         const data=await response.json();
         if(gen!==fillGeneration)return;
-        acceptSupply(data.articles,gen);ensureFeedAhead();
+        acceptWorkerSupply(data.articles,gen);ensureFeedAhead();
         if(data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)){await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);return;}
         if(!data.partial)return;
       }catch{return;}finally{clearTimeout(timer);supplyControllers.delete(controller);}
@@ -1408,11 +1538,17 @@ function fillQueue() {
         const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen):null;
         if(gen!==fillGeneration)return;
         if(shelf){
-          added=acceptSupply(shelf,gen,!(topical&&curTopics.size>1));ensureFeedAhead();
+          // A draw across several topics or Help types arrives already interleaved.
+          added=acceptSupply(shelf,gen,!(libraryFamilyGroups()?.length>1));ensureFeedAhead();
           if(libraryExhausted)break;
           continue;
         }
-        if(useWorker)added=acceptSupply(await fetchWorkerBatch(gen),gen);
+        if(useWorker){
+          const batch=await fetchWorkerBatch(gen);
+          added=acceptWorkerSupply(batch,gen,lastWorkerTopic);
+          // Mixed topics: cards can wait for a topic not asked yet, so ask it next.
+          if(!added&&lastWorkerTopic&&mixingWorkerTopics())continue;
+        }
         if(gen!==fillGeneration)return;
         // Filtered travel is served by WikiScroll's own /api/travel, so a pause
         // after Wikimedia rate-limited the browser's direct calls doesn't apply.
@@ -1990,6 +2126,7 @@ function showError() {
 // ── LIKES + IDB ────────────────────────────────────────────────────────────
 function toggleLike(id) {
   const a = articles.find(x => x.id === id); if (!a) return false;
+  refreshSavedState();
   const key = savedKey(a);
   if (pendingLikes.has(key)) return pendingLikes.get(key);
   if (liked.has(key)) return removeLike(key);
@@ -1999,6 +2136,7 @@ function toggleLike(id) {
 // for it and save the same article even if the reader has switched editions.
 function saveArticle(a) {
   if (!a) return false;
+  refreshSavedState();
   const key = savedKey(a);
   const pending = pendingLikes.get(key);
   if (pending) return pending.then(ok => ok && saveArticle(a));
@@ -2047,6 +2185,7 @@ function showLike(key, on) {
 }
 function removeLike(key) {
   if (pendingLikes.has(key)) return pendingLikes.get(key);
+  refreshSavedState();
   const old = liked.get(key); if (!old) return true;
   return waitForLike(key, IDB.delete(key), removed => {
     // If the mirror is offline, remember this deletion before removing the
@@ -4284,6 +4423,11 @@ document.getElementById('feed').addEventListener('scroll', () => {
 
 // ── INIT ────────────────────────────────────────────────────────────────────
 const savedReady = loadPersistedState();
+// Show saves, collections and history that another tab or the installed app
+// changed while this one was open or in the background.
+window.addEventListener('storage', ev => { if (ev.key === null || SHARED_KEYS.includes(ev.key)) refreshSavedState(); });
+window.addEventListener('pageshow', ev => { if (ev.persisted) refreshSavedState(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshSavedState(); });
 // A shared Wikivoyage guide opens in Wikivoyage mode, so the header and the
 // cards that follow it match the guide.
 if (/^v[1-9]\d{0,11}$/.test(new URLSearchParams(location.search).get('a') || '')) setMode('how', false);

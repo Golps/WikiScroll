@@ -46,6 +46,9 @@ function harness(initial = [{name: 'First', ids: ['w1']}]) {
   });
   const run = code => vm.runInContext(code, context);
   run(section(app, 'function lsGet(', '// Page IDs repeat'));
+  run(section(app, '// Page IDs repeat', 'function loadPersistedState('));
+  run(section(app, '// Saves, collections and history are shared', 'function saveLiked('));
+  run(section(app, 'function saveLiked(', '\n'));
   run(section(app, 'function saveCollections(', '\n'));
   run(section(app, 'function collectionSaveFailed(', '// ── DEPTH ENGINE'));
   run(section(features, 'function saveImportedCollection(', 'const importCode='));

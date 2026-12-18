@@ -742,7 +742,8 @@ test('the swipe flight runs as compositor animations and lands in one frame', ()
   h.key('ArrowLeft'); h.step(10); h.step(10);
   const [fly, lift] = anims;
   assert.equal(fly.el, h.cards[0]); assert.equal(lift.el, h.cards[1]);
-  assert.match(fly.frames.at(-1).transform, /translate3d\(-1200px,-700px,0\)/);
+  // The card leaves straight to the side; only the next article rises.
+  assert.match(fly.frames.at(-1).transform, /translate3d\(-1200px,0px,0\)/);
   assert.match(lift.frames.at(-1).transform, /translate3d\(0,-700px,0\)/);
   assert.equal(h.feed.scrollTop, 0, 'no scroll writes during the flight');
   assert.equal(h.cards[0].style.transform, undefined, 'no per-frame transform writes');

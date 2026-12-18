@@ -3699,20 +3699,24 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const at = (x, y) => `translate3d(${x}px,${y}px,0)`;
     const timing = {duration: total, fill: 'forwards'};
     // Phase 1 (hold) — the stamp moment: the card winds up while the stamp pops in.
-    // Phase 2 — the flight: card X and the next card's rise on one curve.
+    // Phase 2 — the flight: the card slides straight out to the side while
+    // the next card rises into place beneath it, both on one curve.
     const fly = hold
-      ? [{transform: at(startX, 0), easing: EASE_OUT}, {transform: at(windX, 0), offset: holdMs / total, easing: EASE_OUT}, {transform: at(endX, -rise)}]
-      : [{transform: at(startX, 0), easing: ease}, {transform: at(endX, -rise)}];
+      ? [{transform: at(startX, 0), easing: EASE_OUT}, {transform: at(windX, 0), offset: holdMs / total, easing: EASE_OUT}, {transform: at(endX, 0)}]
+      : [{transform: at(startX, 0), easing: ease}, {transform: at(endX, 0)}];
     const lift = hold
       ? [{transform: 'translate3d(0,0,0)'}, {transform: 'translate3d(0,0,0)', offset: holdMs / total, easing: EASE_OUT}, {transform: `translate3d(0,${-rise}px,0)`}]
       : [{transform: `translate3d(0,${-lifted}px,0)`, easing: ease}, {transform: `translate3d(0,${-rise}px,0)`}];
     flightAnims = [animate(card, fly, timing), animate(nextCard, lift, timing)];
     if (stamp && !reducedMotion?.matches) {
-      // A quick flick releases before the panel has faded in. Finish that
-      // fade as the card leaves instead of flashing it to full strength.
-      const peak = Math.min(0.5, (holdMs + 60 + 220 * (1 - stampFrom)) / total);
-      flightAnims.push(animate(stamp, [{opacity: stampFrom, easing: EASE_OUT},
-        {opacity: 1, offset: peak}, {opacity: 0}], timing));
+      // The panel trails the card across the screen, so it leaves quickly:
+      // a key press shows it during the wind-up, a swipe fades it from where
+      // the drag left it, before it can cover the arriving article.
+      const out = holdMs + 200;
+      const frames = hold
+        ? [{opacity: stampFrom, easing: EASE_OUT}, {opacity: 1, offset: holdMs / out, easing: EASE_OUT}, {opacity: 0}]
+        : [{opacity: stampFrom, easing: EASE_OUT}, {opacity: 0}];
+      flightAnims.push(animate(stamp, frames, {duration: out, fill: 'forwards'}));
     }
     flightAnims = flightAnims.filter(Boolean);
 

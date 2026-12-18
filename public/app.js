@@ -3098,6 +3098,30 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // r/(1 - e^-r): a glide's launch speed in units of distance / duration.
   const launchRatio = r => r / (1 - Math.exp(-r));
   let motion = null, vt = null, painted = [], primed = [];
+  // Swipe diagnostics, off by default: open the site with ?debug=swipe to
+  // show a small log of every glide and of anything that ends one early.
+  const swipeDebug = (() => {
+    try {
+      if (/[?&]debug=swipe\b/.test(location.search)) sessionStorage.setItem('ws_debug_swipe', '1');
+      if (sessionStorage.getItem('ws_debug_swipe') !== '1') return null;
+    } catch { return null; }
+    const box = document.createElement('pre');
+    box.setAttribute('aria-hidden', 'true');
+    box.style.cssText = 'position:fixed;left:4px;right:4px;top:env(safe-area-inset-top,0);z-index:2147483647;margin:0;' +
+      'padding:4px 6px;font:10px/1.3 ui-monospace,monospace;color:#0f0;background:rgba(0,0,0,.72);pointer-events:none;white-space:pre-wrap';
+    const lines = [], t0 = performance.now();
+    const caller = () => (new Error().stack || '').split('\n').slice(3, 5)
+      .map(l => (/at (\S+)/.exec(l) || /^(\S*)@/.exec(l) || [])[1] || '?').join('<');
+    const log = (text, withCaller = false) => {
+      lines.push(`${Math.round(performance.now() - t0)} ${text}${withCaller ? ' <' + caller() : ''}`);
+      if (lines.length > 14) lines.shift();
+      box.textContent = lines.join('\n');
+      if (!box.isConnected) document.body.appendChild(box);
+    };
+    window.addEventListener('resize', () => log(`resize ${innerWidth}x${innerHeight} feed ${feed.clientHeight}`));
+    window.visualViewport?.addEventListener('resize', () => log(`vv ${Math.round(visualViewport.height)} s${visualViewport.scale.toFixed(2)}`));
+    return log;
+  })();
 
   // Time into a glide on the compositor's clock. An animation the browser
   // has not started yet (the main thread was busy) still shows its first
@@ -3187,6 +3211,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   function land() {
     const target = motion?.target;
+    if (swipeDebug && motion) {
+      const left = motion.duration - glideElapsed(motion, clock());
+      swipeDebug(left > 20 ? `EARLY land ${Math.round(left)}ms left, shift ${Math.round(glideShift(motion, clock()))}` : 'land', left > 20);
+    }
     stopAnims();
     motion = null;
     clearPaint();
@@ -3210,6 +3238,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     });
   }
   function cancelPager() {
+    if (swipeDebug && (motion || vt?.claimed)) swipeDebug(`CANCEL ${motion ? 'glide' : 'drag'} top ${Math.round(feed.scrollTop)}`, true);
     stopAnims();
     motion = null;
     feedGliding = false;
@@ -3245,6 +3274,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     feedPagerCard = target;
     if (Math.abs(feed.scrollTop - top) > .5) feed.scrollTop = top;
     const animated = typeof target.animate === 'function' && !reducedMotion?.matches;
+    swipeDebug?.(`launch ${Math.round(shift)}px v${velocity.toFixed(2)} top ${Math.round(feed.scrollTop)}/${Math.round(top)}${animated ? '' : ' NOT ANIMATED'}`);
     if (distance < .5 || !animated) {
       clearPaint();
       return land();
@@ -3280,6 +3310,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     motion = m;
     feedGliding = true;
     feedPagerCard = target;
+    swipeDebug?.(`glide ${Math.round(duration)}ms r${rate.toFixed(1)} ${m.anims.length} anims`);
     // Land in the first frame after the animation's own end, on its clock.
     const watch = () => {
       if (motion !== m) return;
@@ -3495,6 +3526,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (!target && feedPagerCard && (!feedPagerCard.isConnected ||
         Math.abs(feed.scrollTop - feedCardTop(feedPagerCard)) > 1)) feedPagerCard = null;
     if (!target) return;
+    if (swipeDebug && target.isConnected && Math.abs(feed.scrollTop - feedCardTop(target)) > 1)
+      swipeDebug(`scroll off ${Math.round(feed.scrollTop)} vs ${Math.round(feedCardTop(target))}`);
     if (!target.isConnected || Math.abs(feed.scrollTop - feedCardTop(target)) > 1 && !vt?.claimed) cancelPager();
   }, {passive: true});
   // A new height moves every article top. Finish a glide on its destination;
@@ -3597,6 +3630,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       }
     }
     window.WSDiscoveryHint?.learned('swipe');
+    swipeDebug?.(dir > 0 ? 'save flight' : 'skip flight');
     if (dir > 0) tickSaveBadge();
     flyLock = true;
     feedMotionLocked = true;
@@ -3685,6 +3719,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       restoreCard(card);
     }
     function finishLanding() {
+      swipeDebug?.('flight landed');
       if (generation !== fillGeneration) { cancelMotion(); return; }
       releaseFlight(true);
       ensureFeedAhead();

@@ -1033,7 +1033,7 @@ function loadStarterLibrary(gen,outage=false) {
 const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
-const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,topicPools:new Map(),manifest:null};
+const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,topicPools:new Map(),manifest:null,spentTopics:new Set(),spentWaiting:new Set()};
 // A filter change discards the queue, including cards fetched but never seen.
 // Keep up to two full 12-topic draws in memory across all languages. A build
 // change or Start over replaces the drawn sets, invalidating those entries.
@@ -1089,6 +1089,34 @@ function libraryShard(library,set,count,reserve=true){
   while(drawn.has(shard))shard=(shard+1)%count;
   if(reserve){drawn.add(shard);library.drawn.set(set,drawn);}return shard;
 }
+// A selected topic with nothing left at any depth drops out of the mix while
+// the others carry on. Say so once per feed, as soon as the reader has passed
+// the last article of that topic already waiting in the feed: ensureFeedAhead
+// checks again after every landing, so the note doesn't wait for a new draw.
+function noteSpentTopics(indexes){
+  if(curMode!=='wiki'||!curTopics.size)return;
+  const topics=[...curTopics];
+  for(const index of indexes){
+    const id=topics[index];
+    if(TOPIC_MAP[id]&&!libraryDraw.spentTopics.has(id))libraryDraw.spentWaiting.add(id);
+  }
+  announceSpentTopics();
+}
+function announceSpentTopics(){
+  const waiting=libraryDraw.spentWaiting;
+  if(!waiting.size||feedGliding)return;
+  // Another feed (topics, depth or language changed) draws its topics afresh.
+  if(libraryDraw.gen!==fillGeneration||curMode!=='wiki'){waiting.clear();return;}
+  const current=getCurrentFeedCard()?.dataset.id;
+  const rest=[...articles.slice(Math.max(0,articles.findIndex(a=>a.id===current))),...queue];
+  for(const id of waiting){
+    if(curTopics.has(id)&&rest.some(a=>a?.topic===id))continue;
+    waiting.delete(id);
+    if(!curTopics.has(id))continue;
+    libraryDraw.spentTopics.add(id);
+    toast(`No more ${TOPIC_MAP[id].label} articles right now. Showing your other topics.`,4500);
+  }
+}
 // Returns cards, [] when this setting has no undrawn shard left, or null when
 // the library can't serve and the Worker should.
 async function fetchLibraryBatch(gen,retried=false){
@@ -1105,11 +1133,11 @@ async function fetchLibraryBatch(gen,retried=false){
   const newFeed=libraryDraw.gen!==gen;
   if(newFeed){
     Object.assign(libraryDraw,{gen,draws:0,topicCursor:0,topicVisits:0,manifest:null});
-    libraryDraw.topicPools.clear();
+    libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
   }
   if(libraryDraw.manifest!==manifest.build){
     libraryDraw.manifest=manifest.build;
-    libraryDraw.topicPools.clear();
+    libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
   }
   const depths=curMode==='how'?[3]:[1,2,3,4,5].sort((a,b)=>Math.abs(a-depthLevel)-Math.abs(b-depthLevel)||b-a);
   const resume=set=>{
@@ -1175,7 +1203,7 @@ async function fetchLibraryBatch(gen,retried=false){
 
   // Rotate through the selected topics in groups of at most three. Keep only
   // one shard per topic in memory, and do not mark a stale request as consumed.
-  const buffers=libraryDraw.topicPools;
+  const buffers=libraryDraw.topicPools,spent=[];
   const choose=()=>{
     const next=[];
     for(let i=0;i<groups.length&&next.length<3;i++){
@@ -1183,11 +1211,13 @@ async function fetchLibraryBatch(gen,retried=false){
       const pool=buffers.get(index);
       const choice=pool?.length?null:pick(groups[index],false);
       if(pool?.length||choice)next.push({index,pool,choice});
+      else spent.push(index);
     }
     return next;
   };
   const plans=choose();
   if(!plans.length)return end();
+  noteSpentTopics(spent);
   if(plans.some(plan=>plan.choice)){
     const results=await Promise.all(plans.map(({choice})=>choice?fetchShard(choice):null));
     if(gen!==fillGeneration)return [];
@@ -1382,7 +1412,7 @@ function showLibraryEnd(){
   const card=document.createElement('div');card.className='card library-end';
   // Every depth is drawn by now, so name the setting, not the depth.
   const what=curMode==='how'?'travel guide':helpOnly()&&curTopics.size?'article in these topics that needs this help':helpOnly()?'article that needs this help':curTopics.size?'article in these topics':'article';
-  card.innerHTML=`<div class="cbg"><div class="cveil"></div></div><div class="err"><div class="err-ico">${uiIcon('discovery')}</div><h2 class="err-ttl">You’re all caught up</h2><div class="err-msg">You’ve seen every ${what} in this week’s library.</div><div class="travel-end-actions"></div></div>`;
+  card.innerHTML=`<div class="cbg"><div class="cveil"></div></div><div class="err"><div class="err-ico">${uiIcon('discovery')}</div><h2 class="err-ttl">You’re all caught up</h2><div class="err-msg">You’ve seen every ${what} in the current library.</div><div class="travel-end-actions"></div></div>`;
   const actions=card.querySelector('.travel-end-actions'),add=(label,run)=>{const b=document.createElement('button');b.type='button';b.className='err-btn';b.textContent=label;b.onclick=run;actions.append(b);};
   add('Start over',()=>{libraryFor().drawn.clear();resetFeed();});
   if(curMode==='wiki')add('Change settings',()=>{const desktop=document.getElementById('settingsBtn')?.offsetParent!==null;if(desktop)openSettings();else openBurger();});
@@ -1640,6 +1670,7 @@ function ensureFeedAhead(limit=Infinity) {
   if(ahead<CARDS_AHEAD&&queue.length)flushQueue(Math.min(queue.length,CARDS_AHEAD-ahead,limit));
   if(queue.length<QUEUE_MIN&&!supplyTask)scheduleRefill();
   syncTravelEnd();
+  announceSpentTopics();
   persistFeedReserve();
 }
 // A filtered travel feed that has run out ends on a card (features.js). Once

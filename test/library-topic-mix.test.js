@@ -12,7 +12,7 @@ const fill=between('function fillQueue()', 'let refillTimer=');
 
 function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[],sets,respond}={}){
   const math=Object.create(Math);math.random=()=>0;
-  const requests=[],rendered=[],workers=[],q=[],shards=new Map();
+  const requests=[],rendered=[],workers=[],q=[],shards=new Map(),toasts=[];
   let nextId=1;
   const source=mode==='wiki'?'wiki':'how';
   const catalog=sets||Object.fromEntries((topics.length?topics.map(t=>`topic-${lang}-${t}-3`):[mode==='wiki'?`wiki-${lang}-3`:`how-${lang}`]).map(set=>[set,3]));
@@ -29,6 +29,8 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
     shuffled:xs=>[...xs], validReserveArticle:a=>Boolean(a?.id), hiddenMature:a=>a.mature,
     hiddenImageless:a=>a.imageless, matchesHelpTypes:a=>Boolean(a.help),
     preloadQueueImages(){},persistFeedReserve(){},scheduleRefill(){},syncTravelEnd(){},
+    getCurrentFeedCard:()=>null,toast:message=>toasts.push(message),feedGliding:false,
+    TOPIC_MAP:{arts:{label:'Arts'},history:{label:'History'},food:{label:'Food'},science:{label:'Science'}},
     ensureFeedAhead(){if(rendered.length<16)rendered.push(...q.splice(0,16-rendered.length));},
     fetchWorkerBatch:async()=>{workers.push(1);return [];},fetchWiki:async()=>[],fetchVoyage:async()=>[],
     async fetch(url, options){
@@ -46,8 +48,9 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
   runInNewContext(library+renew+accept+fill+`
     globalThis.runFill=fillQueue;
     globalThis.draw=fetchLibraryBatch;
+    globalThis.landed=announceSpentTopics;
   `,ctx);
-  return {ctx,requests,rendered,workers};
+  return {ctx,requests,rendered,workers,queue:q,toasts};
 }
 const topicsOf=cards=>Array.from(cards,a=>a.topic);
 const shardRequests=requests=>requests.filter(r=>!r.url.endsWith('/current.json'));
@@ -158,6 +161,43 @@ test('switching topics midload does not consume the only shard from an overlappi
   assert.deepEqual(new Set(topicsOf(rendered)),new Set(['arts','history','food','sports']));
   const before=rendered.length;resume();await old;
   assert.equal(rendered.length,before);
+});
+
+test('a selected topic that runs out is named once, as the reader passes its last waiting article',async()=>{
+  const {ctx,queue,toasts}=harness({sets:{'topic-es-arts-3':1,'topic-es-history-3':9,'topic-es-food-3':9}});
+  queue.push({id:'waiting',topic:'arts'});
+  for(let draws=0;draws<6;draws++)await ctx.draw(1);
+  ctx.landed();
+  assert.deepEqual(toasts,[],'an Arts article is still waiting in the feed');
+  // The reader passes it. The next landing says so, without waiting for a draw.
+  queue.length=0;
+  ctx.feedGliding=true;
+  ctx.landed();
+  assert.deepEqual(toasts,[],'not while an article glides in');
+  ctx.feedGliding=false;
+  ctx.landed();
+  assert.deepEqual(toasts,['No more Arts articles right now. Showing your other topics.']);
+  for(let i=0;i<3;i++){const cards=await ctx.draw(1);assert.ok(cards.length&&cards.every(a=>a.topic!=='arts'),'the other topics carry on');}
+  ctx.landed();
+  assert.equal(toasts.length,1,'once per feed');
+  ctx.fillGeneration=2;
+  const fresh=await ctx.draw(2);
+  assert.ok(fresh.some(a=>a.topic==='arts'),'a new feed starts the topic again');
+  assert.equal(toasts.length,1);
+});
+
+test('a run-out note waiting for its last article is dropped when the reader changes the feed',async()=>{
+  for(const change of ['deselect','depth']){
+    const {ctx,queue,toasts}=harness({sets:{'topic-es-arts-3':1,'topic-es-history-3':9,'topic-es-food-3':9}});
+    queue.push({id:'waiting',topic:'arts'});
+    for(let draws=0;draws<6;draws++)await ctx.draw(1);
+    // A new feed starts (Arts deselected, or another depth with Arts kept)
+    // and lands before its first draw.
+    if(change==='deselect')ctx.curTopics.delete('arts');
+    ctx.fillGeneration=2;queue.length=0;
+    ctx.landed();
+    assert.deepEqual(toasts,[],change);
+  }
 });
 
 test('same-build 404 does not re-read exhausted healthy shards indefinitely',async()=>{

@@ -4,9 +4,10 @@
   const dictionaries = window.WS_TRANSLATIONS ||= {};
   let language = 'en';
   const originals = new WeakMap(), attributes = new WeakMap();
-  const excluded = 'script,style,noscript,svg,textarea,.art-title,.art-body,.li-ttl,.li-body,.hi-ttl,.hi-body,.coll-tab:not([data-cid="null"]),#ambientTitle,#ambientExcerpt,#imageTitle,#inspectedImage,#todayTitle,#todayExplanation,.travel-end-place,#mapTitle,#mapBadgeText,#privacyDialog,#aboutDialog,.sp-about-logo,.logo,.lopt,.blopt,#langTxt,#burgerLangTxt,.kb-key';
-  // Messages that embed a collection name or a count. The dictionaries hold
-  // one template per message ("Added to \"{name}\""); the value is kept as typed.
+  const excluded = 'script,style,noscript,svg,textarea,.art-title,.art-body,.li-ttl,.li-body,.hi-ttl,.hi-body,.coll-tab:not([data-cid="null"]),#ambientTitle,#ambientExcerpt,#imageTitle,#inspectedImage,#todayTitle,#todayExplanation,.travel-end-place,#mapTitle,#mapBadgeText,#privacyDialog .privacy-copy,.sp-about-logo,.logo,.lopt,.blopt,#langTxt,#burgerLangTxt,.kb-key';
+  // Messages that embed a collection name, a count or a topic. The dictionaries
+  // hold one template per message ("Added to \"{name}\""); a name or count is
+  // kept as typed.
   const templates = [
     [/^Collection "(.+)" created$/u, 'Collection "{name}" created', 'name'],
     [/^Added to "(.+)"$/u, 'Added to "{name}"', 'name'],
@@ -15,7 +16,11 @@
     [/^Save “(.+)”\?$/u, 'Save “{name}”?', 'name'],
     [/^Search for “(.+)”$/u, 'Search for “{name}”', 'name'],
     [/^Add (\d+) articles to a new collection on this device\.$/u, 'Add {count} articles to a new collection on this device.', 'count'],
+    [/^No more (.+) articles right now\. Showing your other topics\.$/u, 'No more {topic} articles right now. Showing your other topics.', 'topic'],
   ];
+  // A topic name in a message is shown in the reader's language. "History"
+  // alone is the reading history, so the topic has its own entry.
+  const topicName = (name, words) => (name === 'History' ? words['Topic history'] : words[name]) || name;
   const aliases = {'Article depth':'Article Depth','Reading history':'History','Explore on Map':'Map','New collection name':'New collection name…','Ambient Mode':'Ambient','SKIP':'Skip','Close settings':'Settings','Close saved articles':'Saved Articles','Close history':'History','Close map':'Map','Close ambient mode':'Ambient','Close source guide':'Close','Toggle swipe gestures':'Swipe Gestures','Toggle light mode':'Light Mode','Toggle keyboard hints':'Show Keyboard Hints','About Wikipedia and Wikivoyage':'About'};
   function translate(source, lang = language) {
     const words = dictionaries[lang];
@@ -33,7 +38,7 @@
     if (decorated) { prefix += decorated[1]; key=decorated[2]; suffix=decorated[3]||''; }
     for (const [pattern, template, slot] of templates) {
       const match = key.match(pattern);
-      if (match && words[template]) return leading+prefix+words[template].replace('{'+slot+'}', () => match[1])+suffix+trailing;
+      if (match && words[template]) return leading+prefix+words[template].replace('{'+slot+'}', () => slot === 'topic' ? topicName(match[1], words) : match[1])+suffix+trailing;
     }
     const result=words[key] || words[aliases[key]];
     return result ? leading+prefix+result+suffix+trailing : source;

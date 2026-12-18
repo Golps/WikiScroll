@@ -4,7 +4,7 @@
    dictionary as soon as it arrives. Bump VERSION when any dictionary changes, and
    update the matching entries in the service worker's SHELL. */
 (() => {
-  const VERSION = 23;
+  const VERSION = 24;
   const pending = {};
   function load(lang) {
     if (lang === 'en' || !/^[a-z]{2}$/.test(lang)) return Promise.resolve(false);
@@ -17,10 +17,13 @@
       document.head.append(script);
     });
   }
-  window.WSTranslations = {load};
   // Same precedence as the app: ?lang= wins, then the saved setting.
   let lang = new URLSearchParams(location.search).get('lang');
   if (!lang) try { lang = JSON.parse(localStorage.getItem('ws_settings'))?.lang; } catch {}
+  const supported = 'en es fr de it pt ru ja zh ar hi ko he nl pl'.split(' ').includes(lang) ? lang : 'en';
+  // The /about/ page takes the chosen language from here (about-page.js).
+  window.WSTranslations = {load, lang: supported};
+  const reader = !document.currentScript?.hasAttribute('data-no-library');
   if (typeof lang === 'string' && lang !== 'en' && /^[a-z]{2}$/.test(lang)) {
     // Keep the page hidden until i18n.js has applied the dictionary, so a
     // non-English reader never sees the English interface first. The timeout
@@ -32,8 +35,7 @@
   }
   // Ask the card library for this language's manifest now, while the scripts
   // download; app.js takes this answer for its first draw (libraryManifest).
-  const library = 'en es fr de it pt ru ja zh ar hi ko he nl pl'.split(' ').includes(lang) ? lang : 'en';
-  if (navigator.onLine !== false && window.fetch) window.WSLibraryPrefetch = {lang: library,
-    task: fetch(`https://cards.wikiscroll.com/v1/${library}/current.json`, {mode: 'cors', credentials: 'omit'})
+  if (reader && navigator.onLine !== false && window.fetch) window.WSLibraryPrefetch = {lang: supported,
+    task: fetch(`https://cards.wikiscroll.com/v1/${supported}/current.json`, {mode: 'cors', credentials: 'omit'})
       .then(response => response.ok ? response.json() : {missing: response.status === 404}).catch(() => null)};
 })();

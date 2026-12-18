@@ -119,3 +119,79 @@ test('the About card gestures are translated in every language',()=>{
  assert.deepEqual([...strings].sort(),['Ambient Mode','Long-press','Spacebar','Swipe left','Swipe right','to save','to skip']);
  for(const lang of Object.keys(w.WS_TRANSLATIONS))for(const text of strings)assert.notEqual(api.translate(text,lang),text,lang+': '+text);
 });
+
+const readBuilt=f=>fs.readFileSync(new URL((f.endsWith('.html')?'../dist/':'../public/')+f,import.meta.url),'utf8');
+const textsIn=html=>[...html.matchAll(/>([^<>]*\p{L}[^<>]*)</gu)].map(m=>m[1].replace(/&#39;/g,"'").replace(/&amp;/g,'&').trim()).filter(Boolean);
+test('About is translated in every language, in the reader and on /about/',()=>{
+ const w=harness(),api=w.WSI18n,langs=Object.keys(w.WS_TRANSLATIONS);
+ const reader=readBuilt('index.html'),page=readBuilt('about/index.html');
+ const start=reader.indexOf('id="aboutDialog"'),dialog=reader.slice(start,reader.indexOf('</dialog>',start));
+ const main=page.slice(page.indexOf('<header>'),page.indexOf('</main>'));
+ const labels=[...dialog.matchAll(/aria-label="([^"]+)"/g)].map(m=>m[1]);
+ const strings=[...new Set([...textsIn(dialog),...textsIn(main),...labels])].filter(s=>!['GitHub','contact@wikiscroll.com'].includes(s));
+ assert.ok(strings.length>=47,strings.length+' strings');
+ for(const lang of langs)for(const text of strings){
+  assert.ok(w.WS_TRANSLATIONS[lang][text],lang+' has no entry for: '+text);
+  // "Wikipedia:" and "Wikivoyage:" keep the brand name in several languages.
+  if(!/^Wiki(pedia|voyage):$/.test(text))assert.notEqual(api.translate(text,lang),text,lang+': '+text);
+ }
+ const i18n=readBuilt('i18n.js');
+ assert.doesNotMatch(i18n,/#aboutDialog/,'the About dialog is no longer skipped');
+ assert.doesNotMatch(dialog,/class="about-copy" lang="en"/,'translated About is not marked as English');
+});
+test('the privacy policy stays English, says so in other languages, and its frame is translated',()=>{
+ const w=harness(),api=w.WSI18n,langs=Object.keys(w.WS_TRANSLATIONS);
+ const html=readBuilt('index.html'),i18n=readBuilt('i18n.js'),css=readBuilt('about.css');
+ const start=html.indexOf('id="privacyDialog"'),dialog=html.slice(start,html.indexOf('</dialog>',start));
+ assert.match(i18n,/#privacyDialog \.privacy-copy/,'only the policy text is skipped');
+ const note=dialog.indexOf('<p class="privacy-note">This policy is available in English only.</p>');
+ assert.ok(note>0&&note<dialog.indexOf('class="privacy-copy" lang="en"'),'the note sits above the English policy text');
+ assert.match(css,/html\[lang="en"\] \.privacy-note\{display:none\}/,'English readers do not see the note');
+ for(const lang of langs)for(const text of ['This policy is available in English only.','Privacy Policy','Close privacy policy'])
+  assert.notEqual(api.translate(text,lang),text,lang+': '+text);
+});
+test('a topic that runs out is named in the reader\'s language',()=>{
+ const w=harness(),api=w.WSI18n;
+ for(const [lang,words] of Object.entries(w.WS_TRANSLATIONS)){
+  const space=api.translate('No more Space articles right now. Showing your other topics.',lang);
+  assert.ok(space.includes(words.Space)&&!space.includes('Space articles'),lang+': '+space);
+  const history=api.translate('No more History articles right now. Showing your other topics.',lang);
+  assert.ok(history.includes(words['Topic history']),lang+' names the History topic, not reading history: '+history);
+ }
+});
+test('the end of the library speaks of the current library, not this week\'s',()=>{
+ const w=harness(),api=w.WSI18n,app=readBuilt('app.js');
+ assert.match(app,/You’ve seen every \$\{what\} in the current library\./);
+ assert.doesNotMatch(app,/this week’s library/);
+ for(const what of ['article','article in these topics','article that needs this help','article in these topics that needs this help','travel guide'])
+  for(const lang of Object.keys(w.WS_TRANSLATIONS)){
+   const text=`You’ve seen every ${what} in the current library.`;
+   assert.notEqual(api.translate(text,lang),text,lang+': '+text);
+   assert.ok(!Object.keys(w.WS_TRANSLATIONS[lang]).some(k=>k.includes('this week’s library')),lang+' keeps no stale entries');
+  }
+});
+test('the map shows no English placeholder before a place is known',()=>{
+ const html=readBuilt('index.html');
+ assert.match(html,/id="mapTitle" dir="auto"><\/div>/);
+ assert.match(html,/id="mapBadgeText" dir="auto"><\/span>/);
+});
+test('/about/ opens in the saved language, works offline, and does not ask for the card library',()=>{
+ const page=readBuilt('about/index.html'),sw=readBuilt('sw.js');
+ for(const asset of [...page.matchAll(/(?:src|href)="(\/[^" ]+\?v=\d+)"/g)].map(m=>m[1]))assert.ok(sw.includes("'"+asset+"'"),'offline shell: '+asset);
+ assert.ok(page.indexOf('/lang.js?v=')<page.indexOf('<body'),'the loader starts in <head>');
+ assert.ok(page.indexOf('/i18n.js?v=')<page.indexOf('/about-page.js?v='),'i18n.js loads before the page script');
+ const run=(search,saved,attribute)=>{
+  let fetched=0;const window={fetch:true};
+  vm.runInNewContext(readBuilt('lang.js'),{window,navigator:{onLine:true},location:{search},URLSearchParams,setTimeout(){},
+   localStorage:{getItem:()=>saved===undefined?null:JSON.stringify({lang:saved})},fetch:()=>{fetched++;return new Promise(()=>{})},
+   document:{currentScript:{hasAttribute:name=>name===attribute},documentElement:{classList:{add(){},remove(){}}},head:{append(){}},createElement:()=>({})}});
+  return {lang:window.WSTranslations.lang,fetched};
+ };
+ assert.deepEqual(run('','ja','data-no-library'),{lang:'ja',fetched:0});
+ assert.deepEqual(run('?lang=pl','ja',''),{lang:'pl',fetched:1},'the reader still asks for its library early');
+ assert.deepEqual(run('?lang=sv',undefined,'data-no-library'),{lang:'en',fetched:0},'an unsupported language falls back to English');
+ const calls=[],document={title:'About WikiScroll',addEventListener:(type,fn)=>calls.push(type)};
+ vm.runInNewContext(readBuilt('about-page.js'),{document,window:{WSTranslations:{lang:'es'},WSI18n:{setLanguage:lang=>calls.push(lang),translate:text=>text==='About WikiScroll'?'Acerca de WikiScroll':text}}});
+ assert.deepEqual(calls,['wsi18n:ready','es']);
+ assert.equal(document.title,'Acerca de WikiScroll');
+});

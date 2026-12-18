@@ -227,7 +227,7 @@ These are known and not yet fixed. They are listed here so the notes above aren'
 
 | Area | Issue |
 |---|---|
-| About, Privacy Policy and page description | These are English only, while the rest of the interface is translated into 14 languages. |
+| Privacy Policy text and page description | The Privacy Policy text and the page description that search engines and link previews show are English only, while the rest of the interface, About included, is translated into 14 languages. In other languages the Privacy dialog says, in the reader's language, that the policy is in English. |
 | Stylesheets (`src/styles/`) | The CSS retains its existing cascade across ordered modules. It has grown by layering overrides (for example, `.panel` alone is the selector of 32 rule blocks, and there are 87 `!important` declarations), which makes changes harder to predict. `test/unused-css.test.js` removes dead rules but not overridden ones. |
 | Travel search, incomplete source hierarchy | Geographic IDs and parent chains reject unrelated destinations. When Wikivoyage has no usable hierarchy for a guide or destination, conservative title/introduction matching is still a fallback and can include a guide that only discusses the destination. Unfinished source lookups remain retryable. |
 | *Known* depth, first request | The first time a *Known* list is requested at a given edge location each week, it may be answered from Level 3 while Level 4 is still being assembled. That answer is intentionally not cached. |

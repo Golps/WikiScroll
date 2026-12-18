@@ -14,3 +14,11 @@
 
 /* The WikiScroll film under the About heading (dialog and /about/). */
 .about-film{margin:0 0 28px}.about-film video{display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:12px;background:#000}.about-film figcaption{margin-top:8px;font-size:13px;line-height:1.5;color:var(--muted,#9aa3b2)}
+
+/* About in the reader's language (dialog and /about/): Arabic and Hebrew read
+   right to left. The close button keeps its corner, so the title keeps its gap. */
+.rtl-ui .about-copy{direction:rtl;text-align:right}.rtl-ui .about-copy ul{padding:0 22px 0 0}.rtl-ui .about-copy li{padding:0 4px 0 0}.rtl-ui #aboutDialog .about-copy h1,.rtl-ui #privacyDialog .modal-logo{direction:rtl;text-align:right!important}
+/* The policy itself stays English; in any other language a line says so. */
+.privacy-note{margin:0 0 16px;font-size:13px;line-height:1.5;color:var(--muted,#9aa3b2)}html[lang="en"] .privacy-note{display:none}.rtl-ui .privacy-note{direction:rtl;text-align:right}
+/* /about/ waits for its dictionary like the reader does (lang.js). */
+html.i18n-pending body.about-page{visibility:hidden}

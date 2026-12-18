@@ -1488,6 +1488,27 @@ test('a sideways stroke started early is held, not dropped, until the arriving a
   assert.equal(h.current(), 'w3');
 });
 
+test('on touch screens a stray scroll mid-glide is held, not allowed to end the glide', () => {
+  for (const touch of [true, false]) {
+    const anims = [], h = harness(6, 800, anims, false, true);
+    if (touch) h.feed.classList.add('touch-pages');
+    flick(h, h.cards[0], 1);
+    const glide = liveAnims(anims)[0];
+    h.step(45);
+    // iOS Safari playing a leftover scroll back toward the previous article.
+    h.feed.scrollTop = 770;
+    h.dispatch('feed', 'scroll');
+    if (touch) {
+      assert.equal(h.feed.scrollTop, 800, 'the destination is held');
+      assert.ok(liveAnims(anims).includes(glide), 'the glide carries on');
+      h.step(1200);
+      assert.equal(h.current(), 'w2');
+    } else {
+      assert.ok(!liveAnims(anims).includes(glide), 'a scroll by other means still ends the glide');
+    }
+  }
+});
+
 test('arrow keys chain from the destination of the current glide, and reduced motion lands at once', () => {
   const anims = [], h = harness(6, 800, anims, false, true);
   h.key('ArrowDown'); h.step(100); h.key('ArrowDown');

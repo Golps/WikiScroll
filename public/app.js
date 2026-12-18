@@ -3528,7 +3528,19 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (!target) return;
     if (swipeDebug && target.isConnected && Math.abs(feed.scrollTop - feedCardTop(target)) > 1)
       swipeDebug(`scroll off ${Math.round(feed.scrollTop)} vs ${Math.round(feedCardTop(target))}`);
-    if (!target.isConnected || Math.abs(feed.scrollTop - feedCardTop(target)) > 1 && !vt?.claimed) cancelPager();
+    if (!target.isConnected) return cancelPager();
+    const top = feedCardTop(target);
+    if (Math.abs(feed.scrollTop - top) <= 1 || vt?.claimed) return;
+    // On touch screens nothing else may scroll the feed, yet iOS Safari can
+    // still play a leftover scroll of its own back toward the previous
+    // article. Hold the destination so the glide carries on, rather than
+    // ending it and showing the article snapped into place.
+    if (motion && feed.classList.contains('touch-pages')) {
+      feed.scrollTop = top;
+      swipeDebug?.('scroll held');
+      return;
+    }
+    cancelPager();
   }, {passive: true});
   // A new height moves every article top. Finish a glide on its destination;
   // a drag keeps its offset from the article under the finger.

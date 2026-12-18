@@ -2757,9 +2757,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   function ind(card, cls) { return card?.querySelector('.'+cls); }
 
+  // Distance over which a Save/Skip badge fades in after the drag is claimed.
+  const BADGE_FADE_SPAN = 120;
   function setIndicators(card, dx, fadeFrom) {
-    // Start at zero where this drag claimed the horizontal axis.
-    const t = Math.min(1, Math.max(0, (Math.abs(dx) - fadeFrom) / (90 - fadeFrom)));
+    // Start at zero where this drag claimed the horizontal axis, wherever the
+    // finger already was, so the badge never pops in at a partial opacity.
+    const t = Math.min(1, Math.max(0, (Math.abs(dx) - fadeFrom) / BADGE_FADE_SPAN));
     const p = t * t * (3 - 2 * t);
     const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
     if (dx > 0) { if(li)li.style.opacity=p; if(si)si.style.opacity=0; }
@@ -3740,7 +3743,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const hold = (fromTouch || reducedMotion?.matches || Math.abs(startX) >= 60) ? 0 : 0.22;
     const windX = hold ? dir * Math.max(Math.abs(startX), 28) : startX;
     const stampFrom = stamp ? (parseFloat(stamp.style.opacity) || 0) : 1;
-    if (!hold && stamp) stamp.style.opacity = '1'; // drag path: instant full flash
+    if (!hold && stamp) stamp.style.opacity = '1';
 
     // Glow flash on the incoming card
     if (nextCard) {
@@ -3785,6 +3788,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         {opacity: stampFrom, transform: `rotate(${stampRot}deg) scale(1.28)`},
         {opacity: 1, transform: `rotate(${stampRot}deg) scale(1)`},
       ], {duration: holdMs, easing: EASE_OUT, fill: 'forwards'}));
+    }
+    if (stamp && !hold && stampFrom < 1 && !reducedMotion?.matches) {
+      // A quick flick releases before the badge has faded in. Finish the fade
+      // as the card leaves instead of flashing it to full strength.
+      flightAnims.push(animate(stamp, [{opacity: stampFrom}, {opacity: 1}],
+        {duration: Math.round(220 * (1 - stampFrom)) + 60, easing: EASE_OUT}));
     }
     flightAnims = flightAnims.filter(Boolean);
 
@@ -4010,7 +4019,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         return cancelTouch();
       clearLead();
       swiping=true;
-      if (swipeEnabled) dragStart(touchCard, true, dy === 0 ? 10 : SIDE_FLICK_MIN);
+      if (swipeEnabled) dragStart(touchCard, true, Math.abs(dx));
     }
     velPush(ev.touches[0].clientX);
     if (swipeEnabled && ev.cancelable) { dragMove(dx); ev.preventDefault(); }
@@ -4070,7 +4079,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         if (Math.abs(dx) <= 6) return;
         mDragging = true;
         document.body.classList.add('dragging');
-        dragStart(mCard);
+        dragStart(mCard, false, Math.abs(dx));
       }
       velPush(ev.clientX);
       dragMove(dx);

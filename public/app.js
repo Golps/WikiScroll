@@ -2946,6 +2946,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // whichever is faster: the glide or the finger.
   const GLIDE_MS = 700, RATE_MIN = 3.8, RATE_MAX = 9, GLIDE_FRAMES = 40;
   const FLICK_SPEED = .3, FLICK_SAMPLE = 90, AXIS_SLOP = 8, REVERSE_SLOP = 12;
+  const MAX_SPEED = 4, MIN_GLIDE_MS = 340; // px/ms at launch, shortest glide
   const clock = () => document.timeline?.currentTime ?? performance.now();
   const pageCards = () => Array.from(feed.querySelectorAll('.card'));
   const neighbor = (card, direction) => direction > 0 ? card.nextElementSibling : card.previousElementSibling;
@@ -2953,14 +2954,22 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   const launchRatio = r => r / (1 - Math.exp(-r));
   let motion = null, vt = null, painted = [], primed = [];
 
+  // Time into a glide on the compositor's clock. An animation the browser
+  // has not started yet (the main thread was busy) still shows its first
+  // frame, held by the inline offset, so it counts as not started.
+  function glideElapsed(m, t) {
+    const anim = m.anims?.[0];
+    if (anim && 'startTime' in anim) return anim.startTime == null ? 0 : Math.max(0, t - anim.startTime);
+    return Math.max(0, t - m.start);
+  }
   function glideShift(m, t) {
-    const elapsed = Math.max(0, t - m.start);
+    const elapsed = glideElapsed(m, t);
     if (elapsed >= m.duration) return 0;
     return m.shift * (Math.exp(-m.rate * elapsed / m.duration) - m.end) / (1 - m.end);
   }
   // Velocity of the visible position (px/ms, positive toward later articles).
   function glideSpeed(m, t) {
-    const elapsed = Math.max(0, t - m.start);
+    const elapsed = glideElapsed(m, t);
     if (elapsed >= m.duration) return 0;
     return m.shift * (m.rate / m.duration) * Math.exp(-m.rate * elapsed / m.duration) / (1 - m.end);
   }
@@ -3101,7 +3110,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const speed = Math.sign(shift) * velocity, need = speed * duration / distance;
     if (need > launchRatio(RATE_MAX)) {
       rate = RATE_MAX;
-      duration = Math.max(220, launchRatio(RATE_MAX) * distance / speed);
+      duration = Math.max(MIN_GLIDE_MS, launchRatio(RATE_MAX) * distance / speed);
     } else if (need > launchRatio(RATE_MIN)) {
       let lo = RATE_MIN, hi = RATE_MAX;
       for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (launchRatio(mid) < need) lo = mid; else hi = mid; }
@@ -3117,7 +3126,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     for (const card of cards) {
       const anim = card.animate(frames, {duration, fill: 'forwards'});
       if (!anim) continue;
-      if (document.timeline?.currentTime != null) anim.startTime = m.start;
+      // Not back-dated: if the main thread stalls before the animation
+      // reaches the compositor, the glide waits instead of skipping ahead.
       m.anims.push(anim);
     }
     motion = m;
@@ -3127,7 +3137,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const watch = () => {
       if (motion !== m) return;
       if (!target.isConnected) return cancelPager();
-      if (clock() - m.start >= duration) land();
+      if (glideElapsed(m, clock()) >= duration) land();
       else m.frame = requestAnimationFrame(watch);
     };
     m.frame = requestAnimationFrame(watch);
@@ -3307,7 +3317,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     target = Math.max(0, Math.min(cards.length - 1, target));
     // Hold the visible position, rebased onto the new destination.
     // Keep the speed the reader sees: the finger plus any glide still coasting.
-    const speed = up + coastSpeed;
+    // Capped, so two quick flicks never zip past an article in a blink.
+    const speed = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, up + coastSpeed));
     launch(cards[target], position, speed);
   }
   onPan('touchend', ev => {

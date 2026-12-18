@@ -680,8 +680,11 @@ dialog.privacy-dialog::backdrop {
   display: none;
 }
 
-/* Touch paging is drawn by the pager in app.js; the browser keeps pinch zoom. */
-.feed.touch-pages { touch-action: pinch-zoom; }
+/* Touch paging is drawn by the pager in app.js; the browser keeps pinch zoom.
+   The feed is never panned natively there, so it need not be a scroller the
+   browser drives itself: on iOS a scroll offset written to such a scroller can
+   reach the screen a frame after the transforms written with it. */
+.feed.touch-pages { touch-action: pinch-zoom; overflow-y: hidden; }
 
 .card {
   height: var(--vh);

@@ -2548,11 +2548,6 @@ body .sp-about-logo, body.how .sp-about-logo, body.light .sp-about-logo {
   padding-top: 16px;
 }
 
-.feed.stopping-fling {
-  overflow-y: hidden;
-  scroll-snap-type: none;
-}
-
 .card {
   scroll-snap-stop: always;
   will-change: auto;

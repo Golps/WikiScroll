@@ -1496,6 +1496,9 @@ document.getElementById('feed').addEventListener('scroll',()=>{
 let feedMotionLocked = false;
 // True while the vertical pager glides. Heavy feed work waits for the landing.
 let feedGliding = false;
+// The article the pager last sent the feed to. Resizes keep it in view even
+// before its scroll event arrives.
+let feedPagerCard = null;
 function feedCardTop(card) {
   const feed = document.getElementById('feed');
   const layoutTop = el => { let top = 0; for (let node = el; node; node = node.offsetParent) top += node.offsetTop || 0; return top; };
@@ -3039,6 +3042,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     stopAnims();
     motion = null;
     const top = feedCardTop(target), shift = top - position, distance = Math.abs(shift);
+    feedPagerCard = target;
     if (Math.abs(feed.scrollTop - top) > .5) feed.scrollTop = top;
     const animated = typeof target.animate === 'function' && !reducedMotion?.matches;
     if (distance < .5 || !animated) {
@@ -3074,6 +3078,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     motion = m;
     feedGliding = true;
+    feedPagerCard = target;
     // Land in the first frame after the animation's own end, on its clock.
     const watch = () => {
       if (motion !== m) return;
@@ -3196,7 +3201,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (swiping) { vt = null; return; }
       if (Math.abs(dy) <= Math.abs(dx) + AXIS_SLOP) return;
       if (!claim(point)) { vt = null; return; }
-      // The glide kept moving through the slop. Take over from where it is.
+      // The glide kept moving through the slop; take over from where it is,
+      // and keep the article under the finger from the point of contact.
+      vt.grabY = vt.y;
       vt.coastFrom = clock();
       if (vt.coast) vt.frame = requestAnimationFrame(coastFrame);
     }
@@ -3282,10 +3289,15 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   feed.addEventListener('scroll', () => {
     if (feedMotionLocked && feed.scrollLeft) feed.scrollLeft = 0;
     const target = motion?.target || (vt?.claimed ? vt.base : null);
+    // A scroll the pager did not make (keyboard paging, find in page) moves on.
+    if (!target && feedPagerCard && (!feedPagerCard.isConnected ||
+        Math.abs(feed.scrollTop - feedCardTop(feedPagerCard)) > 1)) feedPagerCard = null;
     if (!target) return;
     if (!target.isConnected || Math.abs(feed.scrollTop - feedCardTop(target)) > 1 && !vt?.claimed) cancelPager();
   }, {passive: true});
-  window.addEventListener('resize', () => { if (motion) land(); else if (vt?.claimed) cancelPager(); });
+  // A new height moves every article top. Finish a glide on its destination;
+  // a drag keeps its offset from the article under the finger.
+  window.addEventListener('resize', () => { if (motion) land(); else if (vt?.claimed) paintDragAt(); });
   window.addEventListener('feed-reset', cancelPager);
   document.addEventListener('visibilitychange', () => { if (document.hidden && motion) land(); });
 

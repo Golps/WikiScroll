@@ -283,9 +283,9 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
     const position=()=>run(`guideTop(guides[${i}])`);
     const atContact=await position();
     if(i===2){
-      // The thumb must catch the second rise before starting its own drag.
+      // A resting thumb never catches the second rise: it keeps gliding.
       await sleep(55);
-      assert.ok(Math.abs(await position()-atContact)<=1,'Card stays under the stationary finger');
+      assert.ok(await position()<atContact-1,'The rise keeps moving under a stationary finger');
     }
     // On the last flick the thumb starts diagonally, then moves mostly up.
     if(i===2){
@@ -371,12 +371,14 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
   await touch('touchStart',190,260);
   const held=await run("guideTop(backOne)");
   await sleep(55);
-  assert.ok(Math.abs(await run("guideTop(backOne)")-held)<=1,'Pause on contact in either direction');
+  const coasted=await run("guideTop(backOne)");
+  assert.ok(coasted>held+1,'The descent keeps moving on contact in either direction');
   for(const [dx,dy] of [[13,17],[36,70],[71,125],[97,180]]){
     await sleep(32);await touch('touchMove',190+dx,260+dy);
     assert.equal(await run("feedMotionLocked"),false,'Downward curve stays vertical');
   }
-  await eventually(()=>run("guideTop(backOne)"),top=>Math.abs(top-held-180)<=1,'Guide follows the finger down',500);
+  // The finger adds its own travel to the descent that is still coasting.
+  await eventually(()=>run("guideTop(backOne)"),top=>top>=coasted+179,'Guide follows the finger down',500);
   await touch('touchEnd');
   await eventually(()=>run(`getCurrentFeedCard()===backTwo && Math.abs(guideTop(backTwo))<1 &&
     getComputedStyle(document.querySelector('#feed')).scrollSnapType==='y mandatory'`),Boolean,'Two strokes back, two guides');

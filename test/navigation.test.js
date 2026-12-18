@@ -1351,7 +1351,7 @@ test('a flick glides to the next article on the compositor and lands without lef
     assert.ok(running.length >= 2, 'both visible articles move together');
     assert.ok(running.every(anim => anim.frames.at(-1).transform === 'translate3d(0,0px,0)'));
     // The first frame continues from where the finger left the feed.
-    assert.equal(offsetOf(running[0].frames[0]), sign * (800 - 130));
+    assert.equal(offsetOf(running[0].frames[0]), sign * (800 - 170));
     assert.equal(vm.runInContext('feedGliding', h.context), true);
     h.step(400);
     assert.equal(liveAnims(anims).length, running.length, 'still gliding');
@@ -1380,7 +1380,8 @@ test('a second flick at any point of a glide keeps going to the following articl
     // Contact alone never stops the glide.
     assert.equal(liveAnims(anims).length > 0, true, 'a resting thumb does not catch the glide');
     touch('move', 200, 500 - sign * 30);
-    assert.ok(Math.abs(offsetOf(arriving.style) - expected) < 1,
+    // The glide's position at contact, plus the finger's travel since contact.
+    assert.ok(Math.abs(offsetOf(arriving.style) - (expected - sign * 30)) < 1,
       `${progress}/${sign}: the takeover keeps the visible position (${offsetOf(arriving.style)} vs ${expected})`);
     h.step(16); touch('move', 200, 500 - sign * 90);
     h.step(16); touch('move', 200, 500 - sign * 160);

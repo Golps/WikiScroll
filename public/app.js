@@ -3227,6 +3227,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     return true;
   }
   const pagerBusy = () => !!(motion || vt?.claimed);
+  // The article a glide is bringing in, while no vertical drag holds it.
+  const pagerArriving = () => motion && !vt?.claimed ? motion.target : null;
   // Drop a drag and finish any glide at once (zoom, a sideways wheel swipe).
   function settleNow() {
     if (vt) cancelAnimationFrame(vt.frame);
@@ -3872,7 +3874,22 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       }
       // A left/right action must belong to the current article. Never
       // discard the prior vertical stop on an early or stale contact.
-      if (!pagerYield(touchCard) || touchCard !== curCard()) return cancelTouch();
+      // A sideways stroke soon after a flick belongs to the article gliding
+      // in, even if the finger first landed on the one leaving. Hold it until
+      // the glide is close enough to settle instead of dropping it.
+      const incoming = pagerArriving();
+      if (incoming && touchCard !== incoming && incoming.dataset.id) {
+        touchCard = incoming; touchArticle = incoming.dataset.id;
+      }
+      if (!pagerYield(touchCard)) {
+        if (incoming && touchCard === incoming) {
+          velPush(ev.touches[0].clientX);
+          if (swipeEnabled && ev.cancelable) ev.preventDefault();
+          return;
+        }
+        return cancelTouch();
+      }
+      if (touchCard !== curCard()) return cancelTouch();
       clearLead();
       swiping=true;
       if (swipeEnabled) dragStart(touchCard, true, Math.abs(dx));

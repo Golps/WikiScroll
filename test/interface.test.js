@@ -63,7 +63,7 @@ test('collection tabs count only articles that are still saved', () => {
 
 test('creating a collection that already exists explains why nothing happened', () => {
   const toasts = [];
-  const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],collections: [{name: 'Sea life', ids: []}], toast: m => toasts.push(m), saveCollections() {}, renderLikedList() {}});
+  const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],collections: [{name: 'Sea life', ids: []}], toast: m => toasts.push(m), saveCollections() {}, renderLikedList() {}, refreshSavedState() {}});
   vm.runInContext(slice(app, 'function createCollection(', 'function addToCollection('), c);
   vm.runInContext('createCollection("  sea LIFE ")', c);
   assert.equal(c.collections.length, 1);
@@ -175,7 +175,7 @@ test('a deleted collection can be restored for a few seconds, from inside the Sa
   const timers = [];
   const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],
     collections: [{name: 'Sea life', ids: ['w1']}, {name: 'Mountains', ids: ['w2']}], activeCollection: 0, saveCollections() {},
-    renderLikedList() {}, document: {getElementById: () => ({focus() {}})},
+    renderLikedList() {}, refreshSavedState() {}, freshCollectionIndex: i => i, document: {getElementById: () => ({focus() {}})},
     setTimeout: (fn, ms) => { timers.push({fn, ms}); return timers.length; }, clearTimeout() {},
   });
   vm.runInContext(slice(app, 'let deletedCollection', '// ── DEPTH ENGINE') + slice(app, 'function undoNotice(', '\n}') + '\n}', c);
@@ -195,7 +195,7 @@ test('a deleted collection can be restored for a few seconds, from inside the Sa
 });
 
 test('Remove inside a collection takes the article out of that collection only', () => {
-  const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],collections: [{name: 'Sea life', ids: ['w1', 'w2']}], saveCollections() {}, renderLikedList() {}, setTimeout, clearTimeout, document: {}});
+  const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],collections: [{name: 'Sea life', ids: ['w1', 'w2']}], saveCollections() {}, renderLikedList() {}, freshCollectionIndex: i => i, setTimeout, clearTimeout, document: {}});
   vm.runInContext(slice(app, 'let deletedCollection', '// ── DEPTH ENGINE'), c);
   vm.runInContext('removeFromCollection(0, "w1")', c);
   assert.deepEqual(c.collections[0].ids, ['w2']);

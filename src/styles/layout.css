@@ -437,17 +437,6 @@ body.light .swipe-ind {
   right: 8%;
 }
 
-.swipe-flash.like, .swipe-flash.skip {
-  box-shadow: none;
-  border: 4px solid var(--accent);
-  opacity: 0;
-  background: none;
-}
-
-.swipe-flash.show {
-  opacity: .15;
-}
-
 .kb-bar, body.light .kb-bar {
   background: var(--paper);
   padding: 13px 20px max(13px,env(safe-area-inset-bottom));

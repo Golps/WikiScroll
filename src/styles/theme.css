@@ -903,28 +903,76 @@ body.light, body.light.how {
   filter: brightness(1.08);
 }
 
-.like-ind {
-  color: #45c98a !important;
-  background: #10271fe8 !important;
-  border-color: #45c98a !important;
+/* Save and Skip sit behind the card, in the gap a sideways drag opens:
+   a light tint over whatever is behind (the next article can show through),
+   with the action's icon riding just outside the card's edge. Save uses the
+   Save button's blue; Skip stays neutral, so neither reads as pass or fail. */
+.card > .swipe-ind {
+  --swipe-tone: var(--accent);
+  top: 0;
+  bottom: 0;
+  width: 100vw;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 0 22px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none;
+  background: #94b8ff1f !important;
+  background: color-mix(in srgb, var(--swipe-tone) 14%, transparent) !important;
+  color: var(--swipe-tone) !important;
+  font: 600 13px/1.2 var(--sans);
+  letter-spacing: 0;
+  text-transform: none;
+  transform: none;
 }
 
-.skip-ind {
-  color: #ff777f !important;
-  background: #321b23e8 !important;
-  border-color: #ff777f !important;
+.card > .like-ind {
+  left: auto;
+  right: 100%;
+  align-items: flex-end;
 }
 
-.swipe-ind {
-  border-radius: 16px !important;
+.card > .skip-ind {
+  --swipe-tone: var(--muted);
+  left: 100%;
+  right: auto;
+  align-items: flex-start;
+  background: #aab5c51a !important;
+  background: color-mix(in srgb, var(--swipe-tone) 12%, transparent) !important;
 }
 
-.swipe-flash.like {
-  border-color: #45c98a !important;
+.swipe-ind .swipe-ico {
+  width: 48px;
+  height: 48px;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  transition: background-color .15s ease-out, color .15s ease-out;
 }
 
-.swipe-flash.skip {
-  border-color: #ff777f !important;
+.swipe-ind .swipe-ico svg {
+  width: 22px;
+  height: 22px;
+}
+
+.swipe-ind > span:last-child {
+  width: 48px;
+  text-align: center;
+}
+
+/* Past the point where letting go completes the swipe, the icon fills in. */
+.swipe-ind.armed .swipe-ico {
+  background: currentColor;
+}
+
+.swipe-ind.armed .swipe-ico svg {
+  color: var(--paper);
 }
 
 .sp, .lp, .hp, .burger-menu, .topic-sheet, .lang-dd, .source-dialog, body.light .sp, body.light .lp, body.light .hp, body.light .burger-menu, body.light .topic-sheet, body.light .lang-dd, body.light .source-dialog {

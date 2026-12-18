@@ -176,8 +176,9 @@ Every asynchronous step records the generation it started in and checks it again
 
 *`public/app.js`: `pruneOldCards`, `flyOff`. `public/atlas.js`: `installViewportContinuity`*
 
-- **Clean-up keeps your position.** Cards more than 12 positions behind the current one are removed after scrolling stops. Before removing them, the code records the current card's offset and restores it exactly afterwards, with scroll anchoring and snapping briefly disabled.
+- **Clean-up keeps your position.** Cards more than 12 positions behind the current one are removed after scrolling stops or a glide lands. Before removing them, the code records the current card's offset and restores it exactly afterwards, with scroll anchoring and snapping briefly disabled.
 - **Swipes move one card smoothly.** A single animation loop moves the outgoing card sideways and scrolls the feed to the next card, landing exactly on it so scroll snapping never corrects the position. If there is no next card yet, the swipe springs back instead of leaving an empty screen.
+- **Vertical paging runs on the compositor.** On touch screens the feed never pans natively. The finger moves the visible articles with a transform; on release the scroll offset jumps once to the destination's exact top and a Web Animation on the same transform glides from where the finger left off, matching its speed. Building the next articles, recording the view and trimming history wait until the glide lands. A new flick can join a glide at any point: the glide keeps coasting under the finger, and a flick in the same direction goes one article past the glide's destination. Scroll snapping is paused while any article is offset, because Chrome measures snap areas after transforms.
 - **Resizing and rotation** re-anchor the article you were reading after the card height changes.
 - **Positions come from the layout.** They are calculated from the cards' layout offsets, not `window.innerHeight`, because mobile browser toolbars change the viewport height while you scroll.
 - **Trackpad momentum doesn't repeat.** A horizontal trackpad gesture, including its momentum tail, triggers at most one action.

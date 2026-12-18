@@ -3365,7 +3365,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   function claim(point) {
     let held;
-    if (vt.flight) {
+    if (vt.flight && flyLock) {
       // Trade the sideways flight for the same on-screen position.
       const hit = vt.hit, origin = feed.getBoundingClientRect().top;
       const y = hit.getBoundingClientRect().top - origin;
@@ -3373,12 +3373,21 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       held = {base: hit, shift: Math.max(0, y), glide: null};
       paintRange(rangeFor(hit, feedCardTop(hit) - held.shift, feedCardTop(hit)), held.shift);
     } else {
+      // A flight that has already landed (the sideways handler lands it when a
+      // finger touches the nearly arrived article) hands over from rest. Keep
+      // the rise the feed may still be finishing, so nothing jumps.
+      let rise = 0;
+      if (remainingRise?.playState === 'running') {
+        rise = feed.getBoundingClientRect().top - riseOrigin;
+        remainingRise.cancel();
+        remainingRise = null;
+      }
       held = holdMotion();
       if (!held) {
         const base = getCurrentFeedCard('.card');
         if (!base) return false;
-        held = {base, shift: feedCardTop(base) - feed.scrollTop, glide: null};
-        paintRange(rangeFor(base, feed.scrollTop, feedCardTop(base)), held.shift);
+        held = {base, shift: feedCardTop(base) - feed.scrollTop + rise, glide: null};
+        paintRange(rangeFor(base, feed.scrollTop - rise, feedCardTop(base)), held.shift);
       }
     }
     Object.assign(vt, held, {claimed: true, grabY: point.clientY, peakY: point.clientY,

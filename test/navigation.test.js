@@ -1488,6 +1488,47 @@ test('a sideways stroke started early is held, not dropped, until the arriving a
   assert.equal(h.current(), 'w3');
 });
 
+test('a swipe up as a save or skip finishes carries on past the arriving article', () => {
+  // `touch`: the sideways handler lands the flight when the finger touches the
+  // nearly arrived article. `ended`: the flight lands on its own before the
+  // finger moves (a photo touch defers the landing).
+  for (const sign of [1, -1]) for (const end of ['touch', 'ended']) {
+    const anims = [], h = harness(6, 800, anims, false, true), [a, b] = h.cards;
+    let rise = null, riseAnim = null;
+    h.feed.animate = frames => {
+      rise = Number(/translateY\((-?[\d.]+)px\)/.exec(frames[0].transform)[1]);
+      return riseAnim = {playState: 'running', cancel() { this.playState = 'idle'; rise = null; }};
+    };
+    h.feed.getBoundingClientRect = () => ({top: 30 + (rise ?? 0)});
+    const side = finger(h, a);
+    side('start'); h.step(40); side('move', 220 + sign * 50); side('end', 220 + sign * 50);
+    h.step(250);
+    // The arriving article is 60 px from its place: within a fifth of the screen.
+    b.visualTop = 60;
+    const touch = finger(h, b, end === 'ended' ? '[data-image-inspect]' : '');
+    touch('start', 200, 600);
+    if (end === 'ended') {
+      for (const anim of anims) if (!anim.cancelled) anim.playState = 'finished';
+      h.step(16); h.step(16);
+    }
+    assert.equal(vm.runInContext('feedMotionLocked', h.context), false, `${sign}/${end}: the flight has landed`);
+    h.step(16); touch('move', 200, 560);
+    if (end === 'touch') {
+      assert.equal(riseAnim?.playState, 'idle', 'the finger takes over the rest of the rise');
+      assert.equal(offsetOf(b.style), 20, 'no jump: 60 px still to rise, less the finger\'s 40 px');
+    } else assert.equal(offsetOf(b.style), -40);
+    h.step(16); touch('move', 200, 500);
+    h.step(16); touch('move', 200, 430);
+    touch('end', 200, 430);
+    assert.equal(h.feed.scrollTop, 1600, `${sign}/${end}: the swipe goes one past the arriving article`);
+    h.step(1300); h.step(20);
+    assert.equal(h.current(), 'w3');
+    assert.deepEqual(h.likes, sign > 0 ? ['w1'] : []);
+    assert.ok(h.cards.every(card => !card.style.transform || card.style.transform === 'translateZ(0)'));
+    assert.equal(h.refreshes, 0);
+  }
+});
+
 test('on touch screens a stray scroll mid-glide is held, not allowed to end the glide', () => {
   for (const touch of [true, false]) {
     const anims = [], h = harness(6, 800, anims, false, true);

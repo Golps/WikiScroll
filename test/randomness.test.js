@@ -19,7 +19,7 @@ function likesHarness(){
     IDB:{put:a=>writes.push(a.id),delete:id=>deleted.push(id)},
     updateBadge(){},renderLikedList(){},atlasIcon:{bookmark:'bookmark'},
     requestAnimationFrame:fn=>frames.push(fn),
-    saveLiked:()=>saves.push(true),
+    saveLiked:()=>saves.push(true),refreshSavedState(){},
     resetFeed(){throw new Error('Saving must not restart or retarget discovery');},
     fillQueue(){throw new Error('Saving must not trigger a personalized refill');},
     fetch(){throw new Error('Saving must not request recommendations');},

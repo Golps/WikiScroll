@@ -165,6 +165,7 @@ function migrateSaved(items) {
   return {out, moved};
 }
 function loadPersistedState() {
+  SHARED_KEYS.forEach(rememberShared);
   collections = (lsGet('ws_collections') || []).filter(c => c && Array.isArray(c.ids));
   const retarget = moved => {
     if (!moved.size) return false;
@@ -180,6 +181,7 @@ function loadPersistedState() {
   }
   // Hydrate from IDB as fallback (e.g. localStorage cleared but IDB survives)
   const hydration = IDB.getAll().then(items => {
+    refreshSavedState(['ws_liked', 'ws_collections']);
     let changed = false;
     const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values());
     out.forEach(a => {
@@ -228,11 +230,72 @@ function loadPersistedState() {
   syncAllToggles();
   return hydration;
 }
-function saveLiked(next = liked) { return lsSet('ws_liked', [...next.values()]); }
+// Saves, collections and history are shared by every open copy of WikiScroll
+// on this device: other tabs, and the installed app beside a browser tab. Each
+// copy remembers what it last read or wrote, and before it changes anything it
+// takes up what another copy stored since, so one copy never writes over
+// another's saves or collections. The keys and their format are unchanged.
+const SHARED_KEYS = ['ws_liked', 'ws_collections', 'ws_history'];
+const storedShared = new Map();
+function readShared(key) { try { return localStorage.getItem(key); } catch { return undefined; } }
+function rememberShared(key) { const raw = readShared(key); if (raw !== undefined) storedShared.set(key, raw); }
+function storeShared(key, value) { const ok = lsSet(key, value); if (ok) storedShared.set(key, JSON.stringify(value)); return ok; }
+function sharedChanged(key) { const raw = readShared(key); return raw !== undefined && storedShared.has(key) && raw !== storedShared.get(key); }
+function parseShared(raw) { try { return JSON.parse(raw); } catch { return null; } }
+function refreshSavedState(keys = SHARED_KEYS) {
+  let saves = false, lists = false, seen = false;
+  if (keys.includes('ws_liked') && sharedChanged('ws_liked')) {
+    const before = parseShared(storedShared.get('ws_liked')), stored = parseShared(readShared('ws_liked'));
+    rememberShared('ws_liked');
+    if (Array.isArray(stored)) {
+      const known = new Set((Array.isArray(before) ? before : []).map(a => a?.id));
+      const next = new Map(migrateSaved(stored).out.map(a => [a.id, a]));
+      // A save this copy could keep only in IndexedDB (the local copy was full)
+      // was never in the stored list, so another copy can't have removed it.
+      for (const [key, a] of liked) if (!known.has(key) && !next.has(key)) next.set(key, a);
+      liked = next; saves = true;
+    }
+  }
+  if (keys.includes('ws_collections') && sharedChanged('ws_collections')) {
+    const stored = parseShared(readShared('ws_collections'));
+    rememberShared('ws_collections');
+    if (Array.isArray(stored)) {
+      const open = activeCollection === null ? null : collections[activeCollection]?.name;
+      collections = stored.filter(c => c && Array.isArray(c.ids));
+      if (open != null) { const i = collections.findIndex(c => c.name === open); activeCollection = i < 0 ? null : i; }
+      lists = true;
+    }
+  }
+  if (keys.includes('ws_history') && sharedChanged('ws_history')) {
+    const stored = parseShared(readShared('ws_history'));
+    rememberShared('ws_history');
+    if (Array.isArray(stored)) { history = stored; seen = true; }
+  }
+  if (saves) { updateBadge(); syncSavedButtons(); }
+  if ((saves || lists) && document.getElementById('lp')?.classList.contains('open')) renderLikedList();
+  if (seen && document.getElementById('hp')?.classList.contains('open')) renderHistory();
+  return saves || lists || seen;
+}
+// Collections are addressed by their position on screen. Take up stored
+// changes, then find the same collection again by its (unique) name.
+function freshCollectionIndex(colIdx) {
+  const name = collections[colIdx]?.name;
+  refreshSavedState();
+  return name === undefined ? -1 : collections.findIndex(c => c.name === name);
+}
+function syncSavedButtons() {
+  for (const a of articles) {
+    const btn = document.getElementById('lb-' + a.id), on = liked.has(savedKey(a));
+    if (!btn || btn.classList.contains('liked') === on) continue;
+    btn.className = on ? 'act liked' : 'act';
+    btn.innerHTML = atlasIcon.bookmark + `<span>${on ? 'Saved' : 'Save'}</span>`;
+  }
+}
+function saveLiked(next = liked) { return storeShared('ws_liked', [...next.values()]); }
 function saveTopics()   { lsSet('ws_topics',   [...curTopics]); }
 function saveSettings() { lsSet('ws_settings', { readingTextSize, dimImages, mature: showMature, imageless: showImageless, ambient: ambientEnabled, swipe: swipeEnabled, kbBar: kbBarEnabled, helpMode: helpMode, helpTypes, lightMode: lightMode, depth: depthLevel, lang: curLang }); }
-function saveHistory()     { lsSet('ws_history', history.slice(0, 50)); }
-function saveCollections(next = collections) { return lsSet('ws_collections', next); }
+function saveHistory()     { storeShared('ws_history', history.slice(0, 50)); }
+function saveCollections(next = collections) { return storeShared('ws_collections', next); }
 
 // ── INDEXEDDB (offline cache for liked articles) ───────────────────────────
 const IDB = (() => {
@@ -452,6 +515,7 @@ function applyTheme() {
 
 // ── HISTORY TRACKING ──────────────────────────────────────────────────────
 function trackHistory(a) {
+  refreshSavedState(['ws_history']);
   // Remove duplicate if exists
   const key = savedKey(a);
   history = history.filter(h => savedKey(h) !== key);
@@ -505,6 +569,7 @@ function collectionSaveFailed() {
 function createCollection(name, ids = []) {
   name = name.trim();
   if (!name) return false;
+  refreshSavedState();
   if (collections.some(c => c.name.toLowerCase()===name.toLowerCase())) { toast('A collection with this name already exists'); return false; }
   const col = {name, ids: [...ids]};
   if (saveCollections([...collections, col]) === false) return collectionSaveFailed();
@@ -514,6 +579,7 @@ function createCollection(name, ids = []) {
   return true;
 }
 function addToCollection(colIdx, articleId) {
+  colIdx = freshCollectionIndex(colIdx);
   const col = collections[colIdx];
   if (!col) return false;
   if (col.ids.includes(articleId)) return true;
@@ -528,6 +594,7 @@ function addToCollection(colIdx, articleId) {
 // top of Saved Articles (inside the panel, so keyboard users can reach it).
 let deletedCollection = null;
 function deleteCollection(colIdx) {
+  colIdx = freshCollectionIndex(colIdx);
   const col = collections[colIdx];
   if (!col) return;
   if (saveCollections(collections.filter((_, i) => i !== colIdx)) === false) return collectionSaveFailed();
@@ -540,6 +607,7 @@ function deleteCollection(colIdx) {
 }
 function undoDeleteCollection() {
   if (!deletedCollection) return;
+  refreshSavedState();
   const {col, index, timer} = deletedCollection;
   // A collection created with the same name in the meantime keeps its place.
   if (!collections.some(c => c.name.toLowerCase() === col.name.toLowerCase())) {
@@ -554,6 +622,7 @@ function undoDeleteCollection() {
 // Inside a collection, Remove takes the article out of that collection only;
 // it stays saved. In "All", Remove unsaves it.
 function removeFromCollection(colIdx, id) {
+  colIdx = freshCollectionIndex(colIdx);
   const col = collections[colIdx]; if (!col) return;
   const ids = col.ids.filter(x => x !== id);
   if (saveCollections(collections.map((c, i) => i === colIdx ? {...c, ids} : c)) === false) return collectionSaveFailed();
@@ -2057,6 +2126,7 @@ function showError() {
 // ── LIKES + IDB ────────────────────────────────────────────────────────────
 function toggleLike(id) {
   const a = articles.find(x => x.id === id); if (!a) return false;
+  refreshSavedState();
   const key = savedKey(a);
   if (pendingLikes.has(key)) return pendingLikes.get(key);
   if (liked.has(key)) return removeLike(key);
@@ -2066,6 +2136,7 @@ function toggleLike(id) {
 // for it and save the same article even if the reader has switched editions.
 function saveArticle(a) {
   if (!a) return false;
+  refreshSavedState();
   const key = savedKey(a);
   const pending = pendingLikes.get(key);
   if (pending) return pending.then(ok => ok && saveArticle(a));
@@ -2114,6 +2185,7 @@ function showLike(key, on) {
 }
 function removeLike(key) {
   if (pendingLikes.has(key)) return pendingLikes.get(key);
+  refreshSavedState();
   const old = liked.get(key); if (!old) return true;
   return waitForLike(key, IDB.delete(key), removed => {
     // If the mirror is offline, remember this deletion before removing the
@@ -4325,6 +4397,11 @@ document.getElementById('feed').addEventListener('scroll', () => {
 
 // ── INIT ────────────────────────────────────────────────────────────────────
 const savedReady = loadPersistedState();
+// Show saves, collections and history that another tab or the installed app
+// changed while this one was open or in the background.
+window.addEventListener('storage', ev => { if (ev.key === null || SHARED_KEYS.includes(ev.key)) refreshSavedState(); });
+window.addEventListener('pageshow', ev => { if (ev.persisted) refreshSavedState(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshSavedState(); });
 // A shared Wikivoyage guide opens in Wikivoyage mode, so the header and the
 // cards that follow it match the guide.
 if (/^v[1-9]\d{0,11}$/.test(new URLSearchParams(location.search).get('a') || '')) setMode('how', false);

@@ -2831,8 +2831,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     card.style.willChange = 'transform';
     // The Save/Skip panels sit just outside the card's edges, in the gap it
     // leaves. Let them paint there while the card is moved.
-    card.style.overflow = 'visible';
-    card.style.contentVisibility = 'visible';
+    unclipCard(card, true);
     return drag;
   }
   function dragFrame() {
@@ -2892,9 +2891,15 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if(si){ si.style.transition='opacity .25s'; si.style.opacity=0; si.classList.remove('armed'); }
     setTimeout(() => {
       if (d?.card === card || lead?.card === card || flightCard === card) return;
-      card.style.overflow = '';
-      card.style.contentVisibility = '';
+      unclipCard(card, false);
     }, 450);
+  }
+  // Let the Save/Skip panels paint outside a moving card, or clip it again.
+  // A card the vertical pager keeps rendered stays visible.
+  function unclipCard(card, on) {
+    card.style.overflow = on ? 'visible' : '';
+    if (on) card.style.contentVisibility = 'visible';
+    else if (!primed.includes(card) && !painted.includes(card)) card.style.contentVisibility = '';
   }
 
   // The outgoing card stays in history. Never leave invisible full-height
@@ -2909,8 +2914,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     card.style.pointerEvents = '';
     card.style.willChange = '';
     card.style.zIndex = '';
-    card.style.overflow = '';
-    card.style.contentVisibility = '';
+    unclipCard(card, false);
     for (const cls of ['like-ind', 'skip-ind']) {
       const indicator = ind(card, cls);
       if (indicator) { indicator.style.opacity = '0'; indicator.style.transform = ''; indicator.classList.remove('armed'); }
@@ -3445,8 +3449,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const other = dir > 0 ? si : li;
     if (other) { other.style.opacity = '0'; other.classList.remove('armed'); }
     if (stamp) { stamp.style.transition = 'none'; stamp.classList.add('armed'); }
-    card.style.overflow = 'visible';
-    card.style.contentVisibility = 'visible';
+    unclipCard(card, true);
 
     // Geometry (single upfront read pass — none inside the loop)
     const startX = fromDx || 0;

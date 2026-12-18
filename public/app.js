@@ -1601,13 +1601,14 @@ function flushQueue(n=8) {
   preloadQueueImages();
   return batch.length;
 }
-function ensureFeedAhead() {
+// `limit` caps how many articles one call builds (a top-up during a glide).
+function ensureFeedAhead(limit=Infinity) {
   if(pendingDeepGeneration===fillGeneration)return;
   const feed=document.getElementById('feed');
   const cards=Array.from(feed.querySelectorAll('.card[data-id]'));
   const current=getCurrentFeedCard();
   const ahead=cards.length-Math.max(0,cards.indexOf(current))-1;
-  if(ahead<CARDS_AHEAD&&queue.length)flushQueue(Math.min(queue.length,CARDS_AHEAD-ahead));
+  if(ahead<CARDS_AHEAD&&queue.length)flushQueue(Math.min(queue.length,CARDS_AHEAD-ahead,limit));
   if(queue.length<QUEUE_MIN&&!supplyTask)scheduleRefill();
   syncTravelEnd();
   persistFeedReserve();
@@ -3225,6 +3226,26 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     feedGliding = false;
     afterLanding();
   }
+  // A run of re-flicks never lands, so nothing builds new articles and the
+  // ones ready ahead run out, then a whole batch is built at once. When a
+  // glide heads within a few articles of the end, build a few more in idle
+  // time during the glide (the compositor plays it meanwhile).
+  const RUNWAY = 4;
+  let topUpPending = false;
+  function runway(card) {
+    let ahead = 0;
+    for (let el = card?.nextElementSibling; el && ahead < RUNWAY; el = el.nextElementSibling) if (el.dataset?.id) ahead++;
+    return ahead;
+  }
+  function topUp(target) {
+    if (topUpPending || runway(target) >= RUNWAY) return;
+    topUpPending = true;
+    const idle = window.requestIdleCallback ? fn => window.requestIdleCallback(fn, {timeout: 250}) : fn => setTimeout(fn, 60);
+    idle(() => {
+      topUpPending = false;
+      if (!vt?.claimed) ensureFeedAhead(RUNWAY);
+    });
+  }
   // Building the next articles, recording the view and trimming history all
   // wait until the feed is at rest, so none of it competes with a glide.
   function afterLanding() {
@@ -3256,6 +3277,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     return true;
   }
   const pagerBusy = () => !!(motion || vt?.claimed);
+  // A glide still visibly under way: a thumb resting on it is not a long press.
+  const pagerMoving = () => !!motion && Math.abs(glideSpeed(motion, clock())) > .05;
   // The article a glide is bringing in, while no vertical drag holds it.
   const pagerArriving = () => motion && !vt?.claimed ? motion.target : null;
   // Drop a drag and finish any glide at once (zoom, a sideways wheel swipe).
@@ -3311,6 +3334,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     feedGliding = true;
     feedPagerCard = target;
     swipeDebug?.(`glide ${Math.round(duration)}ms r${rate.toFixed(1)} ${m.anims.length} anims`);
+    topUp(target);
     // Land in the first frame after the animation's own end, on its clock.
     const watch = () => {
       if (motion !== m) return;
@@ -3326,7 +3350,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   function pagerStep(direction) {
     const from = motion?.target || getCurrentFeedCard('.card');
     if (!from) return false;
-    if (direction > 0 && !neighbor(from, 1)) ensureFeedAhead();
+    if (direction > 0 && !neighbor(from, 1)) ensureFeedAhead(RUNWAY);
     const target = neighbor(from, direction);
     if (!target?.classList?.contains('card')) return false;
     const t = clock();
@@ -3498,7 +3522,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       target = Math.round(p + lean);
     }
     if (target >= cards.length - 1) {
-      ensureFeedAhead();
+      ensureFeedAhead(RUNWAY);
       cards = pageCards();
     }
     target = Math.max(0, Math.min(cards.length - 1, target));
@@ -3561,8 +3585,33 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // One gesture, including its momentum tail, moves at most one article.
   const GESTURE_GAP = 240;
   let wheelLast = -Infinity, wheelX = 0, wheelY = 0, wheelAxis = '', wheelUsed = false;
+  // A Mac trackpad keeps sending a flick's momentum for a second or two, and a
+  // new swipe cuts in with no pause, so the gap alone can't tell them apart.
+  // Momentum only slows down and never turns back: after a flick has slowed
+  // to half its speed, a clear speed-up (twice in a row) or a turn back of a
+  // full step is a new swipe. Speeds are px/ms between the events' own times,
+  // so events the browser merged or held back during a busy moment don't count.
+  const NEW_SWIPE_AFTER = 200, FLICK_PEAK = .8, SWIPE_SPEED = .3;
+  let wheelUsedAt = 0, wheelAt = 0, wheelPeak = 0, wheelLow = Infinity, wheelRising = 0, wheelBack = 0;
   function resetWheel() {
     wheelLast = -Infinity; wheelX = wheelY = 0; wheelAxis = ''; wheelUsed = false;
+    wheelPeak = 0; wheelLow = Infinity; wheelRising = 0; wheelBack = 0;
+  }
+  function useWheel(now) {
+    if (!wheelUsed) wheelUsedAt = now;
+    wheelUsed = true;
+  }
+  function newSwipeInTail(now, gap, dx, dy) {
+    const along = wheelAxis === 'x' ? dx * Math.sign(wheelX) : dy * Math.sign(wheelY);
+    wheelBack = along < 0 ? wheelBack - along : 0;
+    const since = now - wheelUsedAt, speed = Math.hypot(dx, dy) / Math.max(12, gap);
+    if (since >= 120 && wheelBack >= 24) return true;
+    if (since >= NEW_SWIPE_AFTER && wheelPeak >= FLICK_PEAK && wheelLow <= wheelPeak * .5 &&
+        speed >= Math.max(wheelLow * 2.5, SWIPE_SPEED)) return ++wheelRising >= 2;
+    wheelRising = 0;
+    if (speed > wheelPeak) wheelPeak = wheelLow = speed;
+    else wheelLow = Math.min(wheelLow, speed);
+    return false;
   }
   window.addEventListener('feed-reset', resetWheel);
   window.addEventListener('resize', resetWheel);
@@ -3571,26 +3620,27 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || feedInputBlocked() ||
         ev.target.closest('input,textarea,select,[contenteditable="true"]')) return resetWheel();
     if (d) return;
-    const now = performance.now();
+    const now = performance.now(), at = ev.timeStamp > 0 ? ev.timeStamp : now;
     if (now - wheelLast > GESTURE_GAP) resetWheel();
-    wheelLast = now;
     const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? feed.clientHeight : 1;
     const dx = (ev.deltaX || 0) * unit, dy = (ev.deltaY || 0) * unit;
+    if (wheelUsed && newSwipeInTail(now, at - wheelAt, dx, dy)) resetWheel();
+    wheelLast = now; wheelAt = at;
     wheelX += dx; wheelY += dy;
     if (!wheelAxis && Math.max(Math.abs(wheelX), Math.abs(wheelY)) >= 8) {
       if (Math.abs(wheelX) > Math.abs(wheelY) * 1.4) wheelAxis = 'x';
       else if (Math.abs(wheelY) >= Math.abs(wheelX)) wheelAxis = 'y';
     }
     if (ev.cancelable) ev.preventDefault();
-    if (flyLock || wheelUsed) { wheelUsed = true; return; }
+    if (flyLock || wheelUsed) { useWheel(now); return; }
     if (wheelAxis !== 'x' || !swipeEnabled) {
       if (Math.abs(wheelY) < 24) return;
-      wheelUsed = true;
+      useWheel(now);
       pagerStep(Math.sign(wheelY));
       return;
     }
     if (Math.abs(wheelX) < 90) return;
-    wheelUsed = true;
+    useWheel(now);
     if (pagerBusy()) settleNow();
     const card = curCard();
     // Natural scrolling reports negative deltaX for a rightward finger swipe.
@@ -3733,7 +3783,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // Start both compositor animations on release, without waiting for a
     // pending animation frame before the next card starts becoming visible.
     if (fromTouch) for (const anim of flightAnims) anim.startTime = t0;
-    function land() {
+    function landFlight() {
       // Move to the exact offset in the same frame the transforms come off.
       feed.scrollTop = feedCardTop(nextCard);
       stopFlightAnims();
@@ -3751,7 +3801,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         ? flightAnims.every(anim => anim.playState === 'finished')
         : now - t0 >= total;
       if (!finished && now - t0 < total + 500) { flightRaf = requestAnimationFrame(frame); return; }
-      land();
+      landFlight();
       flightRaf = requestAnimationFrame(finishLanding);
     }
     flightRaf = requestAnimationFrame(frame);
@@ -3773,7 +3823,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         cancelAnimationFrame(flightRaf);
         if (flightNext) {
           const remaining = total - (flightAnims[1]?.currentTime ?? performance.now() - t0);
-          land();
+          landFlight();
           // Continue the rise on the viewport so the card is free to drag.
           // Moving the snap target would also move the scroll position.
           if (!vertical && y > 1 && remaining > 0 && !reducedMotion?.matches) {
@@ -3791,7 +3841,31 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   // ── TOUCH ──
   let startX=0, startY=0, swiping=false, lpTimer=null, touchCard=null;
-  let touchId, touchArticle, touchTime, arriving, ignoredX;
+  let touchId, touchArticle, touchTime, arriving, ignoredX, heldStroke = false;
+  // A quick sideways flick lifted while it waited for the arriving article
+  // (see touchmove) plays as soon as that article has nearly landed: the
+  // moment a stroke still held would take over. A new touch drops it.
+  let queuedFly = null;
+  function dropQueuedFly() {
+    if (queuedFly) cancelAnimationFrame(queuedFly.frame);
+    queuedFly = null;
+  }
+  function playQueuedFly() {
+    const q = queuedFly;
+    if (!q) return;
+    const heading = pagerArriving();
+    if (q.generation !== fillGeneration || !q.card.isConnected || q.card.dataset.id !== q.id || vt?.claimed ||
+        flyLock || !swipeEnabled || feedInputBlocked() || (heading ? heading !== q.card : q.card !== curCard())) return dropQueuedFly();
+    if (!pagerYield(q.card)) { q.frame = requestAnimationFrame(playQueuedFly); return; }
+    queuedFly = null;
+    if (q.card === curCard()) flyOff(q.card, q.dir, q.vel, 0, true);
+  }
+  function queueFly(card, dir, vel) {
+    dropQueuedFly();
+    queuedFly = {card, id: card.dataset.id, dir, vel, generation: fillGeneration, frame: 0};
+    queuedFly.frame = requestAnimationFrame(playQueuedFly);
+  }
+  window.addEventListener('feed-reset', dropQueuedFly);
   // Show the sideways movement without claiming the gesture. A short
   // horizontal lead can still turn into a vertical swipe or a tap.
   let lead = null;
@@ -3869,6 +3943,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
 
   document.addEventListener('touchstart', ev => {
+    dropQueuedFly();
+    heldStroke = false;
     if (ev.touches.length > 1) { cancelTouch(); pauseTaps(); return; }
     if (feedInputBlocked()) return clearTaps();
     const card = ev.target.closest('.card');
@@ -3891,7 +3967,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (time < zoomUntil || image || ev.target.closest('.cbg')) clearTaps();
     else tap = {card, time, x:startX, y:startY, id:touchId, landingTop:handoff ? feed.scrollTop : null};
     velReset(startX);
-    if(ambientEnabled)lpTimer = setTimeout(()=>{ if(ambientEnabled&&!swiping){ clearLead(); openAmbient(card); touchCard=null; } lpTimer=null; },620);
+    // A long press opens Ambient Mode for the article at rest under the finger,
+    // never for one a glide is carrying away.
+    if (ambientEnabled && !pagerMoving()) lpTimer = setTimeout(() => {
+      lpTimer = null;
+      if (ambientEnabled && !swiping && card === curCard() && !pagerBusy()) { clearLead(); openAmbient(card); touchCard = null; }
+    }, 620);
   },{passive:true});
 
   document.addEventListener('touchmove', ev => {
@@ -3943,6 +4024,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       }
       if (!pagerYield(touchCard)) {
         if (incoming && touchCard === incoming) {
+          heldStroke = true;
           velPush(ev.touches[0].clientX);
           if (swipeEnabled && ev.cancelable) ev.preventDefault();
           return;
@@ -3974,6 +4056,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       dragMove(shown);
     } else clearLead(true);
     if (tap) finishTap(ev);
+    if (heldStroke && touchCard && !swiping && swipeEnabled && touchCard === (pagerArriving() || curCard())) {
+      const end = ev.changedTouches?.[0], dx = (end?.clientX ?? startX) - startX, vel = velGet();
+      if (shouldFly(dx, vel)) queueFly(touchCard, dx > 0 ? 1 : -1, vel);
+    }
+    heldStroke = false;
     if (!touchCard || !swiping || flyLock) { touchCard=null; swiping=false; return; }
     const card = touchCard; touchCard=null; swiping=false;
     const drag = d, dx = d?.dx || 0;
@@ -3989,6 +4076,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     clearLead();
     clearTaps();
     clearTimeout(lpTimer);
+    heldStroke = false;
     if (d) {
       const drag = d;
       dragEndInternal();

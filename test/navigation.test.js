@@ -812,6 +812,111 @@ test('one vertical wheel gesture can move only to the adjacent page, including i
   }
 });
 
+// A Mac trackpad flick: the fingers' own events speed up, then the momentum
+// tail slows down for a second or more (16 ms apart, unless `gaps` says not).
+function trackpad(h, sign, {ramp = [2, 8, 20, 40], peak = 60, tail = 45, gaps = {}} = {}) {
+  const deltas = [...ramp, ...Array.from({length: tail}, (_, i) => Math.max(1, peak * Math.exp(-i / 18)))];
+  for (const [i, delta] of deltas.entries()) {
+    h.dispatch('feed', 'wheel', {deltaY: sign * delta});
+    h.tick(gaps[i] ?? 16);
+  }
+}
+
+test('a Mac trackpad swipe inside the last one\'s momentum moves on again', () => {
+  for (const sign of [1, -1]) {
+    const h = harness(12);
+    h.feed.scrollTop = 5 * 700;
+    trackpad(h, sign);
+    assert.equal(h.current(), 'w' + (6 + sign), 'one flick and its tail move one article');
+    trackpad(h, sign);
+    assert.equal(h.current(), 'w' + (6 + 2 * sign), 'a second flick inside the tail moves another');
+    trackpad(h, sign, {tail: 90});
+    assert.equal(h.current(), 'w' + (6 + 3 * sign), 'a long tail still moves just one');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('a momentum tail stays one gesture when its events arrive merged or late', () => {
+  const flickTail = [2, 8, 20, 40, 60, 57, 54, 51, 48, 46, 43, 41, 39, 37, 35, 33, 31, 30, 28, 27, 25, 24, 22, 21, 20];
+  // A busy main thread merges six momentum events into one, 96 ms after the last.
+  const merged = harness(12);
+  merged.feed.scrollTop = 5 * 700;
+  const sums = [...flickTail.slice(0, 10), flickTail.slice(10, 16).reduce((a, b) => a + b), ...flickTail.slice(16)];
+  for (const [i, delta] of sums.entries()) {
+    merged.dispatch('feed', 'wheel', {deltaY: delta});
+    merged.tick(i === 9 ? 96 : 16);
+  }
+  assert.equal(merged.current(), 'w7', 'merged momentum');
+  // Or holds them back and delivers them together, each with its own time.
+  const late = harness(12);
+  late.feed.scrollTop = 5 * 700;
+  const start = late.context.performance.now();
+  for (const [i, delta] of flickTail.entries()) {
+    late.dispatch('feed', 'wheel', {deltaY: delta, timeStamp: start + 1 + i * 16});
+    late.tick(i >= 9 && i < 15 ? (i === 9 ? 96 : 1) : i === 15 ? 16 + 96 - 5 : 16);
+  }
+  assert.equal(late.current(), 'w7', 'momentum delivered late');
+  // A slow drag that ends in a flick is still one gesture.
+  const slow = harness(12);
+  slow.feed.scrollTop = 5 * 700;
+  trackpad(slow, 1, {ramp: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 12, 20], peak: 24, tail: 40});
+  assert.equal(slow.current(), 'w7', 'slow drag, then a flick');
+});
+
+test('turning back inside a trackpad flick\'s momentum goes back', () => {
+  const h = harness(12);
+  h.feed.scrollTop = 5 * 700;
+  trackpad(h, 1, {tail: 12});
+  assert.equal(h.current(), 'w7');
+  // A reversed swipe cuts into the tail with no pause.
+  for (const delta of [-3, -9, -18, -30]) { h.dispatch('feed', 'wheel', {deltaY: delta}); h.tick(16); }
+  assert.equal(h.current(), 'w6');
+  // A few pixels back as the fingers lift do not count.
+  const lift = harness(12);
+  lift.feed.scrollTop = 5 * 700;
+  trackpad(lift, 1, {ramp: [2, 8, 20, 40, -3, -2], tail: 30});
+  assert.equal(lift.current(), 'w7');
+});
+
+test('a thumb resting on a glide is not a long press; at rest it opens Ambient Mode', () => {
+  const anims = [], h = harness(6, 800, anims, false, true);
+  const ambient = () => h.context.document.getElementById('ambientOverlay').classList.contains('open');
+  flick(h, h.cards[0], 1);
+  h.step(100);
+  const rest = finger(h, h.cards[0]);
+  rest('start', 200, 300);
+  h.tick(700);
+  assert.equal(ambient(), false, 'no Ambient Mode for the article gliding away');
+  h.step(1200);
+  rest('end', 200, 300);
+  h.tick(100);
+  assert.equal(h.current(), 'w2');
+  const press = finger(h, h.cards[1]);
+  press('start', 200, 300);
+  h.tick(700);
+  assert.equal(ambient(), true, 'a long press on the article at rest opens it');
+});
+
+test('a run of re-flicks builds a few articles at a time instead of running out', () => {
+  const anims = [], h = harness(6, 800, anims, false, true), build = h.context.ensureFeedAhead, limits = [];
+  let left = 40;
+  h.context.ensureFeedAhead = (limit = Infinity) => {
+    limits.push(limit);
+    const n = Math.min(limit, left); left -= n; h.supply(n); build();
+  };
+  let target = h.cards[0], least = Infinity;
+  for (let i = 0; i < 14; i++) {
+    flick(h, target, 1);
+    target = h.cards.find(card => card.dataset.id === h.current());
+    least = Math.min(least, h.cards.length - 1 - h.cards.indexOf(target));
+    h.tick(80); h.step(200);
+  }
+  assert.ok(least >= 1, 'there is always an article after the destination');
+  assert.ok(limits.length && limits.every(limit => limit <= 4), `glides build at most 4 at a time (${limits})`);
+  h.step(1200); h.tick(100);
+  assert.ok(limits.at(-1) > 4, 'the landing fills up the rest');
+});
+
 // Reproduce a native pan with a 41ms gap between its last two samples.
 // The browser can deliver the last move and lift together and snap backward.
 function nativeRelease(h, mode = '') {
@@ -1455,17 +1560,50 @@ test('a sideways swipe waits for an arriving article but acts as soon as it has 
   for (const late of [false, true]) {
     const anims = [], h = harness(6, 800, anims, false, true);
     flick(h, h.cards[0], 1);
-    const glide = liveAnims(anims)[0];
+    const glide = liveAnims(anims)[0], launched = h.context.performance.now();
     h.step(late ? glide.options.duration * .8 : 60);
     const touch = finger(h, h.cards[1]);
     touch('start', 100, 400);
     h.step(20); touch('move', 150, 402);
     h.step(20); touch('move', 260, 404);
     touch('end', 260, 404);
+    if (!late) {
+      // Lifted while the article is still far away: nothing jumps, and the
+      // flick plays once the article has nearly landed.
+      assert.deepEqual(h.likes, [], 'no save while far away');
+      assert.ok(liveAnims(anims).includes(glide), 'the glide is not cut short');
+      for (let i = 0; i < 60 && !h.likes.length; i++) h.step(16);
+      const left = glideAt(glide, h.context.performance.now() - launched);
+      assert.ok(Math.abs(left) <= 800 * .12 + 1, `the save waits until the article is ${Math.round(left)}px from its place`);
+    }
     h.step(1200); h.step(100); h.step(20);
-    assert.deepEqual(h.likes, late ? ['w2'] : [], late ? 'a nearly landed article can be saved' : 'no save while far away');
-    assert.equal(h.current(), late ? 'w3' : 'w2');
+    assert.deepEqual(h.likes, ['w2'], 'the arriving article is saved');
+    assert.equal(h.current(), 'w3');
     assert.ok(h.cards.every(card => !card.style.transform || card.style.transform === 'translateZ(0)'));
+  }
+});
+
+test('a quick flick lifted during a glide is dropped by a new touch or a re-flick', () => {
+  for (const next of ['touch', 'reflick']) {
+    const anims = [], h = harness(8, 800, anims, false, true);
+    flick(h, h.cards[0], 1);
+    h.step(60);
+    const side = finger(h, h.cards[1]);
+    side('start', 100, 400);
+    h.step(20); side('move', 150, 402);
+    h.step(20); side('move', 260, 404);
+    side('end', 260, 404);
+    if (next === 'touch') {
+      const tap = finger(h, h.cards[1]);
+      tap('start', 200, 300); h.step(40); tap('end', 200, 300);
+      h.step(1300); h.step(20);
+      assert.equal(h.current(), 'w2', 'a new touch cancels the queued flick');
+    } else {
+      flick(h, h.cards[1], 1);
+      h.step(1300); h.step(20);
+      assert.equal(h.current(), 'w3', 'the re-flick goes on; the flick was meant for w2');
+    }
+    assert.deepEqual(h.likes, []);
   }
 });
 

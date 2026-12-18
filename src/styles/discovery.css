@@ -152,6 +152,16 @@ body:has(#ambientOverlay.open) .feed-service-status { opacity: 0; visibility: hi
   content: ""; position: absolute; z-index: -1; top: -12px; bottom: -22px; left: -100vw; right: -100vw; pointer-events: none;
   background: linear-gradient(to bottom, var(--paper) 0%, color-mix(in srgb, var(--paper) 82%, transparent) 55%, transparent 100%);
 }
+/* Beside a picture (desktop, tablets, phones held sideways) the hint sits in a
+   small box at the top of the picture, clear of the label and the title.
+   discovery.js centres it on the picture. */
+.coach.on-picture { padding: 8px 12px; }
+.coach.on-picture::before {
+  inset: 0;
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
 .coach.is-visible { opacity: 1; visibility: visible; pointer-events: auto; transform: translate(-50%, 0); transition-delay: 0s; }
 .coach-row { display: flex; align-items: center; gap: 8px; animation: coach-in .32s ease both; }
 .coach-row[hidden] { display: none; }

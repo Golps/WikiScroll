@@ -974,9 +974,13 @@ body.light, body.light.how {
   height: 22px;
 }
 
+/* Centred under the icon even when the word is wider than it (German
+   "Überspringen"): the 48px box lets its text overflow evenly on both sides. */
 .swipe-ind > span:last-child {
   width: 48px;
-  text-align: center;
+  display: flex;
+  justify-content: center;
+  white-space: nowrap;
 }
 
 /* Past the point where letting go completes the swipe, the icon fills in. */

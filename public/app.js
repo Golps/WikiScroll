@@ -3129,10 +3129,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   const launchRatio = r => r / (1 - Math.exp(-r));
   let motion = null, vt = null, painted = [], primed = [];
   // Swipe diagnostics, off by default: open the site with ?debug=swipe to
-  // show a small log of every glide and of anything that ends one early.
+  // show a small log of every glide and of anything that ends one early, for
+  // the rest of the tab's visit. ?debug=off turns it off again.
   const swipeDebug = (() => {
     try {
       if (/[?&]debug=swipe\b/.test(location.search)) sessionStorage.setItem('ws_debug_swipe', '1');
+      else if (/[?&]debug=off\b/.test(location.search)) sessionStorage.removeItem('ws_debug_swipe');
       if (sessionStorage.getItem('ws_debug_swipe') !== '1') return null;
     } catch { return null; }
     const box = document.createElement('pre');

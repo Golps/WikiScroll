@@ -2888,7 +2888,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       retreat = animate(drag.next, [{transform: `translate3d(0,${-drag.lift}px,0)`},
         {transform: 'none'}], timing);
     }
-    card.style.transition = 'transform .4s cubic-bezier(.175,.885,.32,1.275)';
+    // Settle straight back, without an overshoot that reads as the card
+    // pushing back against the finger.
+    card.style.transition = `transform .3s ${EASE_OUT}`;
     card.style.transform = 'translateZ(0)';
     const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
     if(li){ li.style.transition='opacity .25s'; li.style.opacity=0; li.classList.remove('armed'); }
@@ -3744,7 +3746,17 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     clearTimeout(lpTimer);
     if (touchCard && (ev.touches.length || ev.changedTouches?.[0]?.identifier !== touchId ||
         touchCard.dataset.id !== touchArticle)) return cancelTouch();
-    clearLead(true);
+    // A diagonal thumb swipe can carry the card well to the side before the
+    // axis is decided. Honour what the card shows: a release after a clear
+    // sideways preview is a save or skip, not a spring back.
+    const shown = !swiping && lead && touchCard && swipeEnabled && !flyLock ? lead.dx : 0;
+    if (Math.abs(shown) > SIDE_FLICK_MIN && !pagerBusy() && touchCard === lead.card &&
+        touchCard === curCard() && touchCard.dataset.id === touchArticle) {
+      clearLead();
+      swiping = true;
+      dragStart(touchCard, true, Math.abs(shown));
+      dragMove(shown);
+    } else clearLead(true);
     if (tap) finishTap(ev);
     if (!touchCard || !swiping || flyLock) { touchCard=null; swiping=false; return; }
     const card = touchCard; touchCard=null; swiping=false;

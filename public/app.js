@@ -4511,10 +4511,22 @@ function warmNextCard() {
     img.decode?.().catch(() => {});
   });
 }
+// The end of a vertical glide, and a save or skip flight, run as transform
+// animations on the cards and fire no scroll events, so a quiet scroll
+// doesn't mean the card has landed. Wait for those animations to finish too.
+function feedAnimations() {
+  return document.getAnimations?.().filter(anim => anim.playState === 'running' &&
+    anim.effect?.target?.closest?.('#feed')) || [];
+}
 function scheduleViewFlush() {
   clearTimeout(_viewFlushTimer);
   _viewFlushTimer = setTimeout(() => {
     _viewFlushTimer = 0;
+    const moving = feedAnimations();
+    if (moving.length) {
+      Promise.all(moving.map(anim => anim.finished.catch(() => {}))).then(scheduleViewFlush);
+      return;
+    }
     const settled = () => { flushViews(); warmNextCard(); };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(settled, {timeout: 1000});
     else settled();

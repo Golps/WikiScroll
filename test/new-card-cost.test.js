@@ -29,7 +29,7 @@ test('cards carry no hidden background photo and are not each forced onto a GPU 
   assert.doesNotMatch(card, /translateZ|will-change/);
 });
 
-test('a swipe records the article once the feed settles, not while the card is still moving', () => {
+test('a swipe records the article once the card has landed, not while it is still moving', async () => {
   const timers = [], idle = [], views = [], decoded = [];
   const img = {loading: 'lazy', decode: () => { decoded.push(1); return Promise.resolve(); }};
   const next = {querySelectorAll: () => [img]};
@@ -47,6 +47,15 @@ test('a swipe records the article once the feed settles, not while the card is s
   context.trackScrollView(true);
   context.trackScrollView(true);
   assert.deepEqual(views, [], 'nothing is written mid-swipe');
+  let finish;
+  const landing = {playState: 'running', effect: {target: {closest: () => ({})}},
+    finished: new Promise(resolve => { finish = resolve; })};
+  context.document.getAnimations = () => [landing];
+  timers.at(-1)();
+  assert.equal(idle.length, 0, 'a card still sliding into place has not landed');
+  landing.playState = 'finished'; finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timers.length, 3, 'the landing restarts the wait');
   timers.at(-1)();
   assert.deepEqual(views, [], 'the write waits for an idle moment');
   idle.shift()();
@@ -54,7 +63,7 @@ test('a swipe records the article once the feed settles, not while the card is s
   assert.equal(img.loading, 'eager');
   assert.equal(decoded.length, 1, 'the next card\'s photo is decoded ahead of the next swipe');
   context.trackScrollView(true);
-  assert.equal(timers.length, 2, 'a seen article is not queued again');
+  assert.equal(timers.length, 3, 'a seen article is not queued again');
   card.dataset.id = 'w2';
   context.trackScrollView(true);
   context.flushViews();

@@ -912,7 +912,8 @@ function libraryManifest(library,refresh=false){
   return library.task;
 }
 // Each family is one feed choice across depths: a topic, a Help type, or both.
-// A group represents one selected topic, with its eligible Help types, if any.
+// A group represents one selected topic, with its eligible Help types, if any,
+// or one Help type when no topic is selected.
 function libraryFamilyGroups(){
   const lang=libraryLang();
   if(!LIBRARY_LANGS.has(lang))return null;
@@ -920,7 +921,9 @@ function libraryFamilyGroups(){
   const topics=[...curTopics],types=helpOnly()?activeHelpTypes():[];
   if(topics.length&&types.length)return topics.map(t=>types.map(type=>d=>`topic-${lang}-${t}-help-${type}-${d}`));
   if(topics.length)return topics.map(t=>[d=>`topic-${lang}-${t}-${d}`]);
-  if(types.length)return [types.map(type=>d=>`help-${lang}-${type}-${d}`)];
+  // Each Help type is its own group, so a draw mixes the chosen types
+  // instead of filling a whole shard with one of them.
+  if(types.length)return types.map(type=>[d=>`help-${lang}-${type}-${d}`]);
   return [[d=>`wiki-${lang}-${d}`]];
 }
 function libraryFamilies(){return libraryFamilyGroups()?.flat()??null;}
@@ -1408,7 +1411,8 @@ function fillQueue() {
         const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen):null;
         if(gen!==fillGeneration)return;
         if(shelf){
-          added=acceptSupply(shelf,gen,!(topical&&curTopics.size>1));ensureFeedAhead();
+          // A draw across several topics or Help types arrives already interleaved.
+          added=acceptSupply(shelf,gen,!(libraryFamilyGroups()?.length>1));ensureFeedAhead();
           if(libraryExhausted)break;
           continue;
         }

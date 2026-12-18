@@ -276,3 +276,20 @@ test('a completed single-topic prefetch cannot starve that topic in a new mix',a
   assert.deepEqual(topicsOf(rendered.slice(0,6)),['arts','history','food','arts','history','food']);
   assert.equal(workers.length,0);
 });
+
+test('Help Wikipedia mixes the chosen help types instead of filling a draw with one type',async()=>{
+  const types=['sources','images','clarify'];
+  const sets=Object.fromEntries(types.map(type=>[`help-en-${type}-3`,2]));
+  const {ctx,requests,rendered}=harness({lang:'en',topics:[],types,sets});
+  // An interleaved draw must not be shuffled back into runs of one type.
+  ctx.shuffled=xs=>[...xs].reverse();
+  await ctx.runFill();
+  assert.deepEqual(topicsOf(rendered.slice(0,6)),['sources','images','clarify','sources','images','clarify']);
+  assert.equal(new Set(shardRequests(requests).slice(0,3).map(r=>r.url.split('/').at(-2))).size,3);
+});
+
+test('one chosen help type still reads a single shard',async()=>{
+  const {ctx,requests}=harness({lang:'en',topics:[],types:['sources'],sets:{'help-en-sources-3':2}});
+  assert.equal((await ctx.draw(1)).length,100);
+  assert.equal(shardRequests(requests).length,1);
+});

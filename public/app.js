@@ -2061,18 +2061,6 @@ function updateBadge() {
     if (el) { el.textContent=n; el.style.display=n?'inline-block':'none'; }
   });
 }
-// A swipe save ticks the header count where it is on screen (desktop). On
-// phones the count lives in the menu, so nothing flashes there.
-function tickSaveBadge() {
-  const head = document.getElementById('badge');
-  if (!head?.offsetParent || typeof head.animate !== 'function' ||
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-  head.animate([
-    {transform: 'scale(1)', boxShadow: '0 0 0 0 transparent'},
-    {transform: 'scale(1.35)', boxShadow: '0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent)', offset: 0.35},
-    {transform: 'scale(1)', boxShadow: '0 0 0 0 transparent'},
-  ], {duration: 520, easing: 'cubic-bezier(.33,1,.68,1)'});
-}
 function updateTopicBadge() {
   const n = curTopics.size;
   const tb = document.getElementById('topicBadge');
@@ -2762,6 +2750,18 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
 
   function curCard() { return getCurrentFeedCard(); }
+
+  // A swipe save ticks the header count where it is on screen (desktop). On
+  // phones the count lives in the menu, so nothing flashes there.
+  function tickSaveBadge() {
+    const head = document.getElementById('badge');
+    if (!head?.offsetParent || typeof head.animate !== 'function' || reducedMotion?.matches) return;
+    head.animate([
+      {transform: 'scale(1)', boxShadow: '0 0 0 0 transparent'},
+      {transform: 'scale(1.35)', boxShadow: '0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent)', offset: 0.35},
+      {transform: 'scale(1)', boxShadow: '0 0 0 0 transparent'},
+    ], {duration: 520, easing: 'cubic-bezier(.33,1,.68,1)'});
+  }
 
   function feedInputBlocked() {
     return !!document.querySelector('dialog[open], #spBackdrop.open, #burgerMenu.open, #topicSheet.open, #mapOverlay.open, #ambientOverlay.open, #langDd.open');

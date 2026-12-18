@@ -1468,6 +1468,25 @@ test('a sideways swipe waits for an arriving article but acts as soon as it has 
   }
 });
 
+test('a sideways stroke started early is held, not dropped, until the arriving article nearly lands', () => {
+  const anims = [], h = harness(6, 800, anims, false, true);
+  flick(h, h.cards[0], 1);
+  const glide = liveAnims(anims)[0];
+  h.step(120);
+  // The finger lands on the article leaving the screen; the stroke goes to the one arriving.
+  const touch = finger(h, h.cards[0]);
+  touch('start', 100, 400);
+  h.step(20); touch('move', 150, 402);
+  h.step(20); touch('move', 200, 403);
+  assert.ok(liveAnims(anims).includes(glide), 'the glide keeps going under the held stroke');
+  h.step(glide.options.duration * .7); touch('move', 230, 404);
+  h.step(20); touch('move', 260, 404);
+  touch('end', 260, 404);
+  h.step(1200); h.step(100); h.step(20);
+  assert.deepEqual(h.likes, ['w2'], 'the arriving article is saved');
+  assert.equal(h.current(), 'w3');
+});
+
 test('arrow keys chain from the destination of the current glide, and reduced motion lands at once', () => {
   const anims = [], h = harness(6, 800, anims, false, true);
   h.key('ArrowDown'); h.step(100); h.key('ArrowDown');

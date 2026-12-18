@@ -2821,6 +2821,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (touch && next?.dataset.id && typeof next.animate === 'function' &&
         !reducedMotion?.matches && Math.abs(feed.scrollTop - drag.cardTop) <= 1) {
       drag.next = next;
+      // Keep the next article quiet behind the Save/Skip panel until the
+      // swipe commits; it brightens as it rises in.
+      next.classList.add('incoming');
       drag.width = feed.clientWidth || window.innerWidth;
       drag.rise = feedCardTop(next) - drag.cardTop;
       drag.lift = 0;
@@ -2872,6 +2875,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       drag.card.style.zIndex = '';
       drag.next.style.transform = '';
       drag.next.style.contentVisibility = '';
+      drag.next.classList.remove('incoming');
     }
     drag.card.style.willChange = '';
   }

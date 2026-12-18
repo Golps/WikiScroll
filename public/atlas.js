@@ -226,6 +226,8 @@ function installViewportContinuity(feed,win=window){
     frame=requestAnimationFrame(()=>{
       // The touch handler preserves the exact offset through toolbar resizes.
       // Snapping here would show the whole card for one frame before it resumes.
+      // The vertical pager knows its destination before the scroll event arrives.
+      if(typeof feedPagerCard!=='undefined'&&feedPagerCard?.isConnected&&feed.contains(feedPagerCard))anchor=feedPagerCard;
       if(anchor?.isConnected&&feed.contains(anchor)&&feed.style.scrollSnapType!=='none'){
         const snap=feed.style.scrollSnapType;feed.style.scrollSnapType='none';
         feed.scrollTop=feedCardTop(anchor);feed.style.scrollSnapType=snap;

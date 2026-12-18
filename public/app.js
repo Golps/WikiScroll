@@ -295,6 +295,10 @@ function finishImageFallback(img) {
 }
 document.addEventListener('error', event => {
   const img = event.target;
+  if (img instanceof HTMLImageElement && img.dataset.full && img.getAttribute('src') !== img.dataset.full) {
+    img.src = img.dataset.full;
+    return;
+  }
   if (!(img instanceof HTMLImageElement) || !img.dataset.fallback) return;
   if (!img.dataset.imageRetried && navigator.onLine) {
     img.dataset.imageRetried = '1';
@@ -1800,14 +1804,19 @@ function resetFeed() {
 
 
 // ── RENDER ─────────────────────────────────────────────────────────────────
+function backdropImage(src) {
+  return src.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1250px-$2$3');
+}
 function renderCard(a) {
   const isHow   = a.src==='how', isLiked=liked.has(savedKey(a));
   const pageid  = parseInt(a.id.slice(1));
   // The first card's photo is the page's largest paint: fetch it immediately.
   const lead    = !document.querySelector('#feed .card[data-id]');
   const load    = lead ? 'loading="eager"' : 'loading="lazy"';
-  const img     = a.img ? `<img src="${esc(a.img)}" alt="" decoding="async" ${load} data-fallback="remove">` : '';
-  const artImg  = a.img ? `<figure class="art-media"><img class="art-backdrop" aria-hidden="true" src="${esc(a.img)}" alt="" ${load}><img src="${esc(a.img)}" alt="" decoding="async" ${lead ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} class="art-img" data-fallback="media"><span class="art-media-fallback" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1"><circle cx="32" cy="32" r="24"/><ellipse cx="32" cy="32" rx="12" ry="24"/><path d="M8 32h48M12 19h40M12 45h40"/></svg></span></figure>` : '';
+  // The blurred backdrop only needs colour, so it uses Wikimedia's 250px
+  // standard width: about a fifteenth of the pixels to fetch and decode.
+  const backdrop = a.img ? backdropImage(a.img) : '';
+  const artImg  = a.img ? `<figure class="art-media"><img class="art-backdrop" aria-hidden="true" src="${esc(backdrop)}"${backdrop !== a.img ? ` data-full="${esc(a.img)}"` : ''} alt="" decoding="async" ${load}><img src="${esc(a.img)}" alt="" decoding="async" ${lead ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} class="art-img" data-fallback="media"><span class="art-media-fallback" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1"><circle cx="32" cy="32" r="24"/><ellipse cx="32" cy="32" rx="12" ry="24"/><path d="M8 32h48M12 19h40M12 45h40"/></svg></span></figure>` : '';
   const cat     = isHow ? {label:'Travel',id:'geo'} : TOPIC_MAP[a.topic] || (/^https:\/\/en\./.test(a.url) ? detectCategory(a) : null) || {label:'Discovery',id:'discovery'};
   const catHtml = cat ? `<span class="cat-tag">${uiIcon(cat.id)} <span>${esc(cat.label)}</span></span>` : '';
   const need    = !isHow && Array.isArray(a.needs) ? a.needs.find(n => Object.hasOwn(NEED_LABELS, n) && (!helpOnly() || selectedHelpNeedKeys().includes(n))) : null;
@@ -1816,7 +1825,6 @@ function renderCard(a) {
   card.className = 'card'+(isHow?' how':'');
   card.dataset.id = a.id;
   card.innerHTML = `
-    <div class="cbg">${img}<div class="cveil"></div></div>
     <div class="swipe-ind like-ind" aria-hidden="true">Save</div>
     <div class="swipe-ind skip-ind" aria-hidden="true">SKIP</div>
     <div class="panel">
@@ -2351,7 +2359,7 @@ document.getElementById('hBtn').addEventListener('click', () => activateSource('
 
 // ── BURGER ─────────────────────────────────────────────────────────────────
 function closeBurger() {
-  if (document.body.classList.contains('settings-open')) requestAnimationFrame(trackScrollView);
+  if (document.body.classList.contains('settings-open')) requestAnimationFrame(() => trackScrollView());
   document.body.classList.remove('settings-open');
   document.getElementById('burgerMenu').classList.remove('open');
   document.getElementById('burgerBackdrop').classList.remove('open');
@@ -4478,29 +4486,64 @@ function revealToday(card) {
 // ── SCROLL-BASED VIEW TRACKING ──────────────────────────────────────────
 // Record each viewed card once per session so history remains useful.
 const _viewedIds = new Set();
-function markViewed(card) {
-  const a = articles.find(x => x.id === card?.dataset?.id);
-  if (!a) return;
-  const key = savedKey(a);
+// A swipe passes the halfway mark while the next card is still moving. The
+// history and stats writes (localStorage, heatmap rebuild) wait until the feed
+// has stopped scrolling and the browser is idle, so they never land mid-glide.
+const _pendingViews = new Map();
+let _viewFlushTimer = 0;
+function recordView(key, a) {
   if (_viewedIds.has(key)) return;
   _viewedIds.add(key);
   bumpStat(a.id.startsWith('v') ? 'how' : 'wiki');
   trackHistory(a);
 }
-function trackScrollView() {
+function flushViews() {
+  if (_viewFlushTimer) { clearTimeout(_viewFlushTimer); _viewFlushTimer = 0; }
+  for (const [key, a] of _pendingViews) recordView(key, a);
+  _pendingViews.clear();
+}
+// Fetch and decode the next card's photos while the reader is on this one,
+// so the next swipe doesn't decode them as the card slides in.
+function warmNextCard() {
+  const next = getCurrentFeedCard()?.nextElementSibling;
+  next?.querySelectorAll?.('img').forEach(img => {
+    if (img.loading === 'lazy') img.loading = 'eager';
+    img.decode?.().catch(() => {});
+  });
+}
+function scheduleViewFlush() {
+  clearTimeout(_viewFlushTimer);
+  _viewFlushTimer = setTimeout(() => {
+    _viewFlushTimer = 0;
+    const settled = () => { flushViews(); warmNextCard(); };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(settled, {timeout: 1000});
+    else settled();
+  }, 250);
+}
+function markViewed(card, defer = false) {
+  const a = articles.find(x => x.id === card?.dataset?.id);
+  if (!a) return;
+  const key = savedKey(a);
+  if (_viewedIds.has(key)) return;
+  if (!defer) { flushViews(); recordView(key, a); return; }
+  _pendingViews.set(key, a);
+  scheduleViewFlush();
+}
+function trackScrollView(defer = false) {
   if (document.body.classList.contains('settings-open') || document.hidden) return;
   const card = getCurrentFeedCard();
-  if (card) { markViewed(card); revealToday(card); }
+  if (card) { markViewed(card, defer); revealToday(card); }
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) requestAnimationFrame(trackScrollView);
+  if (document.hidden) flushViews();
+  else requestAnimationFrame(() => trackScrollView());
 });
 let _scrollTick = false;
 document.getElementById('feed').addEventListener('scroll', () => {
   if (_scrollTick) return; // coalesce to one rAF per frame
   _scrollTick = true;
-  requestAnimationFrame(() => { _scrollTick = false; updateKbHints(); trackScrollView(); });
+  requestAnimationFrame(() => { _scrollTick = false; updateKbHints(); trackScrollView(true); });
 }, { passive: true });
 
 // ── INIT ────────────────────────────────────────────────────────────────────

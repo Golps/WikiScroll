@@ -687,7 +687,6 @@ dialog.privacy-dialog::backdrop {
 .card {
   height: var(--vh);
   scroll-snap-align: start;
-  will-change: transform,opacity;
   content-visibility: auto;
   contain-intrinsic-size: 100vw var(--vh);
   background: #07070d;
@@ -696,7 +695,7 @@ dialog.privacy-dialog::backdrop {
   display: flex;
   position: relative;
   overflow: hidden;
-  transform: translateZ(0);
+  isolation: isolate;
 }
 
 .cbg {

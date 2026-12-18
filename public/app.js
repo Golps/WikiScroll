@@ -1817,8 +1817,8 @@ function renderCard(a) {
   card.dataset.id = a.id;
   card.innerHTML = `
     <div class="cbg">${img}<div class="cveil"></div></div>
-    <div class="swipe-ind like-ind" aria-hidden="true">Save</div>
-    <div class="swipe-ind skip-ind" aria-hidden="true">SKIP</div>
+    <div class="swipe-ind like-ind" aria-hidden="true"><span class="swipe-ico">${atlasIcon.bookmark}</span><span>Save</span></div>
+    <div class="swipe-ind skip-ind" aria-hidden="true"><span class="swipe-ico">${atlasIcon.arrow}</span><span>Skip</span></div>
     <div class="panel">
       <div class="chip ${isHow?'h':'w'}">${isHow?'Wikivoyage':'Wikipedia'}</div>
       ${artImg}
@@ -2757,16 +2757,19 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   function ind(card, cls) { return card?.querySelector('.'+cls); }
 
-  // Distance over which a Save/Skip badge fades in after the drag is claimed.
-  const BADGE_FADE_SPAN = 120;
+  // A Save/Skip panel is fully shown where letting go completes the swipe
+  // (shouldFly's distance), and never fades in over less than this.
+  const BADGE_FADE_MIN = 60;
   function setIndicators(card, dx, fadeFrom) {
     // Start at zero where this drag claimed the horizontal axis, wherever the
     // finger already was, so the badge never pops in at a partial opacity.
-    const t = Math.min(1, Math.max(0, (Math.abs(dx) - fadeFrom) / BADGE_FADE_SPAN));
+    const fullAt = Math.max(90, fadeFrom + BADGE_FADE_MIN);
+    const t = Math.min(1, Math.max(0, (Math.abs(dx) - fadeFrom) / (fullAt - fadeFrom)));
     const p = t * t * (3 - 2 * t);
     const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
-    if (dx > 0) { if(li)li.style.opacity=p; if(si)si.style.opacity=0; }
-    else         { if(si)si.style.opacity=p; if(li)li.style.opacity=0; }
+    const [on, off] = dx > 0 ? [li, si] : [si, li];
+    if (on) { on.style.opacity = p; on.classList.toggle('armed', Math.abs(dx) > 90); }
+    if (off) { off.style.opacity = 0; off.classList.remove('armed'); }
   }
 
   // ── DRAG — paint on input, check the scroll position once per frame ──
@@ -2810,6 +2813,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     card.style.transition = 'none';
     card.style.willChange = 'transform';
+    // The Save/Skip panels sit just outside the card's edges, in the gap it
+    // leaves. Let them paint there while the card is moved.
+    card.style.overflow = 'visible';
+    card.style.contentVisibility = 'visible';
     return drag;
   }
   function dragFrame() {
@@ -2870,8 +2877,13 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     card.style.transition = 'transform .4s cubic-bezier(.175,.885,.32,1.275)';
     card.style.transform = 'translateZ(0)';
     const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
-    if(li){ li.style.transition='opacity .25s'; li.style.opacity=0; }
-    if(si){ si.style.transition='opacity .25s'; si.style.opacity=0; }
+    if(li){ li.style.transition='opacity .25s'; li.style.opacity=0; li.classList.remove('armed'); }
+    if(si){ si.style.transition='opacity .25s'; si.style.opacity=0; si.classList.remove('armed'); }
+    setTimeout(() => {
+      if (d?.card === card || lead?.card === card || flightCard === card) return;
+      card.style.overflow = '';
+      card.style.contentVisibility = '';
+    }, 450);
   }
 
   // The outgoing card stays in history. Never leave invisible full-height
@@ -2886,9 +2898,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     card.style.pointerEvents = '';
     card.style.willChange = '';
     card.style.zIndex = '';
+    card.style.overflow = '';
+    card.style.contentVisibility = '';
     for (const cls of ['like-ind', 'skip-ind']) {
       const indicator = ind(card, cls);
-      if (indicator) { indicator.style.opacity = '0'; indicator.style.transform = ''; }
+      if (indicator) { indicator.style.opacity = '0'; indicator.style.transform = ''; indicator.classList.remove('armed'); }
     }
   }
   function releaseFlight(landed) {
@@ -3714,8 +3728,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
     const stamp = dir > 0 ? li : si;
     const other = dir > 0 ? si : li;
-    if (other) other.style.opacity = '0';
-    if (stamp) stamp.style.transition = 'none';
+    if (other) { other.style.opacity = '0'; other.classList.remove('armed'); }
+    if (stamp) { stamp.style.transition = 'none'; stamp.classList.add('armed'); }
+    card.style.overflow = 'visible';
+    card.style.contentVisibility = 'visible';
 
     // Geometry (single upfront read pass — none inside the loop)
     const startX = fromDx || 0;
@@ -3743,7 +3759,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const hold = (fromTouch || reducedMotion?.matches || Math.abs(startX) >= 60) ? 0 : 0.22;
     const windX = hold ? dir * Math.max(Math.abs(startX), 28) : startX;
     const stampFrom = stamp ? (parseFloat(stamp.style.opacity) || 0) : 1;
-    if (!hold && stamp) stamp.style.opacity = '1';
+    // The panel rides out with the card: show it in full, then let it fade so
+    // its tint never covers the incoming article once the card is away.
+    if (stamp) stamp.style.opacity = '0';
 
     // Glow flash on the incoming card
     if (nextCard) {
@@ -3770,7 +3788,6 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
     const holdMs = hold * 1000, durMs = dur * 1000, total = holdMs + durMs;
     const rise = endScroll - startScroll;
-    const stampRot = dir > 0 ? -16 : 16;
     const tilt = x => Math.max(-16, Math.min(16, x * 0.035)).toFixed(2);
     const at = (x, y) => `translate3d(${x}px,${y}px,0) rotate(${tilt(x)}deg)`;
     const timing = {duration: total, fill: 'forwards'};
@@ -3783,17 +3800,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       ? [{transform: 'translate3d(0,0,0)'}, {transform: 'translate3d(0,0,0)', offset: holdMs / total, easing: EASE_OUT}, {transform: `translate3d(0,${-rise}px,0)`}]
       : [{transform: `translate3d(0,${-lifted}px,0)`, easing: ease}, {transform: `translate3d(0,${-rise}px,0)`}];
     flightAnims = [animate(card, fly, timing), animate(nextCard, lift, timing)];
-    if (stamp && hold) {
-      flightAnims.push(animate(stamp, [
-        {opacity: stampFrom, transform: `rotate(${stampRot}deg) scale(1.28)`},
-        {opacity: 1, transform: `rotate(${stampRot}deg) scale(1)`},
-      ], {duration: holdMs, easing: EASE_OUT, fill: 'forwards'}));
-    }
-    if (stamp && !hold && stampFrom < 1 && !reducedMotion?.matches) {
-      // A quick flick releases before the badge has faded in. Finish the fade
-      // as the card leaves instead of flashing it to full strength.
-      flightAnims.push(animate(stamp, [{opacity: stampFrom}, {opacity: 1}],
-        {duration: Math.round(220 * (1 - stampFrom)) + 60, easing: EASE_OUT}));
+    if (stamp && !reducedMotion?.matches) {
+      // A quick flick releases before the panel has faded in. Finish that
+      // fade as the card leaves instead of flashing it to full strength.
+      const peak = Math.min(0.5, (holdMs + 60 + 220 * (1 - stampFrom)) / total);
+      flightAnims.push(animate(stamp, [{opacity: stampFrom, easing: EASE_OUT},
+        {opacity: 1, offset: peak}, {opacity: 0}], timing));
     }
     flightAnims = flightAnims.filter(Boolean);
 

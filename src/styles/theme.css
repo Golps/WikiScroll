@@ -975,14 +975,6 @@ body.light, body.light.how {
   color: var(--paper);
 }
 
-.swipe-flash.like {
-  border-color: var(--accent) !important;
-}
-
-.swipe-flash.skip {
-  border-color: var(--muted) !important;
-}
-
 .sp, .lp, .hp, .burger-menu, .topic-sheet, .lang-dd, .source-dialog, body.light .sp, body.light .lp, body.light .hp, body.light .burger-menu, body.light .topic-sheet, body.light .lang-dd, body.light .source-dialog {
   font: 400 16px/1.55 var(--sans);
   border-radius: 20px;

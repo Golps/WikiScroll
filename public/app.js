@@ -2061,6 +2061,18 @@ function updateBadge() {
     if (el) { el.textContent=n; el.style.display=n?'inline-block':'none'; }
   });
 }
+// A swipe save ticks the header count where it is on screen (desktop). On
+// phones the count lives in the menu, so nothing flashes there.
+function tickSaveBadge() {
+  const head = document.getElementById('badge');
+  if (!head?.offsetParent || typeof head.animate !== 'function' ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  head.animate([
+    {transform: 'scale(1)', boxShadow: '0 0 0 0 transparent'},
+    {transform: 'scale(1.35)', boxShadow: '0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent)', offset: 0.35},
+    {transform: 'scale(1)', boxShadow: '0 0 0 0 transparent'},
+  ], {duration: 520, easing: 'cubic-bezier(.33,1,.68,1)'});
+}
 function updateTopicBadge() {
   const n = curTopics.size;
   const tb = document.getElementById('topicBadge');
@@ -3721,6 +3733,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       }
     }
     window.WSDiscoveryHint?.learned('swipe');
+    if (dir > 0) tickSaveBadge();
     flyLock = true;
     feedMotionLocked = true;
     flightCard = card;
@@ -3762,20 +3775,6 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // The panel rides out with the card: show it in full, then let it fade so
     // its tint never covers the incoming article once the card is away.
     if (stamp) stamp.style.opacity = '0';
-
-    // Glow flash on the incoming card
-    if (nextCard) {
-      let flash = nextCard.querySelector('.swipe-flash');
-      if (!flash) {
-        flash = document.createElement('div');
-        flash.className = 'swipe-flash';
-        nextCard.appendChild(flash);
-      }
-      flash.classList.remove('like','skip','show');
-      void flash.offsetWidth;
-      flash.classList.add(dir > 0 ? 'like' : 'skip', 'show');
-      setTimeout(() => flash.classList.remove('show'), 600);
-    }
 
     card.style.transition = 'none';
     card.style.zIndex = '2'; // the outgoing card flies over the incoming one

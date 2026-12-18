@@ -833,6 +833,62 @@ function acceptSupply(batch,gen,randomize=true) {
   if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
   return added;
 }
+// The Worker answers one topic per request (/api/topics). With several topics
+// selected, each answer waits in its topic's pool and the pools are dealt in
+// turn, so a feed served by the Worker mixes topics like the card library
+// does. No topic gets more than WORKER_MIX_LEAD cards ahead of a topic that is
+// still delivering; a topic that just answered with nothing stops holding the
+// others back for a minute.
+const WORKER_MIX_LEAD=2,WORKER_MIX_DRY_MS=60000;
+const workerMix={gen:-1,pools:new Map()};
+let lastWorkerTopic='';
+function mixingWorkerTopics(){return curMode==='wiki'&&curTopics.size>1;}
+function workerMixPools(gen=fillGeneration){
+  if(workerMix.gen!==gen){workerMix.gen=gen;workerMix.pools.clear();}
+  for(const topic of curTopics)if(!workerMix.pools.has(topic))workerMix.pools.set(topic,{cards:[],dealt:0,dryUntil:0});
+  return workerMix.pools;
+}
+function workerMixLevel(pool){return pool.dealt+pool.cards.length;}
+// The topic the next Worker batch asks for: the one with the fewest cards so
+// far, after any that just came back empty, in rotation from the batch slot.
+function nextWorkerTopic(subjects,slot){
+  const first=subjects[slot%subjects.length];
+  if(!mixingWorkerTopics())return first;
+  const pools=workerMixPools(),now=Date.now();
+  const rank=topic=>{const pool=pools.get(topic);return pool?(pool.dryUntil>now?1e9:0)+workerMixLevel(pool):1e9;};
+  let best=first;
+  for(let i=1;i<subjects.length;i++){const topic=subjects[(slot+i)%subjects.length];if(rank(topic)<rank(best))best=topic;}
+  return best;
+}
+function dealWorkerTopics(gen){
+  if(gen!==fillGeneration)return 0;
+  const pools=[...workerMixPools(gen).values()],now=Date.now();
+  const live=pools.filter(pool=>pool.dryUntil<=now);
+  const floor=live.length?Math.min(...live.map(workerMixLevel)):Infinity;
+  let added=0;
+  for(let dealing=true;dealing;){
+    dealing=false;
+    for(const pool of pools)if(pool.cards.length&&pool.dealt<floor+WORKER_MIX_LEAD){queue.push(pool.cards.shift());pool.dealt++;added++;dealing=true;}
+  }
+  if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
+  return added;
+}
+// Worker cards for the feed. asked names the topic of a request that was
+// actually sent, so an empty answer marks that topic as dry.
+function acceptWorkerSupply(batch,gen,asked=''){
+  if(gen!==fillGeneration)return 0;
+  if(!mixingWorkerTopics())return acceptSupply(batch,gen);
+  const pools=workerMixPools(gen);
+  for(const a of shuffled(batch||[])){
+    const pool=pools.get(a?.topic);
+    if(!pool||!validReserveArticle(a)||feedSeen.has(a.id)||hiddenMature(a)||hiddenImageless(a))continue;
+    if(helpOnly()&&!matchesHelpTypes(a))continue;
+    feedSeen.add(a.id);pool.cards.push(a);
+  }
+  const pool=pools.get(asked);
+  if(pool)pool.dryUntil=(batch||[]).some(a=>a?.topic===asked)?0:Date.now()+WORKER_MIX_DRY_MS;
+  return dealWorkerTopics(gen);
+}
 // The starter pool (scripts/build-starter.mjs) is grouped by source, language
 // and depth and split into shards; each visit draws one random shard of its set.
 const starterShards=new Map();
@@ -1287,6 +1343,7 @@ async function noteWorkerCooldown(response,gen,key,payload){
  return {delay,code};
 }
 async function fetchWorkerBatch(gen) {
+  lastWorkerTopic='';
   if(Date.now()<workerCooldownUntil){
     if(pendingWorkerBatch?.cacheRecovery&&articles.length)return fetchCachedSupply(pendingWorkerBatch,gen);
     // A feed opened or switched during a known outage (a new depth or filter
@@ -1308,12 +1365,13 @@ async function fetchWorkerBatch(gen) {
       const bytes=crypto.getRandomValues(new Uint8Array(16));
       params.set('draw',Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join(''));
     }
-    if(subjects.length){params.set('topic',subjects[slot%subjects.length]);if(help)params.set('help','1');}
+    if(subjects.length){params.set('topic',nextWorkerTopic(subjects,slot));if(help)params.set('help','1');}
     else if(help)params.set('topic','help');
     if(help && helpTypeQuery())params.set('needs',helpTypeQuery());
     pendingWorkerBatch={context,params,startedAt:Date.now(),failures:0};
   }
   const pending=pendingWorkerBatch,params=pending.params;
+  lastWorkerTopic=params.get('topic')||'';
   try {
     const response=await fetch((topical?'/api/topics?':'/api/articles?')+params,{signal:controller.signal,cache:'no-store'});
     if(gen!==fillGeneration)return [];
@@ -1386,7 +1444,7 @@ function collectLateSupply(pending,gen) {
         }
         const data=await response.json();
         if(gen!==fillGeneration)return;
-        acceptSupply(data.articles,gen);ensureFeedAhead();
+        acceptWorkerSupply(data.articles,gen);ensureFeedAhead();
         if(data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)){await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);return;}
         if(!data.partial)return;
       }catch{return;}finally{clearTimeout(timer);supplyControllers.delete(controller);}
@@ -1416,7 +1474,12 @@ function fillQueue() {
           if(libraryExhausted)break;
           continue;
         }
-        if(useWorker)added=acceptSupply(await fetchWorkerBatch(gen),gen);
+        if(useWorker){
+          const batch=await fetchWorkerBatch(gen);
+          added=acceptWorkerSupply(batch,gen,lastWorkerTopic);
+          // Mixed topics: cards can wait for a topic not asked yet, so ask it next.
+          if(!added&&lastWorkerTopic&&mixingWorkerTopics())continue;
+        }
         if(gen!==fillGeneration)return;
         // Filtered travel is served by WikiScroll's own /api/travel, so a pause
         // after Wikimedia rate-limited the browser's direct calls doesn't apply.

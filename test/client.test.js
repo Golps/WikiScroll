@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 const source=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const network=source.slice(source.indexOf('let apiCooldownUntil ='),source.indexOf('// ── ARTICLE VALIDATORS'));
+// Worker topic mixing (fetchWorkerBatch asks it which topic to request).
+const workerMix=source.slice(source.indexOf('// The Worker answers one topic per request'),source.indexOf('// The starter pool'));
 test('client honors global 429 cooldown without a second fetch',async()=>{
   let calls=0;
   const context=vm.createContext({Date,AbortController,setTimeout,clearTimeout,fillGeneration:0,supplyControllers:new Set(),fetch:async()=>{calls++;return new Response(null,{status:429,headers:{'Retry-After':'180'}});}});
@@ -54,7 +56,7 @@ test('Worker retries retain the same batch and honor a 180-second cooldown befor
 test('partial topic cards retain their batch until the completed response arrives',async()=>{
  const start=source.indexOf('function retryAfterMillis('),end=source.indexOf('function fillQueue(',start),urls=[];
  const c=vm.createContext({crypto:webcrypto,URLSearchParams,AbortController,Date,setTimeout:()=>1,clearTimeout(){},fetch:async url=>{urls.push(url);return Response.json({articles:[{id:'w1'}],partial:urls.length===1});}});
- vm.runInContext(`let curMode='wiki',curLang='en',depthLevel=3,workerBatch=7,workerCooldownUntil=0,pendingWorkerBatch=null,fillGeneration=0,articles=[],queue=[];const supplyControllers=new Set(),curTopics=new Set(['tech']);const helpTypeQuery=()=>'',helpOnly=()=>true,feedContextKey=()=>curLang+'|'+depthLevel;${source.slice(start,end)}`,c);
+ vm.runInContext(`let curMode='wiki',curLang='en',depthLevel=3,workerBatch=7,workerCooldownUntil=0,pendingWorkerBatch=null,fillGeneration=0,articles=[],queue=[];const supplyControllers=new Set(),curTopics=new Set(['tech']);const helpTypeQuery=()=>'',helpOnly=()=>true,feedContextKey=()=>curLang+'|'+depthLevel;${workerMix}${source.slice(start,end)}`,c);
  await c.fetchWorkerBatch(0);await c.fetchWorkerBatch(0);await c.fetchWorkerBatch(0);
  assert.equal(urls[0],urls[1]);assert.notEqual(urls[1],urls[2]);assert.match(urls[0],/help=1/);
 });
@@ -88,7 +90,7 @@ test('topic and Help fills keep requesting their partial batch rather than stopp
  for(const help of [false,true]){
   const start=source.indexOf('function fillQueue()'),end=source.indexOf('let refillTimer=',start);let calls=0;const urls=[];
   const c=vm.createContext({Promise,Date,URLSearchParams,fillGeneration:0,queue:[],QUEUE_MIN:60,QUEUE_TARGET:100,curMode:'wiki',curTopics:new Set(help?[]:['tech']),helpOnly:()=>help,travelFilters:{},apiCooldownUntil:0,workerCooldownUntil:0,scheduleRefill(){},syncTravelEnd(){},ensureFeedAhead(){},libraryExhausted:false,libraryFamilies:()=>null,libraryFor:()=>({failedUntil:0}),fetchWiki:()=>{throw Error('a filtered feed must not request unfiltered fallback');},fetchVoyage:()=>{},fetchWorkerBatch:async()=>{calls++;urls.push(calls);return [{id:'w'+calls}];},acceptSupply(batch){c.queue.push(...batch);return batch.length;}});
-  vm.runInContext(`let supplyTask=null,filling=false,fillBudget=null,pendingWorkerBatch={params:new URLSearchParams({topic:'tech'})};${source.slice(start,end)}`,c);
+  vm.runInContext(`let supplyTask=null,filling=false,fillBudget=null,pendingWorkerBatch={params:new URLSearchParams({topic:'tech'})};${workerMix}${source.slice(start,end)}`,c);
   await c.fillQueue();assert.equal(calls,5);assert.equal(c.queue.length,5);
  }
 });
@@ -123,7 +125,7 @@ test('an old generation’s delayed error body cannot pause the new feed',async(
 test('successful partial cooldown preserves cards and recovers cache without repeating upstream work',async()=>{
  const start=source.indexOf('function retryAfterMillis('),end=source.indexOf('function fillQueue(',start),urls=[];
  const c=vm.createContext({crypto:webcrypto,URLSearchParams,AbortController,Date,setTimeout:()=>1,clearTimeout(){},fetch:async url=>{urls.push(url);return urls.length===1?Response.json({articles:[{id:'w1'}],partial:true,code:'upstream_rate_limited'},{headers:{'Retry-After':'30'}}):Response.json({articles:[{id:'w2'}],cached_only:true});}});
- vm.runInContext(`let curMode='wiki',curLang='en',depthLevel=3,workerBatch=7,workerCooldownUntil=0,pendingWorkerBatch=null,fillGeneration=0,articles=[{id:'w0'}],queue=[];const supplyControllers=new Set(),curTopics=new Set(['tech']);const helpTypeQuery=()=>'',helpOnly=()=>true,feedContextKey=()=>curLang+'|'+depthLevel;${source.slice(start,end)}`,c);
+ vm.runInContext(`let curMode='wiki',curLang='en',depthLevel=3,workerBatch=7,workerCooldownUntil=0,pendingWorkerBatch=null,fillGeneration=0,articles=[{id:'w0'}],queue=[];const supplyControllers=new Set(),curTopics=new Set(['tech']);const helpTypeQuery=()=>'',helpOnly=()=>true,feedContextKey=()=>curLang+'|'+depthLevel;${workerMix}${source.slice(start,end)}`,c);
  assert.equal((await c.fetchWorkerBatch(0))[0].id,'w1');
  assert.ok(vm.runInContext('workerCooldownUntil-Date.now()',c)>29000);
  assert.equal((await c.fetchWorkerBatch(0))[0].id,'w2');
@@ -132,7 +134,7 @@ test('successful partial cooldown preserves cards and recovers cache without rep
 test('repeated partial topic supply releases the foreground after bounded retries',async()=>{
  const start=source.indexOf('function retryAfterMillis('),end=source.indexOf('function fillQueue(',start),urls=[];
  const c=vm.createContext({crypto:webcrypto,URLSearchParams,AbortController,Date,setTimeout:()=>1,clearTimeout(){},fetch:async url=>{urls.push(url);return Response.json({articles:[{id:'w1'}],partial:true});}});
- vm.runInContext(`let curMode='wiki',curLang='en',depthLevel=3,workerBatch=7,workerCooldownUntil=0,pendingWorkerBatch=null,fillGeneration=0,articles=[{id:'w0'}],queue=[];const lateSupplyTasks=new Set([{},{}]),supplyControllers=new Set(),curTopics=new Set(['tech']);const helpTypeQuery=()=>'',helpOnly=()=>false,feedContextKey=()=>curLang+'|'+depthLevel;${source.slice(start,end)}`,c);
+ vm.runInContext(`let curMode='wiki',curLang='en',depthLevel=3,workerBatch=7,workerCooldownUntil=0,pendingWorkerBatch=null,fillGeneration=0,articles=[{id:'w0'}],queue=[];const lateSupplyTasks=new Set([{},{}]),supplyControllers=new Set(),curTopics=new Set(['tech']);const helpTypeQuery=()=>'',helpOnly=()=>false,feedContextKey=()=>curLang+'|'+depthLevel;${workerMix}${source.slice(start,end)}`,c);
  for(let i=0;i<4;i++)await c.fetchWorkerBatch(0);
  assert.equal(urls[0],urls[1]);assert.equal(urls[1],urls[2]);assert.notEqual(urls[2],urls[3]);
 });

@@ -35,7 +35,7 @@ test('dimming defaults off and does not change reading size or discovery',()=>{
  h.c.setDimImages(false);assert.ok(!h.classes.has('dim-images'));assert.equal(h.c.readingTextSize,'standard');
 });
 test('reading preferences survive saves of unrelated settings',()=>{
- let saved;const c=vm.createContext({lsSet:(_,v)=>saved=v,readingTextSize:'large',dimImages:true,showMature:true,showImageless:true,ambientEnabled:false,swipeEnabled:true,kbBarEnabled:true,helpMode:'only',helpTypes:['images'],lightMode:true,depthLevel:5,curLang:'he'});
+ let saved;const c=vm.createContext({lsGet:()=>null,lsSet:(_,v)=>(saved=v,true),readingTextSize:'large',dimImages:true,showMature:true,showImageless:true,ambientEnabled:false,swipeEnabled:true,kbBarEnabled:true,helpMode:'only',helpTypes:['images'],lightMode:true,depthLevel:5,curLang:'he'});
  vm.runInContext(slice('function saveSettings(', 'function saveHistory('),c);c.saveSettings();
  assert.equal(saved.readingTextSize,'large');assert.equal(saved.dimImages,true);assert.equal(saved.mature,true);assert.equal(saved.imageless,true);assert.equal(saved.depth,5);assert.equal(saved.lang,'he');
 });

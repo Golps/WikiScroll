@@ -25,6 +25,7 @@ function harness(initial = [{name: 'First', ids: ['w1']}]) {
   const node = () => ({value: '', listeners: {}, children: [], hidden: false, style: {},
     addEventListener(type, fn) { this.listeners[type] = fn; },
     append(child) { this.children.push(child); },
+    replaceChildren(...children) { this.children = children; },
     querySelector(selector) { return this.nodes[selector] ||= node(); }, nodes: {},
     setCustomValidity() {}, reportValidity() {}, focus() {}, remove() {},
     showModal() { this.open = true; }, close() { this.open = false; this.closed = (this.closed || 0) + 1; },
@@ -178,6 +179,31 @@ test('chooser existing-collection button stays open if persistence fails', () =>
   assert.deepEqual(h.messages, []);
   h.fail(() => false); button.onclick();
   assert.equal(h.dialog.open, false); assert.deepEqual(h.read('ws_collections')[0].ids, ['w1']);
+});
+
+test('the chooser adds to the collection picked, even after another tab deletes one', () => {
+  const lists = [{name: 'X', ids: []}, {name: 'Y', ids: []}, {name: 'Z', ids: []}];
+  for (const pick of ['Y', 'X']) {
+    const h = harness(lists);
+    h.run('SHARED_KEYS.forEach(rememberShared)');
+    for (const panel of ['lp', 'hp']) h.nodes.set(panel, {classList: {contains: () => false}});
+    h.run(app.slice(app.indexOf('function openCollectionChooser(')));
+    h.run('openCollectionChooser("w1")');
+    const options = h.dialog.querySelector('.collection-options');
+    const button = options.children[lists.findIndex(list => list.name === pick)];
+    // Another tab deletes X while this chooser is open, and this tab hears of it.
+    h.stored.set('ws_collections', JSON.stringify(lists.slice(1)));
+    h.run('refreshSavedState()');
+    button.onclick();
+    if (pick === 'Y') {
+      assert.equal(h.dialog.open, false);
+      assert.deepEqual(h.read('ws_collections'), [{name: 'Y', ids: ['w1']}, {name: 'Z', ids: []}]);
+    } else {
+      assert.equal(h.dialog.open, true, 'a deleted collection adds nowhere');
+      assert.deepEqual(options.children.map(choice => choice.textContent), ['Y · Add here', 'Z · Add here']);
+      assert.deepEqual(h.read('ws_collections'), lists.slice(1));
+    }
+  }
 });
 
 test('import fails without mutation or success when the article snapshot cannot be stored', () => {

@@ -202,6 +202,7 @@ function loadPersistedState() {
   const savedTopics = lsGet('ws_topics');
   // Older versions stored Help Wikipedia as a topic; it is now a setting.
   const helpTopic = Array.isArray(savedTopics) && savedTopics.includes('help');
+  topicsBase = Array.isArray(savedTopics) ? [...savedTopics] : [];
   if (Array.isArray(savedTopics)) { curTopics = new Set(savedTopics.filter(id => Object.hasOwn(TOPIC_MAP,id))); syncTopicUI(); }
   const settings = lsGet('ws_settings') || {};
   swipeEnabled = settings.swipe !== false;
@@ -221,6 +222,9 @@ function loadPersistedState() {
   const wantLang = urlLang || settings.lang;
   if (wantLang && LANGS.some(l => l.c === wantLang)) curLang = wantLang;
   applyLangUI();
+  // As read, with defaults for anything not stored yet. The language is the
+  // stored one: a shared link's language is this visit's until a save.
+  settingsBase = {...settingsSnapshot(), lang: settings.lang};
   history = lsGet('ws_history') || [];
   // Popular and Known no longer use the daily chart; drop its old caches.
   try { Object.keys(localStorage).filter(k => k.startsWith('ws_topchart_')).forEach(k => localStorage.removeItem(k)); } catch {}
@@ -276,10 +280,10 @@ function refreshSavedState(keys = SHARED_KEYS) {
   if (seen && document.getElementById('hp')?.classList.contains('open')) renderHistory();
   return saves || lists || seen;
 }
-// Collections are addressed by their position on screen. Take up stored
-// changes, then find the same collection again by its (unique) name.
+// Collections are addressed by their position on screen, or by name. Take up
+// stored changes, then find the same collection again by its (unique) name.
 function freshCollectionIndex(colIdx) {
-  const name = collections[colIdx]?.name;
+  const name = typeof colIdx === 'string' ? colIdx : collections[colIdx]?.name;
   refreshSavedState();
   return name === undefined ? -1 : collections.findIndex(c => c.name === name);
 }
@@ -292,8 +296,33 @@ function syncSavedButtons() {
   }
 }
 function saveLiked(next = liked) { return storeShared('ws_liked', [...next.values()]); }
-function saveTopics()   { lsSet('ws_topics',   [...curTopics]); }
-function saveSettings() { lsSet('ws_settings', { readingTextSize, dimImages, mature: showMature, imageless: showImageless, ambient: ambientEnabled, swipe: swipeEnabled, kbBar: kbBarEnabled, helpMode: helpMode, helpTypes, lightMode: lightMode, depth: depthLevel, lang: curLang }); }
+// Topics and settings are shared by every open copy too, while each copy keeps
+// showing its own. Before writing, take up what other copies stored and write
+// over it only what this copy changed since it last read or wrote them, so a
+// change in one tab never undoes another tab's. Keys and format are unchanged.
+function saveTopics() {
+  const mine = [...curTopics], stored = lsGet('ws_topics'), base = topicsBase;
+  let next = mine;
+  if (Array.isArray(stored) && Array.isArray(base)) {
+    const removed = new Set(base.filter(id => !curTopics.has(id)));
+    next = stored.filter(id => !removed.has(id) && Object.hasOwn(TOPIC_MAP, id));
+    for (const id of mine) if (!base.includes(id) && !next.includes(id)) next.push(id);
+  }
+  if (lsSet('ws_topics', next)) topicsBase = mine;
+}
+function saveSettings() {
+  const mine = settingsSnapshot();
+  const stored = lsGet('ws_settings'), theirs = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  const base = settingsBase || {}, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const next = {};
+  for (const key of Object.keys(mine)) next[key] = !same(mine[key], base[key]) || !Object.hasOwn(theirs, key) ? mine[key] : theirs[key];
+  if (lsSet('ws_settings', next)) settingsBase = mine;
+}
+function settingsSnapshot() {
+  return { readingTextSize, dimImages, mature: showMature, imageless: showImageless, ambient: ambientEnabled, swipe: swipeEnabled, kbBar: kbBarEnabled, helpMode: helpMode, helpTypes, lightMode: lightMode, depth: depthLevel, lang: curLang };
+}
+// What this copy last read or wrote, as above. Set when the page opens.
+let topicsBase = null, settingsBase = null;
 function saveHistory()     { storeShared('ws_history', history.slice(0, 50)); }
 function saveCollections(next = collections) { return storeShared('ws_collections', next); }
 
@@ -4627,8 +4656,12 @@ function openCollectionChooser(articleId) {
   const dlg=cloneUiTemplate('collectionChooserTemplate');
   dlg.querySelector('.collection-article').textContent=article.title;
   const choices=dlg.querySelector('.collection-options');
-  collections.forEach((col,i)=>{const b=document.createElement('button');b.type='button';b.className='collection-choice';b.textContent=col.name+(col.ids.includes(articleId)?' ✓ Added':' · Add here');b.disabled=col.ids.includes(articleId);b.onclick=()=>{if(addToCollection(i,articleId))dlg.close()};choices.append(b)});
-  dlg.querySelector('form').onsubmit=e=>{e.preventDefault();const input=dlg.querySelector('input'),name=input.value.trim();if(!name){input.setCustomValidity(window.WSI18n?.translate('Enter a collection name')||'Enter a collection name');input.reportValidity();return}const idx=collections.findIndex(c=>c.name.toLowerCase()===name.toLowerCase());if(idx<0?createCollection(name,[articleId]):addToCollection(idx,articleId))dlg.close()};
+  // Each choice holds its collection's name, not its position: another tab can
+  // add or delete collections while this chooser is open. A choice whose
+  // collection has gone refreshes the list instead of adding elsewhere.
+  const fill=()=>{choices.replaceChildren();collections.forEach(col=>{const name=col.name,b=document.createElement('button');b.type='button';b.className='collection-choice';b.textContent=name+(col.ids.includes(articleId)?' ✓ Added':' · Add here');b.disabled=col.ids.includes(articleId);b.onclick=()=>{if(addToCollection(name,articleId))dlg.close();else if(!collections.some(c=>c.name===name))fill()};choices.append(b)})};
+  fill();
+  dlg.querySelector('form').onsubmit=e=>{e.preventDefault();const input=dlg.querySelector('input'),name=input.value.trim();if(!name){input.setCustomValidity(window.WSI18n?.translate('Enter a collection name')||'Enter a collection name');input.reportValidity();return}const found=collections.find(c=>c.name.toLowerCase()===name.toLowerCase());if(found?addToCollection(found.name,articleId):createCollection(name,[articleId]))dlg.close()};
   dlg.querySelector('input').oninput=e=>e.target.setCustomValidity('');
   const form=dlg.querySelector('form'),start=dlg.querySelector('.collection-start');
   if(!collections.length)dlg.querySelector('.collection-guidance').textContent='Create your first collection to organize this article.';

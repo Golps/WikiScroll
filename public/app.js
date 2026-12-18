@@ -2856,8 +2856,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   function paintDrag(drag, dx) {
     drag.dx = dx;
-    const rot = Math.max(-16, Math.min(16, dx * 0.035));
-    drag.card.style.transform = `translate3d(${dx}px,0,0) rotate(${rot}deg)`;
+    // A straight left/right slide, no tilt.
+    drag.card.style.transform = `translate3d(${dx}px,0,0)`;
     if (drag.next) {
       drag.lift = Math.min(0.85, Math.abs(dx) / drag.width) * drag.rise;
       drag.next.style.transform = `translate3d(0,${-drag.lift}px,0)`;
@@ -3496,8 +3496,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
     const holdMs = hold * 1000, durMs = dur * 1000, total = holdMs + durMs;
     const rise = endScroll - startScroll;
-    const tilt = x => Math.max(-16, Math.min(16, x * 0.035)).toFixed(2);
-    const at = (x, y) => `translate3d(${x}px,${y}px,0) rotate(${tilt(x)}deg)`;
+    const at = (x, y) => `translate3d(${x}px,${y}px,0)`;
     const timing = {duration: total, fill: 'forwards'};
     // Phase 1 (hold) — the stamp moment: the card winds up while the stamp pops in.
     // Phase 2 — the flight: card X and the next card's rise on one curve.

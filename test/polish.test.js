@@ -137,6 +137,29 @@ test('sharing an article sends the link alone so apps show its preview',async()=
 test('settings choices share one hover and settings opens at the top',()=>{
  const css=fs.readFileSync(new URL('../src/styles/settings.css',import.meta.url),'utf8');
  for (const sel of ['.reading-size-choices button:not(.on):hover','.help-type-grid button:hover','.depth-step:not(.active):hover','.sp-about-links .about-link:hover']) assert.ok(css.includes(sel),sel);
- assert.match(app,/getElementById\('settingsPanel'\)\.scrollTop = 0/);
- assert.match(app,/#burgerMenu \.burger-inner'\); if \(inner\) inner\.scrollTop = 0/);
+ assert.match(app,/function openSettings\(\)  \{\n  const panel = document\.getElementById\('settingsPanel'\);\n  if \(panel\.scrollTop\) panel\.scrollTop = 0;/);
+ assert.match(app,/#burgerMenu \.burger-inner'\); if \(inner\?\.scrollTop\) inner\.scrollTop = 0;\n  document\.body\.classList\.add\('settings-open'\)/,'the reset comes first, while layout is still clean');
+});
+
+test('an opening drawer list shows its first screenful at once and the rest after the slide',()=>{
+ const code=app.slice(app.indexOf('const drawerListRest = new WeakMap();'),app.indexOf('// ── COLLECTIONS'));
+ const timers=[];const c=vm.createContext({WeakMap,setTimeout:(f,ms)=>(timers.push({f,ms}),timers.length),clearTimeout:id=>{if(timers[id-1])timers[id-1].f=()=>{};}});
+ vm.runInContext(code,c);
+ const list={innerHTML:'',insertAdjacentHTML(where,html){assert.equal(where,'beforeend');this.innerHTML+=html;}};
+ const rows=Array.from({length:30},(_,i)=>'<i>'+i+'</i>');
+ c.fillDrawerList(list,'<h>',rows,'<t>',true);
+ assert.equal(list.innerHTML,'<h>'+rows.slice(0,8).join(''),'only the first screenful is built before the slide');
+ assert.ok(timers[0].ms>=380,'the rest waits for the slide (--motion-open)');
+ timers[0].f();assert.equal(list.innerHTML,'<h>'+rows.slice(0,20).join(''),'the rest arrives in small batches');
+ timers[1].f();assert.equal(list.innerHTML,'<h>'+rows.join('')+'<t>');
+ c.fillDrawerList(list,'',rows.slice(0,3),'<t>',true);assert.equal(list.innerHTML,rows.slice(0,3).join('')+'<t>');
+ c.fillDrawerList(list,'',rows,'',true);c.fillDrawerList(list,'',rows,'',false);timers.at(-1).f();
+ assert.equal(list.innerHTML,rows.join(''),'a full rebuild cancels a pending remainder');
+ assert.match(app,/document\.getElementById\('lp'\)\.classList\.add\('open'\);\n  document\.getElementById\('spBackdrop'\)\.classList\.add\('open'\);\n  renderLikedList\(true\);/);
+ assert.match(app,/if \(key === likedListKey && c\.childElementCount\) return;/,'reopening Saved with nothing changed builds nothing');
+});
+
+test('in English the translation observer only labels new feed cards',()=>{
+ const src=read('i18n.js');
+ assert.match(src,/if\(!dictionaries\[language\]\)\{[\s\S]*?getElementsByClassName\('card'\)[\s\S]*?return;\n    \}/);
 });

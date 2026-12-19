@@ -5,8 +5,8 @@
    surfaces; only backdrops fade. Opening takes a little longer than
    closing, as on iOS. Older browsers get a close cubic-bezier. */
 :root {
-  --motion-open: 460ms;   /* drawers, sheets, full-screen menus */
-  --motion-close: 340ms;
+  --motion-open: 380ms;   /* drawers, sheets, full-screen menus (was 460ms: felt slow on phones) */
+  --motion-close: 280ms;
   --motion-pop: 300ms;    /* dialogs, dropdowns, small controls */
   --motion-pop-out: 180ms;
   --motion-fade-in: 280ms;

@@ -89,6 +89,16 @@
     pending.then(ready=>{if(ready&&language===lang){apply();document.dispatchEvent(new Event('wsi18n:ready'));}}).finally(shown);
   }};
   new MutationObserver(records=>{
+    // English needs no translation: only feed cards take a localized hint.
+    // Walking every new node here cost a phone a frame or more each time a
+    // drawer or list was built.
+    if(!dictionaries[language]){
+      for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1){
+        if(node.classList.contains('card'))element(node);
+        else for(const card of node.getElementsByClassName('card'))element(card);
+      }
+      return;
+    }
     const roots=new Set();
     for(const record of records){
       if(record.type==='childList')for(const node of record.addedNodes)roots.add(node);

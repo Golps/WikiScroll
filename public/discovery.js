@@ -78,7 +78,10 @@
    square behind; any key press brings the rings back. */
 (() => {
   const root = document.documentElement;
-  const pointer = () => root.classList.add('pointer-input');
+  const pointer = () => { if (!root.classList.contains('pointer-input')) root.classList.add('pointer-input'); };
+  // Touch screens start in pointer mode: adding the class restyles the whole
+  // page, which made the first tap after loading late by a frame or more.
+  if (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) pointer();
   addEventListener('pointerdown', pointer, {capture:true, passive:true});
   addEventListener('touchstart', pointer, {capture:true, passive:true});
   addEventListener('keydown', event => { if (!event.metaKey && !event.ctrlKey && !event.altKey) root.classList.remove('pointer-input'); }, true);

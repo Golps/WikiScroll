@@ -552,14 +552,15 @@ function trackHistory(a) {
   if (history.length > 50) history.length = 50;
   saveHistory();
 }
-function renderHistory() {
+function renderHistory(opening = false) {
   const c = document.getElementById('historyList');
   if (!history.length) {
+    clearTimeout(drawerListRest.get(c));
     c.innerHTML = '<div class="empty"><div class="empty-ico">'+uiIcon('clock')+'</div><div class="empty-ttl">No history yet</div><div class="empty-txt">Articles you view will appear here so you can find them again.</div></div>';
     return;
   }
   const now = Date.now();
-  c.innerHTML = history.map(h => {
+  fillDrawerList(c, '', history.map(h => {
     const key = savedKey(h), image = h.img || liked.get(key)?.img || articles.find(a => savedKey(a) === key)?.img || '';
     const ago = now - h.time;
     // Localized by the browser ("5 min ago", "hace 3 h", "vor 2 Tagen").
@@ -575,7 +576,25 @@ function renderHistory() {
       <div class="hi-ttl" dir="auto">${esc(h.title)}</div>
       <span class="history-read">${atlasIcon.arrow}<span>Read</span></span>
     </button>`;
-  }).join('');
+  }), '', opening);
+}
+
+// A drawer list that is opening shows its first screenful at once and the
+// rest once the slide has settled (--motion-open, 380ms, on the compositor).
+// Building every card before the slide starts made Saved and History taps
+// feel slow on phones.
+const drawerListRest = new WeakMap();
+function fillDrawerList(c, head, rows, tail, opening) {
+  clearTimeout(drawerListRest.get(c));
+  const first = opening ? 8 : rows.length;
+  c.innerHTML = head + rows.slice(0, first).join('') + (first < rows.length ? '' : tail);
+  // The rest goes in small batches so a long library never blocks a frame.
+  const more = (from, wait) => drawerListRest.set(c, setTimeout(() => {
+    const to = from + 12;
+    c.insertAdjacentHTML('beforeend', rows.slice(from, to).join('') + (to < rows.length ? '' : tail));
+    if (to < rows.length) more(to, 0);
+  }, wait));
+  if (first < rows.length) more(first, 400);
 }
 
 // ── COLLECTIONS ────────────────────────────────────────────────────────────
@@ -2284,13 +2303,21 @@ function updateTopicBadge() {
   if (sub) { sub.querySelector('.topics-mix').hidden = n > 0; sub.querySelector('.topics-count').hidden = !n; sub.querySelector('.topics-n').textContent = n; }
 }
 
-function renderLikedList() {
+// Saved Articles rebuilds its list only when what it shows has changed, so
+// reopening the drawer costs nothing.
+let likedListKey = '';
+function renderLikedList(opening = false) {
   const heading=document.getElementById('collectionHeading');
   if(heading){const collection=activeCollection===null?null:collections[activeCollection];heading.textContent=collection?.name||'';heading.hidden=!collection;}
   renderCollTabs();
   renderCollectionShare();
   const c = document.getElementById('likedList');
   let items = [...liked.values()].reverse();
+  const key = [activeCollection, JSON.stringify(collections), !navigator.onLine, deletedCollection ? 1 : 0,
+    items.map(a => a.id + '\u0001' + a.title + '\u0001' + (a.img || '')).join('\u0002')].join('\u0003');
+  if (key === likedListKey && c.childElementCount) return;
+  likedListKey = key;
+  clearTimeout(drawerListRest.get(c));
   // Filter by active collection
   if (activeCollection !== null && collections[activeCollection]) {
     const ids = new Set(collections[activeCollection].ids);
@@ -2310,7 +2337,7 @@ function renderLikedList() {
     return;
   }
   const offline = !navigator.onLine;
-  c.innerHTML = items.map(a => {
+  const row = a => {
     const inColls = collections.filter(col => col.ids.includes(a.id)).map(col => col.name);
     const collLabel = inColls.length ? `<div style="font-size:11px;color:var(--accent);margin-bottom:8px;"> ${esc(inColls.join(', '))}</div>` : '';
     const voyage = a.src !== 'wiki';
@@ -2328,11 +2355,9 @@ function renderLikedList() {
         <button class="li-btn" ${activeCollection !== null ? `data-uncollect="${esc(a.id)}" aria-label="Remove from this collection" title="Remove from this collection"` : `data-unlike="${esc(a.id)}"`}><svg class="atlas-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><span>Remove</span></button>
       </div>
     </div>`;
-  }).join('');
-  if (activeCollection !== null) {
-    c.innerHTML += `<div style="text-align:center;margin-top:12px;"><button class="li-btn" id="deleteCollBtn">Delete this collection</button></div>`;
-  }
-  c.insertAdjacentHTML('afterbegin', undoNotice());
+  };
+  const tail = activeCollection !== null ? `<div style="text-align:center;margin-top:12px;"><button class="li-btn" id="deleteCollBtn">Delete this collection</button></div>` : '';
+  fillDrawerList(c, undoNotice(), items.map(row), tail, opening);
 }
 function undoNotice() {
   return deletedCollection ? `<div class="coll-undo" role="status"><span>Collection deleted</span><button class="li-btn" id="undoDeleteBtn">Undo</button></div>` : '';
@@ -2551,7 +2576,14 @@ function setMode(m, reset = true) {
   closeTopicSheet();
   document.getElementById('burgerTopics').classList.remove('open');
   syncActivityDisplay();
-  if (reset) resetFeed();
+  if (reset) resetFeedSoon();
+}
+// The switch slides on the compositor. Reloading the feed in the same task
+// held the slide back by several frames on phones, so it waits one frame.
+let feedResetFrame = 0;
+function resetFeedSoon() {
+  if (feedResetFrame) return;
+  feedResetFrame = requestAnimationFrame(() => setTimeout(() => { feedResetFrame = 0; resetFeed(); }));
 }
 // Explicit source activation hands keyboard navigation back to the reader.
 // Startup/deep-link setMode(..., false) leaves focus alone.
@@ -2574,12 +2606,14 @@ function closeBurger() {
   document.getElementById('burgerTopicsBtn').textContent = 'Filter ›';
 }
 function openBurger() {
+  // Settings always opens at the top, like a fresh page. Reset it before any
+  // other change: layout is still clean then, so this costs nothing (after a
+  // change it forced a full style and layout pass before the menu could move).
+  const inner = document.querySelector('#burgerMenu .burger-inner'); if (inner?.scrollTop) inner.scrollTop = 0;
   document.body.classList.add('settings-open');
   document.getElementById('settingsSource').textContent=curMode==='how'?'Wikivoyage':'Wikipedia';
   syncActivityDisplay();
   syncTopicUI();
-  // Settings always opens at the top, like a fresh page.
-  const inner = document.querySelector('#burgerMenu .burger-inner'); if (inner) inner.scrollTop = 0;
   document.getElementById('burgerMenu').classList.add('open');
   document.getElementById('burgerBackdrop').classList.add('open');
 }
@@ -2601,7 +2635,7 @@ function openSavedPanel() {
   closeSettings();
   document.getElementById('lp').classList.add('open');
   document.getElementById('spBackdrop').classList.add('open');
-  renderLikedList();
+  renderLikedList(true);
 }
 document.getElementById('burgerLikesBtn').addEventListener('click', openSavedPanel);
 document.getElementById('desktopLikesBtn').addEventListener('click', openSavedPanel);
@@ -2791,7 +2825,7 @@ function openHistoryPanel() {
   closeSettings();
   document.getElementById('hp').classList.add('open');
   document.getElementById('spBackdrop').classList.add('open');
-  renderHistory();
+  renderHistory(true);
 }
 document.getElementById('burgerHistoryBtn').addEventListener('click', openHistoryPanel);
 document.getElementById('desktopHistoryBtn').addEventListener('click', openHistoryPanel);
@@ -2806,8 +2840,9 @@ document.getElementById('historyList').addEventListener('click', ev => {
 
 // Desktop settings panel open/close
 function openSettings()  {
+  const panel = document.getElementById('settingsPanel');
+  if (panel.scrollTop) panel.scrollTop = 0; // always opens at the top (before any change, while layout is clean)
   syncActivityDisplay();
-  document.getElementById('settingsPanel').scrollTop = 0; // always opens at the top
   document.getElementById('settingsPanel').classList.add('open');
   document.getElementById('spBackdrop').classList.add('open');
 }

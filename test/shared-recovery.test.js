@@ -15,7 +15,7 @@ function reader(search, {stored = {}, database = [], fetch} = {}) {
     document:{getElementById:id => id === 'feed' ? feed : null,
       createElement:() => ({querySelector:key => buttons[key] ??= {}, remove() { feed.card = null; }})},
     URL, URLSearchParams, AbortController, setTimeout, clearTimeout, navigator:{onLine:!!fetch},
-    supplyControllers:new Set(), fillGeneration:0, pendingDeepGeneration:-1, fetch, buttons, feed,
+    supplyControllers:new Set(), fillGeneration:0, pendingDeepGeneration:-1, supplyUnreachable:false, fetch, buttons, feed,
     liked:new Map(), articles:[], queue:[{id:'w999'}], feedSeen:new Set(), notices:[],
     toast:msg => c.notices.push(msg), renderCard() {}, warmStarterPool() {},
     fillQueue:async () => c.ensureFeedAhead(), startStartupFallback:async () => {},

@@ -13,7 +13,7 @@ import {completeNeeds,HELP_LANGS} from './needs.js';
 import {todayResponse} from './today.js';
 import {LANGS} from './languages.js';
 import {wantsMarkdown,htmlToMarkdown,markdownResponse} from './markdown.js';
-import {parsePlaces,parseCursor,formatCursor,namesPlace,interleave,fold,isPhrasebook,phrasebookParams,isDisambiguation,travelStyle,travelTerms,createPlaceResolver} from './travel.js';
+import {parsePlaces,parseCursor,formatCursor,namesPlace,interleave,fold,isPhrasebook,isTravelTopic,phrasebookParams,isDisambiguation,travelStyle,travelTerms,createPlaceResolver} from './travel.js';
 import {isMature} from './mature.js';
 /** WikiScroll Worker: explicit routing, static assets and article unfurls.
  * Handles article requests and social previews.
@@ -144,7 +144,7 @@ function startBatch(key,lang,mode,depth,cache,ctx,work) {
         if(!Number.isSafeInteger(p.pageid)||p.pageid<1||(mode==='wiki'&&!p.thumbnail?.source)||!p.title||BAD_TITLE.test(p.title))continue;
         // Wikivoyage includes travel topics as well as destinations. Avoid
         // obvious non-destination pages without rejecting non-English guides.
-        if(mode==='how'&&(isPhrasebook(p)||/^(?:travel topics?|itineraries)(?:[ :/]|$)/i.test(p.title)))continue;
+        if(mode==='how'&&(isPhrasebook(p)||isTravelTopic(p)))continue;
         if(isDisambiguation(p))continue;
         if(!pages.has(p.pageid))fresh.push(p);
       }
@@ -293,7 +293,7 @@ async function handle(request,env,ctx,work) {
           const data=await upstream(apiURL(lang,'how',{generator:'search',gsrsearch:query,gsrnamespace:'0',gsrlimit:limit,gsroffset:String(cursor[i]),prop:'pageimages|info|description|categories|pageprops|images',...voyageImageParams,ppprop:'geocrumb-is-in|disambiguation',piprop:'thumbnail',pilicense:'any',pithumbsize:'960',pilimit:'max',inprop:'url',...phrasebookParams(lang)}));
           if(!data||data.error)return null;
           // Search relevance order (the generator's index), not page-ID order.
-          const pages=Object.values(data.query?.pages||{}).filter(p=>p.pageid>0&&!isDisambiguation(p)&&!isPhrasebook(p)).sort((a,b)=>(a.index??0)-(b.index??0));
+          const pages=Object.values(data.query?.pages||{}).filter(p=>p.pageid>0&&!isDisambiguation(p)&&!isPhrasebook(p)&&!isTravelTopic(p)).sort((a,b)=>(a.index??0)-(b.index??0));
           return {place,pages,next:data.continue?.gsroffset??null};
         }));
         if(searches.includes(null))return unavailable(work,'Travel search temporarily unavailable');

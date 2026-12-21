@@ -27,9 +27,11 @@ for (const panel of document.querySelectorAll('#burgerMenu,#topicSheet,#lp,#hp,#
 // An open drawer receives keyboard focus and keeps it out of the feed behind
 // its backdrop (the header stays reachable). When it closes, focus returns to
 // the control that opened it, unless the app already moved focus on purpose
-// (Escape focuses the feed so arrow keys keep working).
+// (Escape focuses the feed so arrow keys keep working). The map and Ambient
+// Mode work the same way, but they cover the header too.
 {
-  const drawers = [...document.querySelectorAll('#burgerMenu,#topicSheet,#lp,#hp,#settingsPanel')];
+  const drawers = [...document.querySelectorAll('#burgerMenu,#topicSheet,#lp,#hp,#settingsPanel,#mapOverlay,#ambientOverlay')];
+  const allowed = open => ['mapOverlay', 'ambientOverlay'].includes(open.id) ? 'dialog' : '.hdr, dialog';
   const focusable = 'button:not([disabled]), a[href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
   const openDrawer = () => drawers.find(drawer => drawer.classList.contains('open'));
   let current = null, trigger = null;
@@ -54,7 +56,7 @@ for (const panel of document.querySelectorAll('#burgerMenu,#topicSheet,#lp,#hp,#
   for (const drawer of drawers) new MutationObserver(sync).observe(drawer, {attributes: true, attributeFilter: ['class']});
   document.addEventListener('focusin', event => {
     const open = openDrawer();
-    if (open && !open.contains(event.target) && !event.target.closest('.hdr, dialog')) open.querySelector(focusable)?.focus({preventScroll: true});
+    if (open && !open.contains(event.target) && !event.target.closest(allowed(open))) open.querySelector(focusable)?.focus({preventScroll: true});
   });
 }
 // Menu buttons tell assistive technology whether the panel they open is showing.

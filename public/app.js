@@ -513,7 +513,7 @@ function renderWeekHeatmap(containerId) {
     const date=new Date(monday);date.setDate(monday.getDate()+i);
     const key=todayKey(date),count=wk[key]||0;
     const level=count===0?'':count<=3?'lvl-1':count<=8?'lvl-2':count<=20?'lvl-3':'lvl-4';
-    const description=`${date.toLocaleDateString(curLang,{weekday:'long',month:'short',day:'numeric'})}: ${count} articles`;
+    const description=`${date.toLocaleDateString(curLang,{weekday:'long',month:'short',day:'numeric'})}: ${count} ${count===1?'article':'articles'}`;
     return `<div class="week-day${key>todayStr?' future':''}" data-date="${key}" title="${description}">
       <div ${key===todayStr?'aria-current="date"':''} class="week-day-cell ${level}${key===todayStr?' today':''}" role="img" aria-label="${description}"></div>
       <div class="week-day-lbl">${curLang==='en'?label:date.toLocaleDateString(curLang,{weekday:'narrow'})}</div><div class="week-day-cnt">${count||'&nbsp;'}</div>
@@ -764,6 +764,9 @@ if ('serviceWorker' in navigator) {
 // backing off cheaply until the window clears.
 let apiCooldownUntil = 0;
 let fillBudget = null;
+// True after a feed request that got no answer at all, as on Wi-Fi without
+// internet, where the browser still reports a connection.
+let supplyUnreachable = false;
 function fetchOne(url) {
   if (Date.now() < apiCooldownUntil) return Promise.resolve(null);
   if (fillBudget) { if (fillBudget.remaining <= 0) return Promise.resolve(null); fillBudget.remaining--; }
@@ -772,6 +775,7 @@ function fetchOne(url) {
   supplyControllers.add(ac);
   return fetch(url, {signal:ac.signal}).then(r => {
     if(requestGen!==fillGeneration)return null;
+    supplyUnreachable=false;
     if(r.status===429||r.status>=500)globalThis.WSFeedStatus?.waiting();
     if (r.status === 429) {
       const value = r.headers.get('Retry-After') || '';
@@ -780,7 +784,7 @@ function fetchOne(url) {
       return null;
     }
     return r.ok ? r.json() : null;
-  }).catch(() => null).finally(() => {clearTimeout(id);supplyControllers.delete(ac);});
+  }).catch(() => {if(requestGen===fillGeneration)supplyUnreachable=true;return null;}).finally(() => {clearTimeout(id);supplyControllers.delete(ac);});
 }
 
 // ── ARTICLE VALIDATORS ────────────────────────────────────────────────────
@@ -817,8 +821,8 @@ async function fetchVoyage() {
       const good = Object.values(data.query.pages).filter(p => {
         if (!Number.isSafeInteger(p.pageid) || p.pageid<1 || !isValidTitle(p.title)) return false;
         const s = stripHtml(p.extract||'').slice(0,500);
-        // Same phrasebook titles as worker/travel.js (this direct fallback has no categories).
-        return s.length >= 40 && !/^(travel topics?|itineraries)(?:[ :/]|$)/i.test(p.title) && !/\bphrasebooks?\b|^Sprachführer\b|^Guías? de conversación\b|^Guides? linguistiques?\b|^שיחו[ןנ]|^Frasari[oi]?\b|会話集$|^Taalgids\b|^Rozmówki\b|^Guias? de conversação\b|разговорник|会话手册|會話手冊/iu.test(p.title) && !/^Guía de \p{Ll}/u.test(p.title);
+        // Same phrasebook and topic titles as worker/travel.js (this direct fallback has no categories).
+        return s.length >= 40 && !/^(?:travel topics?|itineraries|Культурное наследие|Природные памятники)(?:[ :/]|$)/i.test(p.title) && !/\bphrasebooks?\b|^Sprachführer\b|^Guías? de conversación\b|^Guides? linguistiques?\b|^שיחו[ןנ]|^Frasari[oi]?\b|会話集$|^Taalgids\b|^Rozmówki\b|^Guias? de conversação\b|разговорник|会话手册|會話手冊/iu.test(p.title) && !/^Guía de \p{Ll}/u.test(p.title);
       }).slice(0,20).map(p => ({
         id:'v'+p.pageid, src:'how', title:p.title, body:stripHtml(p.extract||''), img:p.thumbnail?.source||'',
         url:`https://${lang}.wikivoyage.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,
@@ -897,7 +901,9 @@ function feedContextKey() {
   return ['topics-v5',curMode,curLang,curMode==='wiki'?depthLevel:3,curMode==='wiki'?[...curTopics,...(helpOnly()?['help'+(helpTypeQuery()?':'+helpTypeQuery():'')]:[])].sort().join(','):'',curMode==='how'?JSON.stringify(travelFilters):''].join('|');
 }
 function validReserveArticle(a) {
-  return a && /^[wv][1-9]\d{0,11}$/.test(a.id) && typeof a.title==='string' && typeof a.body==='string' && a.body.length>30 && /^https:\/\//.test(a.url||'') && (!a.img || /^https:\/\//.test(a.img));
+  // 20 characters is a sentence in Japanese or Chinese, and the shortest card
+  // the Worker and the card library send.
+  return a && /^[wv][1-9]\d{0,11}$/.test(a.id) && typeof a.title==='string' && typeof a.body==='string' && a.body.length>=20 && /^https:\/\//.test(a.url||'') && (!a.img || /^https:\/\//.test(a.img));
 }
 function persistFeedReserve() {
   clearTimeout(reserveTimer);
@@ -925,8 +931,8 @@ function restoreFeedReserve() {
   const saved=lsGet('ws_feed_reserves')?.[feedContextKey()];
   return saved && Date.now()-saved.at<7*864e5 && Array.isArray(saved.items) ? saved.items.filter(validReserveArticle) : [];
 }
-// Only while the Worker reports a Wikimedia outage: real cards this device
-// saved for the same source and language under another depth or filter.
+// Only in an outage (see startStartupFallback): real cards this device saved
+// for the same source and language under another depth or filter.
 // A topic feed takes only cards of a selected topic, Help-only still rejects
 // untagged cards (acceptSupply), and filtered travel is never relaxed.
 function restoreOutageReserve() {
@@ -1440,8 +1446,9 @@ function showLibraryEnd(){
 function startStartupFallback(gen,outage=false) {
   // Online visits wait for their own fresh draw. A quick shared starter or
   // restored batch would give different readers the same small opening pool.
-  // Only a Wikimedia outage reported by the Worker opens it online: then a
-  // known reserve beats an empty feed, and live cards follow on recovery.
+  // Only an outage opens it online, reported by the Worker or found by boot()
+  // when nothing answers: then a known reserve beats an empty feed, and live
+  // cards follow on recovery.
   if(!outage&&navigator.onLine!==false)return Promise.resolve();
   return new Promise(resolve=>setTimeout(async()=>{
     try {
@@ -1522,6 +1529,7 @@ async function fetchWorkerBatch(gen) {
   try {
     const response=await fetch((topical?'/api/topics?':'/api/articles?')+params,{signal:controller.signal,cache:'no-store'});
     if(gen!==fillGeneration)return [];
+    supplyUnreachable=false;
     if(!response.ok){
       if(response.status===429||response.status===503){
         const pause=await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')));
@@ -1553,7 +1561,9 @@ async function fetchWorkerBatch(gen) {
     if(!data.partial&&pendingWorkerBatch===pending)pendingWorkerBatch=null;
     return Array.isArray(data.articles)?data.articles:[];
   } catch {
-    if(gen===fillGeneration&&++pending.failures>=2&&pendingWorkerBatch===pending)pendingWorkerBatch=null;
+    if(gen!==fillGeneration)return [];
+    supplyUnreachable=true;
+    if(++pending.failures>=2&&pendingWorkerBatch===pending)pendingWorkerBatch=null;
     return [];
   } finally {clearTimeout(timer);supplyControllers.delete(controller);}
 }
@@ -1934,6 +1944,13 @@ async function boot() {
     warmStarterPool();
     if(gen!==fillGeneration)return;
     ensureFeedAhead();
+    // Connected, but nothing answered: the cards this device holds beat an
+    // empty feed, as in an outage the Worker reports.
+    if(supplyUnreachable&&articles.every(a=>a.sharedOpening)){
+      await startStartupFallback(gen,true);
+      if(gen!==fillGeneration)return;
+      globalThis.WSFeedStatus?.waiting();
+    }
     // A server-requested pause is a failed attempt, not active loading. Show
     // the recovery card even during cooldown; the refill timer still waits
     // for Retry-After and successful supply removes this card automatically.
@@ -1952,7 +1969,7 @@ function resetFeed() {
   fillGeneration++;pendingDeepGeneration=-1;
   supplyControllers.forEach(controller=>controller.abort());
   articles=[];queue=[];feedSeen.clear();filling=false;supplyTask=null;
-  pendingWorkerBatch=null;lateSupplyTasks.clear();restoreWorkerCooldown();
+  pendingWorkerBatch=null;supplyUnreachable=false;lateSupplyTasks.clear();restoreWorkerCooldown();
   clearTimeout(refillTimer);refillTimer=null;refillAttempts=0;clearTimeout(reserveTimer);
   window.WSDiscoveryHint?.hide();
   const feed=document.getElementById('feed');
@@ -2351,7 +2368,7 @@ function renderLikedList(opening = false) {
       <div class="li-acts">
         <button class="li-btn" data-read="${esc(a.url)}">${atlasIcon.arrow}<span>Read</span></button>
         <button class="li-btn" data-share-url="${esc(a.url)}" data-share-title="${esc(a.title)}" data-share-id="${esc(a.id)}">${atlasIcon.share}<span>Share</span></button>
-        <button class="li-btn" data-collect="${esc(a.id)}" aria-label="Save to collection">${atlasIcon.bookmark}<span>Collect</span></button>
+        <button class="li-btn" data-collect="${esc(a.id)}" title="Save to collection">${atlasIcon.bookmark}<span>Collect</span></button>
         <button class="li-btn" ${activeCollection !== null ? `data-uncollect="${esc(a.id)}" aria-label="Remove from this collection" title="Remove from this collection"` : `data-unlike="${esc(a.id)}"`}><svg class="atlas-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><span>Remove</span></button>
       </div>
     </div>`;
@@ -2494,6 +2511,7 @@ document.getElementById('burgerTopicGrid').addEventListener('click', ev => {
   const c = ev.target.closest('.btopic'); if (c) toggleTopic(c.dataset.tid);
 });
 document.getElementById('sheetReset').addEventListener('click', () => {
+  if (!curTopics.size) return;
   curTopics.clear(); saveTopics(); syncTopicUI();
   resetFeed();
 });
@@ -2533,8 +2551,11 @@ function syncLangOptions() {
   for (const o of document.querySelectorAll('.lopt,.blopt')) o.hidden = curMode === 'how' && !VOYAGE_LANGS.has(o.dataset.c);
 }
 
+// Choosing the language, depth or empty filters already in use keeps the
+// reader's place: only a real change draws a new feed.
 function setLang(c) {
   if (!LANGS.some(l => l.c === c)) return;
+  const changed = c !== curLang;
   curLang = c;
   warmStarterPool();
   loadToday();
@@ -2543,7 +2564,7 @@ function setLang(c) {
   saveSettings();
   const url = new URL(location.href);
   if (url.searchParams.has('lang')) { url.searchParams.set('lang', c); window.history.replaceState(null, '', url); }
-  resetFeed();
+  if (changed) resetFeed();
 }
 
 document.getElementById('langBtn').addEventListener('click', ev => { ev.stopPropagation(); desktopLangDd.classList.toggle('open'); });
@@ -2737,7 +2758,11 @@ function setTheme(val) {
   applyTheme();
   syncAllToggles();
 }
-function setDepth(val) { depthLevel=parseInt(val)||3; saveSettings(); syncAllToggles(); toast(`Depth: ${DEPTH_LABELS[depthLevel]}`); resetFeed(); }
+function setDepth(val) {
+  const level = parseInt(val) || 3, changed = level !== depthLevel;
+  depthLevel = level; saveSettings(); syncAllToggles(); toast(`Depth: ${DEPTH_LABELS[depthLevel]}`);
+  if (changed) resetFeed();
+}
 
 document.querySelectorAll('button[data-reading-size]').forEach(button => {
   button.addEventListener('click', () => setReadingTextSize(button.dataset.readingSize));
@@ -2872,7 +2897,7 @@ document.getElementById('likesBtn').addEventListener('click', () => {
   closeAllPanels();
   lp.classList.add('open');
   document.getElementById('spBackdrop').classList.add('open');
-  renderLikedList();
+  renderLikedList(true);
 });
 document.getElementById('lpClose').addEventListener('click', closeAllPanels);
 
@@ -4320,6 +4345,7 @@ function cartoTileURL(isDark,key=CARTO_BASEMAP_KEY) {
   return 'https://{s}.basemaps.cartocdn.com/rastertiles/'+style+'/{z}/{x}/{y}{r}.png?key='+encodeURIComponent(key);
 }
 let mapInstance = null;
+let mapTiles = null;
 let mapMarker = null;
 let mapRequest = 0;
 let mapUserMoved = false;
@@ -4377,6 +4403,21 @@ function ensureMapLibrary(){
   return mapLibraryPromise;
 }
 
+// The map is built once and reused. Its tiles follow the theme each time it opens.
+function showMap(canvas, center, zoom) {
+  const tiles = cartoTileURL(!document.body.classList.contains('light'));
+  if (mapInstance) {
+    mapTiles.setUrl(tiles);
+    mapInstance.setView(center, zoom, { animate: false });
+    return;
+  }
+  mapInstance = L.map(canvas, { zoomControl: false, attributionControl: true, scrollWheelZoom: true, zoomSnap: 1, wheelPxPerZoomLevel: 120 }).setView(center, zoom);
+  mapTiles = L.tileLayer(tiles, {
+    detectRetina:true, maxZoom: 19, subdomains: 'abcd', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  }).addTo(mapInstance);
+  L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
+}
+
 async function openMap(article) {
   const request=++mapRequest;
   if (mapMarker) { mapMarker.remove(); mapMarker = null; }
@@ -4409,18 +4450,10 @@ async function openMap(article) {
   if(request!==mapRequest||!overlay.classList.contains('open'))return;
   if (!geo) {
     loading.querySelector('.map-loading-text').textContent = 'Could not locate this place';
-    // Keep the failure visible and never show the previous destination as this place.
-    if (mapInstance) mapInstance.setView([20, 0], 2, {animate:false});
-    // Still show a world view
+    // Keep the failure visible over a world view, and never show the previous
+    // destination as this place.
     try {
-      if (!mapInstance) {
-        mapInstance = L.map(canvas, { zoomControl: false, attributionControl: true, scrollWheelZoom: true, zoomSnap: 1, wheelPxPerZoomLevel: 120 }).setView([20, 0], 2);
-        const isDark = !document.body.classList.contains('light');
-        L.tileLayer(cartoTileURL(isDark), {
-          detectRetina:true, maxZoom: 19, subdomains: 'abcd', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-        }).addTo(mapInstance);
-        L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
-      }
+      showMap(canvas, [20, 0], 2);
       setTimeout(() => mapInstance.invalidateSize(), 200);
       setTimeout(() => mapInstance.invalidateSize(), 500);
     } catch (e) { console.warn('Map init failed:', e); }
@@ -4430,14 +4463,7 @@ async function openMap(article) {
   loading.classList.add('hidden');
 
   try {
-    if (!mapInstance) {
-      mapInstance = L.map(canvas, { zoomControl: false, attributionControl: true, scrollWheelZoom: true, zoomSnap: 1, wheelPxPerZoomLevel: 120 }).setView([geo.lat, geo.lng], 5);
-      const isDark = !document.body.classList.contains('light');
-      L.tileLayer(cartoTileURL(isDark), {
-        detectRetina:true, maxZoom: 19, subdomains: 'abcd', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-      }).addTo(mapInstance);
-      L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
-    }
+    showMap(canvas, [geo.lat, geo.lng], 5);
     mapUserMoved = false;
     mapInstance.invalidateSize({ pan: false });
     mapInstance.setView([geo.lat, geo.lng], 5, { animate: false });
@@ -4472,6 +4498,7 @@ async function openMap(article) {
 function closeMap() {
   mapRequest++;
   document.getElementById('mapOverlay').classList.remove('open');
+  document.getElementById('feed').focus();
 }
 document.getElementById('mapClose').addEventListener('click', closeMap);
 document.getElementById('mapOverlay').addEventListener('click', ev => {

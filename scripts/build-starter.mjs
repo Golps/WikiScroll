@@ -17,7 +17,7 @@ import {vitalTitles} from '../worker/vital.js';
 import {imageURL} from '../worker/supply.js';
 import {guideReadable} from '../worker/extracts.js';
 import {isMature} from '../worker/mature.js';
-import {isPhrasebook,isDisambiguation,phrasebookParams} from '../worker/travel.js';
+import {isPhrasebook,isTravelTopic,isDisambiguation,phrasebookParams} from '../worker/travel.js';
 
 export const SHARD_SIZE = 60, SHARDS_PER_SET = 5, TARGET = SHARD_SIZE * SHARDS_PER_SET;
 // A set below this many cards fails the build, so a bad week keeps last week's pool.
@@ -158,7 +158,7 @@ async function voyageCards(http, taken, maxRounds = 60) {
   for (let round = 0; round < maxRounds && cards.length < TARGET; round++) {
     const data = await http.json(api('en.wikivoyage.org', {generator: 'random', grnnamespace: '0', grnlimit: '20', ...detail, prop: detail.prop + '|pageprops|categories', ppprop: 'disambiguation', ...phrasebookParams('en')}));
     for (const page of Object.values(data?.query?.pages || {})) {
-      if (isPhrasebook(page) || isDisambiguation(page) || /^(?:travel topics?|itineraries)(?:[ :/]|$)/i.test(page.title || '')) continue;
+      if (isPhrasebook(page) || isDisambiguation(page) || isTravelTopic(page)) continue;
       const card = toCard(page, 'how');
       if (guideReadable(card.body) && validCard(card, 'how') && !taken.has(card.id)) { taken.add(card.id); cards.push(card); }
     }

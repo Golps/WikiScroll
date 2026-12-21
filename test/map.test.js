@@ -38,7 +38,18 @@ test('CARTO key is encoded and both theme styles use authenticated raster endpoi
   assert.match(url,new RegExp('/rastertiles/'+style+'/'));
   assert.ok(url.endsWith('?key=test%26key%3Dvalue'));
  }
- assert.equal((source.match(/L\.tileLayer\(cartoTileURL\(isDark\)/g)||[]).length,2);
+});
+test('a map opened again after a theme change shows tiles of the new theme',()=>{
+ const start=source.indexOf('function showMap('),end=source.indexOf('async function openMap',start);
+ const made=[],views=[];let light=false;
+ const map={setView(center,zoom){views.push([...center,zoom]);return map;}};
+ const layer={urls:[],setUrl(url){this.urls.push(url);},addTo(){return layer;}};
+ const c=vm.createContext({mapInstance:null,mapTiles:null,cartoTileURL:dark=>dark?'dark':'voyager',document:{body:{classList:{contains:name=>name==='light'&&light}}},
+  L:{map:()=>{made.push('map');return map;},tileLayer:url=>{layer.urls.push(url);return layer;},control:{zoom:()=>({addTo(){}})}}});
+ vm.runInContext(source.slice(start,end),c);
+ c.showMap({},[48,2],5);light=true;c.showMap({},[20,0],2);
+ assert.deepEqual(layer.urls,['dark','voyager']);
+ assert.deepEqual([made.length,JSON.stringify(views)],[1,'[[48,2,5],[20,0,2]]'],'one map, moved to each place');
 });
 test('map resources load only on demand, share one request and retry after failure',async()=>{
  const nodes=[];const context=vm.createContext({Promise,Error,L:{},setTimeout:()=>1,clearTimeout(){},document:{createElement:tag=>({tag,remove(){this.removed=true}}),head:{appendChild:el=>nodes.push(el)}}});

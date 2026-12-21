@@ -57,7 +57,7 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
     directRequest:async()=>{directCalls++;return [];},
   });
   vm.runInContext(`const TRIP_STYLES_VERSION=2;let curMode='wiki',curLang='en',depthLevel=3,curTopics=new Set(),travelFilters={place:'',style:''},helpMode='off',showMature=false,showImageless=false;
-    let queue=[],articles=[],filling=false,hinted=false,fillGeneration=0,fillBudget=null,apiCooldownUntil=0,travelExhausted=false,travelContinuing=false;
+    let queue=[],articles=[],filling=false,hinted=false,fillGeneration=0,fillBudget=null,apiCooldownUntil=0,supplyUnreachable=false,travelExhausted=false,travelContinuing=false;
     const helpTypeQuery=()=>'',matchesHelpTypes=a=>Array.isArray(a.needs)&&a.needs.some(n=>['sources','citations','unsourced','copyedit','clarify','images','outdated','incomplete','stub'].includes(n));
     const fetchWiki=()=>directRequest(),fetchWikiByTopic=()=>directRequest(),fetchVoyage=()=>directRequest();
     ${voyage}
@@ -295,6 +295,26 @@ test('an outage report never replaces live cards or fires for non-upstream pause
   const fresh=harness();
   fresh.context.reply=new Response(null,{status:429});await fresh.run(`noteWorkerCooldown(reply,fillGeneration,'wiki|en',{code:'work_rate_limited'})`);await fresh.fire(0);
   assert.equal(fresh.starterRequests,0);assert.equal(fresh.nodes.length,0);
+});
+test('connected without internet, an opening shows this device’s cards instead of a waiting screen',async()=>{
+  const start=source.indexOf('async function boot()'),boot=source.slice(start,source.indexOf('function resetFeed()',start));
+  const open=async(reply,held)=>{
+    const h=harness();let errors=0,waits=0;
+    if(held){h.add(batch(25,500));h.run('ensureFeedAhead()');h.persist();}
+    h.change('');
+    const starter=h.context.fetch;
+    Object.assign(h.context,{crypto,location:{search:''},showError(){errors++;},WSFeedStatus:{waiting(){waits++;},recovered(){}},
+      fetch:path=>path.startsWith('/api/')?reply():starter(path)});
+    h.run(boot+'fetchWorkerBatch=liveFetchWorkerBatch;');
+    const opening=h.run('boot()');await settle();await h.fire(0);await settle();await opening;
+    return {cards:[...h.state().articles,...h.state().queue].length,starter:h.starterRequests,errors,waits};
+  };
+  const dead=async()=>{throw new TypeError('Failed to fetch');};
+  assert.deepEqual(await open(dead,true),{cards:25,starter:0,errors:0,waits:1},'the unread cards from the last visit');
+  assert.deepEqual(await open(dead,false),{cards:30,starter:1,errors:0,waits:1},'the starter cards the service worker saved');
+  // An answer of any kind means the connection works, so the opening waits for its own draw.
+  assert.deepEqual(await open(async()=>Response.json({articles:[]}),true),{cards:0,starter:0,errors:1,waits:0});
+  assert.deepEqual(await open(async()=>Response.json({code:'batch_pending'},{status:503,headers:{'Retry-After':'2'}}),true),{cards:0,starter:0,errors:1,waits:0});
 });
 
 // Every setting a reader can choose, during a reported Wikimedia outage.

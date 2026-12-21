@@ -1,0 +1,5 @@
+# The icons live in /images. Browsers, link previews and feed readers that don't
+# read the page's icon links ask for these addresses instead.
+/favicon.ico /images/favicon.ico 302
+/apple-touch-icon.png /images/apple-touch-icon.png 302
+/apple-touch-icon-precomposed.png /images/apple-touch-icon.png 302

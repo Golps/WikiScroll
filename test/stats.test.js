@@ -25,6 +25,9 @@ test('weekly calendar always aligns Monday through Sunday using local dates',()=
  assert.deepEqual([...el.innerHTML.matchAll(/class="week-day-lbl">(.*?)<\/div>/g)].map(x=>x[1]),['M','T','W','T','F','S','S']);
  assert.deepEqual([...el.innerHTML.matchAll(/data-date="(.*?)"/g)].map(x=>x[1]),['2026-09-14','2026-09-15','2026-09-16','2026-09-17','2026-09-18','2026-09-19','2026-09-20']);
  assert.match(el.innerHTML,/data-date="2026-09-16"[^]*?lvl-2 today/);
+ assert.match(el.innerHTML,/title="Monday, Sep 14: 2 articles"/);
+ context.lsGet=()=>({'2026-09-14':1});vm.runInContext('renderWeekHeatmap("calendar")',context);
+ assert.match(el.innerHTML,/title="Monday, Sep 14: 1 article"/);
 });
 test('activity keeps daily totals and weekly squares without streaks or goals',()=>{
  const app=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');

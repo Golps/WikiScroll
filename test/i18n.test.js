@@ -63,6 +63,10 @@ test('messages shown after an action are translated in every language, including
   assert.notEqual(result,message,lang+': '+message);assert.ok(result.includes(name),lang+' keeps the collection name as typed: '+result);
  }
  for(const lang of langs)assert.match(api.translate('Add 12 articles to a new collection on this device.',lang),/12/,lang);
+ for(const lang of langs)assert.notEqual(api.translate('Add 1 article to a new collection on this device.',lang),'Add 1 article to a new collection on this device.',lang);
+ // The weekly squares' labels: the date and number are kept, and no word needs a plural form.
+ assert.equal(api.translate('lunes, 21 dic: 1 article','es'),'lunes, 21 dic · Artículos: 1');
+ assert.equal(api.translate('понедельник, 21 дек.: 12 articles','ru'),'понедельник, 21 дек. · Статьи: 12');
  assert.equal(api.translate('Added to "Viaje"','es'),'Añadido a "Viaje"');
 });
 test('every literal toast message in the app has a translation',()=>{

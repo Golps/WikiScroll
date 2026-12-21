@@ -180,7 +180,7 @@ function installTravelFilters(){
  info.onclick=()=>{help.hidden=!help.hidden;info.setAttribute('aria-expanded',String(!help.hidden));};
  form.querySelector('.travel-style-pick').onclick=()=>openTripStyles(form);
  form.onsubmit=e=>{e.preventDefault();if(!validateTravelForm(form.elements.place))return;travelFilters={place:form.elements.place.value.trim(),style:tripStyle(form.elements.style.value)};lsSet('ws_travel_filters',travelFilters);syncTravel();changeFeedThenClose(()=>{if(curMode!=='how')setMode('how');else resetFeed();});};
- form.querySelector('.travel-clear').onclick=()=>{travelFilters={place:'',style:''};lsSet('ws_travel_filters',travelFilters);syncTravel();if(curMode==='how')changeFeedThenClose(resetFeed);};
+ form.querySelector('.travel-clear').onclick=()=>{const filtered=travelFilters.place||travelFilters.style;travelFilters={place:'',style:''};lsSet('ws_travel_filters',travelFilters);syncTravel();if(filtered&&curMode==='how')changeFeedThenClose(resetFeed);};
  });
  syncTravel();
 }
@@ -222,7 +222,7 @@ if(importCode){
  const data=await response.json();
  const dlg=cloneUiTemplate('collectionImportTemplate');
  const heading=dlg.querySelector('h2');heading.textContent='Save “'+data.name+'”?';
- const note=dlg.querySelector('.collection-import-note');note.textContent=`Add ${data.items.length} articles to a new collection on this device.`;
+ const note=dlg.querySelector('.collection-import-note');note.textContent=data.items.length===1?'Add 1 article to a new collection on this device.':`Add ${data.items.length} articles to a new collection on this device.`;
  const save=dlg.querySelector('.feature-action'),cancel=dlg.querySelector('.source-close');
  save.onclick=()=>{if(saveImportedCollection(data))dlg.close();};
  cancel.onclick=()=>dlg.close();dlg.addEventListener('keydown',e=>e.stopPropagation());dlg.addEventListener('close',()=>setTimeout(()=>dlg.remove(),400));document.body.append(dlg);dlg.showModal();

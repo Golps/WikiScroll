@@ -40,7 +40,7 @@ const HEADING = /^\s*=+[^=].*=+\s*$/;
 const LIST_ENTRY = /^[^.!?。！？]{1,60}\s[-–—:]\s/;
 const SENTENCE_END = /[.!?。！？…]["'”’»)]*$/u;
 // Chinese, Japanese and Korean say as much in far fewer characters.
-const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+export const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 const minimum = text => CJK.test(text) ? 25 : 60;
 // A Wikivoyage card needs 40 characters of introduction; half that in CJK.
 export const guideReadable = text => text.length >= (CJK.test(text) ? 20 : 40);

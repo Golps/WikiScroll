@@ -134,10 +134,10 @@ test('an open drawer takes keyboard focus, keeps it out of the feed, and gives i
     d.querySelector = () => d.children[0];
     return d;
   };
-  const settings = drawer('settings'), saved = drawer('saved');
-  settings.children.push(el('settings-close')); saved.children.push(el('saved-close'));
+  const settings = drawer('settings'), saved = drawer('saved'), map = Object.assign(drawer('map'), {id: 'mapOverlay'});
+  settings.children.push(el('settings-close')); saved.children.push(el('saved-close')); map.children.push(el('map-close'));
   const headerButton = el('header-settings'), feed = el('feed');
-  const doc = {activeElement: headerButton, body: el('body'), querySelectorAll: () => [settings, saved], addEventListener: (type, fn) => { listeners[type] = fn; }};
+  const doc = {activeElement: headerButton, body: el('body'), querySelectorAll: () => [settings, saved, map], addEventListener: (type, fn) => { listeners[type] = fn; }};
   const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],document: doc, MutationObserver: class { constructor(fn) { observers.push(fn); } observe() {} }});
   vm.runInContext(slice(atlas, '// An open drawer receives keyboard focus', '// Menu buttons tell'), c);
   const notify = () => observers[0]();
@@ -153,6 +153,10 @@ test('an open drawer takes keyboard focus, keeps it out of the feed, and gives i
   assert.equal(doc.activeElement.name, 'header-settings', 'closing returns focus to the control that opened the first drawer');
   settings.open = true; notify(); doc.activeElement = feed; settings.open = false; notify();
   assert.equal(doc.activeElement.name, 'feed', 'a deliberate move to the feed (Escape) is kept');
+  map.open = true; notify(); doc.activeElement = headerButton; listeners.focusin({target: headerButton});
+  assert.equal(doc.activeElement.name, 'map-close', 'the map covers the header, so focus stays in the map');
+  assert.match(atlas, /'#burgerMenu,#topicSheet,#lp,#hp,#settingsPanel,#mapOverlay,#ambientOverlay'/);
+  assert.match(slice(app, 'function closeMap() {', "document.getElementById('mapClose')"), /getElementById\('feed'\)\.focus\(\)/, 'closing the map leaves the arrow keys on the feed');
 });
 
 test('a shared Wikivoyage guide opens in Wikivoyage mode without loading the feed twice', () => {

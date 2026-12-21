@@ -21,7 +21,7 @@
   // A topic name in a message is shown in the reader's language. "History"
   // alone is the reading history, so the topic has its own entry.
   const topicName = (name, words) => (name === 'History' ? words['Topic history'] : words[name]) || name;
-  const aliases = {'Article depth':'Article Depth','Reading history':'History','Explore on Map':'Map','New collection name':'New collection name…','Ambient Mode':'Ambient','SKIP':'Skip','Close settings':'Settings','Close saved articles':'Saved Articles','Close history':'History','Close map':'Map','Close ambient mode':'Ambient','Close source guide':'Close','Toggle swipe gestures':'Swipe Gestures','Toggle light mode':'Light Mode','Toggle keyboard hints':'Show Keyboard Hints','About Wikipedia and Wikivoyage':'About'};
+  const aliases = {'Article depth':'Article Depth','Reading history':'History','Explore on Map':'Map','New collection name':'New collection name…','Ambient Mode':'Ambient','SKIP':'Skip','Close settings':'Close','Close saved articles':'Close','Close history':'Close','Close map':'Close','Close ambient mode':'Close','Close source guide':'Close','Toggle swipe gestures':'Swipe Gestures','Toggle light mode':'Light Mode','Toggle keyboard hints':'Show Keyboard Hints','About Wikipedia and Wikivoyage':'About'};
   function translate(source, lang = language) {
     const words = dictionaries[lang];
     if (!words) return source;
@@ -29,8 +29,9 @@
     let key = source.trim(), prefix = '', suffix = '';
     if (!key) return source;
     for (const brand of ['Wikipedia · ','Wikivoyage · ']) if (key.startsWith(brand)) { prefix=brand; key=key.slice(brand.length); break; }
-    const count=key.match(/^(.*?\d+) articles$/);
-    if(count)return leading+count[1]+' '+words.Articles+trailing;
+    // "Monday, Dec 21: 5 articles". The label comes first, so no language has to inflect it.
+    const count=key.match(/^(.*?)(?:: )?(\d+) articles?$/);
+    if(count)return leading+(count[1]&&count[1]+' · ')+words.Articles+': '+count[2]+trailing;
     const depth=key.match(/^Depth: (.+)$/);
     if(depth)return words['Article Depth']+': '+(words[depth[1]]||depth[1]);
     // Preserve icon glyphs, keyboard decorations and numeric counters around UI labels.

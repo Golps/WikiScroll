@@ -19,6 +19,13 @@ test('language switch updates a deep-link language so refresh cannot revert the 
  vm.runInContext(fn('setLang',"document.getElementById('langBtn')"),context);
  vm.runInContext('setLang("es")',context);assert.equal(context.curLang,'es');assert.equal(replaced,'https://wikiscroll.com/?a=w123&lang=es');assert.equal(resets,1);assert.equal(saves,1);
  vm.runInContext('setLang("bogus")',context);assert.equal(context.curLang,'es');assert.equal(resets,1);
+ vm.runInContext('setLang("es")',context);assert.deepEqual([resets,saves],[1,2],'the current language is kept, with the reader\'s place in the feed');
+});
+test('choosing the current depth again keeps the reader\'s place in the feed',()=>{
+ let saves=0,resets=0;const context=vm.createContext({depthLevel:3,DEPTH_LABELS:{},saveSettings(){saves++;},syncAllToggles(){},toast(){},resetFeed(){resets++;}});
+ vm.runInContext(fn('setDepth','document.querySelectorAll'),context);
+ vm.runInContext('setDepth("3")',context);assert.deepEqual([context.depthLevel,resets,saves],[3,0,1]);
+ vm.runInContext('setDepth("5")',context);assert.deepEqual([context.depthLevel,resets,saves],[5,1,2]);
 });
 test('cards do not present excerpt reading-time estimates as article reading times',()=>{
  assert.doesNotMatch(source,/function readingTime\(/);

@@ -1,0 +1,100 @@
+name: Text sample (temporary)
+# One-off, read-only: samples article introductions from the public search dumps
+# next to the live introductions, to check how library cards should start. It
+# uses no secrets and writes nothing outside its own artifact. Not for merging.
+on:
+  push:
+    branches: ['claude/project-thread-9swwpz']
+    paths: ['.github/workflows/text-sample.yml']
+permissions:
+  contents: read
+env:
+  UA: 'article-text-sample/1.0 (one-off quality check)'
+  DUMPS: https://dumps.wikimedia.org
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        lang: [fr, it, en, pt, de, es, ko, zh, ja, ru, nl, pl, he, ar, hi]
+    env:
+      LANG_CODE: ${{ matrix.lang }}
+    steps:
+      - name: Install parallel bzip2
+        run: sudo apt-get install -y -qq lbzip2
+      - name: Write the sampler
+        run: |
+          cat > "$RUNNER_TEMP/sample.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import zlib from 'node:zlib';
+          import readline from 'node:readline';
+          const [,, project, outFile, maxDocs = '80000', nRandom = '320', nTop = '200'] = process.argv;
+          const lang = process.env.LANG_CODE, host = `${lang}.${project}.org`, UA = process.env.UA;
+          const random = [], top = [], brackets = new Map(), starts = new Map();
+          let id = null, seen = 0, withSource = 0, lines = 0;
+          const pick = d => ({id: d.id, title: d.title, pop: d.popularity_score, opening: String(d.opening_text).slice(0, 2600),
+            source: String(d.source_text ?? '').split(/^==[^=]/m)[0].slice(0, 40000), cats: undefined});
+          const bump = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+          for await (const line of readline.createInterface({input: process.stdin, crlfDelay: Infinity})) {
+            if (!line) continue;
+            const v = JSON.parse(line), action = v.index || v.create;
+            if (action) { id = Number(action._id); continue; }
+            const doc = {...v, id: Number(v.page_id ?? id)}; id = null;
+            if (v.namespace !== 0 || typeof v.opening_text !== 'string' || v.opening_text.length < 60) continue;
+            seen++; if (v.source_text) withSource++;
+            for (const m of v.opening_text.matchAll(/\[([^\[\]]{1,60})\]/g)) bump(brackets, m[1].replace(/\d+/g, '#').trim());
+            bump(starts, v.opening_text.slice(0, 26).replace(/\d+/g, '#'));
+            const r = Number(nRandom);
+            if (random.length < r) random.push(pick(doc)); else { const j = Math.floor(Math.random() * seen); if (j < r) random[j] = pick(doc); }
+            top.push([v.popularity_score || 0, null, doc.id]);
+            if ((v.popularity_score || 0) > (top.floor || 0)) top[top.length - 1][1] = pick(doc); else top.pop();
+            if (top.length > Number(nTop) * 4) { top.sort((a, b) => b[0] - a[0]); top.length = Number(nTop); top.floor = top.at(-1)[0]; }
+            if (seen >= Number(maxDocs)) break;
+          }
+          top.sort((a, b) => b[0] - a[0]); top.length = Math.min(top.length, Number(nTop));
+          const docs = new Map([...top.map(t => t[1]), ...random].map(d => [d.id, d]));
+          const list = [...docs.values()], wait = ms => new Promise(r => setTimeout(r, ms));
+          let answered = 0;
+          for (let i = 0; i < list.length; i += 20) {
+            const batch = list.slice(i, i + 20), q = new URLSearchParams({action: 'query', format: 'json', formatversion: '2', prop: 'extracts', exintro: '1', explaintext: '1', exlimit: '20', pageids: batch.map(d => d.id).join('|'), maxlag: '5'});
+            for (let attempt = 0; attempt < 4; attempt++) {
+              try {
+                const r = await fetch(`https://${host}/w/api.php?${q}`, {headers: {'User-Agent': UA}, signal: AbortSignal.timeout(30000)});
+                if (r.ok) { const j = await r.json(); if (j.query) { for (const p of j.query.pages) if (docs.has(p.pageid)) { docs.get(p.pageid).extract = String(p.extract ?? '').slice(0, 1500); answered++; } break; } }
+                else console.log('extracts', r.status);
+              } catch (e) { console.log('extracts', e.message); }
+              await wait(3000 * (attempt + 1));
+            }
+            await wait(700);
+          }
+          const common = map => [...map].sort((a, b) => b[1] - a[1]).slice(0, 500);
+          fs.writeFileSync(outFile, zlib.gzipSync(JSON.stringify({lang, project, seen, withSource, answered, brackets: common(brackets), starts: common(starts), docs: list})));
+          console.log({lang, project, seen, withSource, sampled: list.length, answered, bytes: fs.statSync(outFile).size});
+          process.exit(0);
+          EOF
+      - name: Sample
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          base="$DUMPS/other/cirrus_search_index"
+          for project in wikipedia wikivoyage; do
+            if [ "$project" = wikipedia ]; then index="${LANG_CODE}wiki_content"; else index="${LANG_CODE}wikivoyage_content"; fi
+            for date in $(curl -fsSL -A "$UA" "$base/" | grep -oE 'href="[0-9]{8}/"' | grep -oE '[0-9]{8}' | sort -r | head -n 3); do
+              listing=$(curl -fsSL -A "$UA" "$base/$date/index_name=$index/" 2>/dev/null || true)
+              grep -q 'href="_SUCCESS"' <<< "$listing" || continue
+              files=$(grep -oE 'href="[^"]+\.json\.bz2"' <<< "$listing" | sed -E 's/^href="(.*)"$/\1/' | sed -E 's#^.*/##' | sort -V)
+              n=$(wc -l <<< "$files"); file=$(sed -n "$(( (n + 1) / 2 ))p" <<< "$files")
+              echo "$index $date: $n files, reading $file"
+              curl -fsSL -A "$UA" "$base/$date/index_name=$index/$file" 2>/dev/null | lbzip2 -dc 2>/dev/null | node --max-old-space-size=6000 "$RUNNER_TEMP/sample.mjs" "$project" "$RUNNER_TEMP/out/$project-$LANG_CODE.json.gz"
+              break
+            done
+          done
+          ls -la "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: text-sample-${{ matrix.lang }}
+          path: ${{ runner.temp }}/out/*.json.gz
+          retention-days: 3

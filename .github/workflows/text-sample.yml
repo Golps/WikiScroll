@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        lang: [fr, it, en, pt, de, es, ko, zh, ja, ru, nl, pl, he, ar, hi]
+        lang: [zh]
     env:
       LANG_CODE: ${{ matrix.lang }}
     steps:
@@ -77,7 +77,7 @@ jobs:
           EOF
       - name: Sample
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail
           mkdir -p "$RUNNER_TEMP/out"
           base="$DUMPS/other/cirrus_search_index"
           for project in wikipedia wikivoyage; do

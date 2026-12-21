@@ -74,6 +74,12 @@ const SPANISH_GUIDE = /^Guía de \p{Ll}/u;
 export const phrasebookParams = lang => PHRASEBOOK_CATEGORY[lang] ? {clcategories: PHRASEBOOK_CATEGORY[lang], cllimit: 'max'} : {};
 export const isPhrasebook = page => PHRASEBOOK.test(page?.title || '') || SPANISH_GUIDE.test(page?.title || '') || (Array.isArray(page?.categories) && page.categories.length > 0);
 
+// Pages that are no guide to a place: English travel-topic and itinerary
+// indexes, and Russian Wikivoyage's tables of protected monuments
+// ("Культурное наследие России/Чувашия/Чебоксары"), more than half of its pages.
+export const TRAVEL_TOPIC = /^(?:travel topics?|itineraries|Культурное наследие|Природные памятники)(?:[ :/]|$)/i;
+export const isTravelTopic = page => TRAVEL_TOPIC.test(page?.title || '');
+
 // Alternate between places so one never crowds out another. A guide that
 // matches two places appears once.
 export function interleave(lists) {

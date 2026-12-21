@@ -2,7 +2,7 @@
 // replace. A build's own minimums (build-library.mjs MINIMUM) only catch a
 // nearly empty library; a build from part of a dump can pass them and still
 // drop most of a language's cards. Compared set by set, so a short topic or
-// Help set can't hide behind the large depth sets.
+// travel set can't hide behind the large depth sets.
 //
 //   node scripts/library-size.mjs <live current.json> <new current.json> [--scheduled <lang> <dump date>]
 //
@@ -24,8 +24,19 @@ export const MIN_SHARDS = 50;
 // builder's own minimum still cover it, and a partial dump shrinks every set.
 export const VOLATILE = /^wiki-[a-z]{2,3}-5$/;
 
+// An article's depth follows that week's readership, so between two complete
+// dumps many articles of a topic change depth while the topic stays as large
+// (Dutch Space kept 45% at one depth). Topic and Help sets are compared over
+// all their depths together.
+const compared = set => /^(?:topic|help)-/.test(set) ? set.replace(/-[1-5]$/, '') : set;
+
 const count = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
 const total = sets => Object.values(sets).reduce((sum, n) => sum + count(n), 0);
+function groups(sets) {
+  const sums = new Map();
+  for (const [set, n] of Object.entries(sets)) if (!VOLATILE.test(set)) sums.set(compared(set), (sums.get(compared(set)) || 0) + count(n));
+  return sums;
+}
 
 // Returns the reasons the new build is too small ([] when it may be published).
 export function shrunk(live, next, keep = KEEP, minShards = MIN_SHARDS) {
@@ -37,9 +48,11 @@ export function shrunk(live, next, keep = KEEP, minShards = MIN_SHARDS) {
   const reasons = [];
   const was = total(before), is = total(after);
   if (was >= minShards && is < was * keep) reasons.push(`The library has ${share(is, was)} of the live build's files (${is} of ${was}).`);
-  for (const [set, n] of Object.entries(before)) {
-    if (VOLATILE.test(set)) continue;
-    const old = count(n), now = count(after[set]);
+  const current = groups(after);
+  for (const [set, old] of groups(before)) {
+    // Guides chosen by other rules say nothing about whether the dump is complete.
+    if (set.startsWith('how-') && live.guideRules !== next.guideRules) continue;
+    const now = current.get(set) || 0;
     if (old >= minShards && now < old * keep) reasons.push(`${set} has ${share(now, old)} of the live build's files (${now} of ${old}).`);
   }
   return reasons;

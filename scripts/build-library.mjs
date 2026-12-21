@@ -37,11 +37,12 @@ import readline from 'node:readline';
 import {once} from 'node:events';
 import {randomDepths} from './build-starter.mjs';
 import {vitalTitles} from '../worker/vital.js';
-import {isDisambiguation, isPhrasebook, PHRASEBOOK_CATEGORY, fold, TRAVEL_STYLES} from '../worker/travel.js';
+import {isDisambiguation, isPhrasebook, isTravelTopic, PHRASEBOOK_CATEGORY, fold, TRAVEL_STYLES} from '../worker/travel.js';
 import {tripStyles, placeFacts} from './trip-styles.mjs';
+import {articleText} from './article-text.mjs';
 import {imageURL} from '../worker/supply.js';
 import {voyagePhoto} from '../worker/voyage-images.js';
-import {guideReadable} from '../worker/extracts.js';
+import {guideReadable, CJK} from '../worker/extracts.js';
 import {roots, bands as TOPIC_BANDS} from '../worker/topics.js';
 import {isMature} from '../worker/mature.js';
 import {VIEW_SCALE} from '../worker/pageviews.js';
@@ -63,6 +64,9 @@ export const SETS = [
 // The trip-style vocabulary the travel cards carry. The browser uses the
 // style sets and tags only from a manifest that names this version.
 export const TRIP_STYLES_VERSION = 2;
+// The rules for which Wikivoyage pages count as guides. Raise it when they
+// change, so that library-size.mjs doesn't take fewer guides for a partial dump.
+export const GUIDE_RULES = 2;
 export const SHARD_SIZE = 100, BUCKETS = 64;
 // Matches the live feeds' introductions (exchars 1000); cards fit them to the screen.
 export const BODY_CHARS = 1000;
@@ -315,13 +319,17 @@ export function libraryCard(pageid, doc, props, src = 'wiki', host = `${LANG}.wi
   const free = props.free.get(pageid), file = free ?? props.any.get(pageid), desc = strip(props.desc.get(pageid) || '').slice(0, 160);
   const page = {title: doc.title, description: desc, pageprops: props.disambiguation.has(pageid) ? {disambiguation: ''} : {}};
   if (isDisambiguation(page)) return null;
-  const body = shorten(strip(doc.opening_text));
-  if (src === 'how' ? !guideReadable(body) : body.length < 80) return null;
+  const guide = src === 'how', opening = strip(doc.opening_text);
+  if (guide ? !guideReadable(opening) : opening.length < 80) return null;
+  // Without the notices around it, a well-known subject's introduction can be
+  // short ("Oslo è la capitale della Norvegia."), so less is asked of it here.
+  const {text, prose} = articleText(doc, guide), body = shorten(text);
+  if (guide ? !prose || body.length < 20 : body.length < (CJK.test(body) ? 40 : 80)) return null;
   // A free image can still be a local upload, so the wiki's own file pages
   // decide where it lives when they are known.
   const local = props.local ? props.local.has(String(file).replace(/ /g, '_')) : !free;
-  const img = imageURL(thumbURL(file, local ? (src === 'how' ? 'wikivoyage/' : 'wikipedia/') + LANG : 'commons'));
-  return {id: (src === 'how' ? 'v' : 'w') + pageid, src, title: doc.title, body, img, url: `https://${host}/wiki/${encodeURIComponent(doc.title.replace(/ /g, '_'))}`, ...(desc ? {desc} : {}),
+  const img = imageURL(thumbURL(file, local ? (guide ? 'wikivoyage/' : 'wikipedia/') + LANG : 'commons'));
+  return {id: (guide ? 'v' : 'w') + pageid, src, title: doc.title, body, img, url: `https://${host}/wiki/${encodeURIComponent(doc.title.replace(/ /g, '_'))}`, ...(desc ? {desc} : {}),
     ...(src === 'wiki' && isMature({title: doc.title, description: desc, categories: doc.category, lang: LANG}) ? {mature: 1} : {})};
 }
 
@@ -382,7 +390,7 @@ export function cardSets(doc, card, localViews, {levels, reach = new Map(), phot
 export function voyageCard(pageid, doc, props, facts = new Map()) {
   const phrasebooks = PHRASEBOOK_CATEGORY[LANG] ? bare(PHRASEBOOK_CATEGORY[LANG]) : null;
   const page = {title: doc.title, categories: (Array.isArray(doc.category) ? doc.category : []).filter(c => c === phrasebooks)};
-  if (isPhrasebook(page) || /^(?:travel topics?|itineraries)(?:[ :/]|$)/i.test(doc.title || '')) return null;
+  if (isPhrasebook(page) || isTravelTopic(page)) return null;
   const card = libraryCard(pageid, doc, props, 'how', `${LANG}.wikivoyage.org`);
   const styles = card ? tripStyles(doc, facts.get(doc.wikibase_item), LANG) : [];
   return card && styles.length ? {...card, styles} : card;
@@ -608,7 +616,7 @@ export async function buildLibrary({lines, props, dailyTotal, levels, reach = ne
     stats.places = index.places; stats.placeKeys = index.keys;
   }
   if (files > MAX_FILES || bytes > MAX_BYTES) throw Error(`Build too large for the upload limits (${files} files, ${(bytes / 1e9).toFixed(2)} GB), keeping the current library.\nAll sets: ${report}`);
-  const manifest = {v: 1, build, builtAt: new Date().toISOString(), base: build + '/', shardSize: SHARD_SIZE, source, sets, ...(places ? {places} : {}), ...(guides.size ? {tripStyles: TRIP_STYLES_VERSION} : {})};
+  const manifest = {v: 1, build, builtAt: new Date().toISOString(), base: build + '/', shardSize: SHARD_SIZE, source, sets, ...(places ? {places} : {}), ...(guides.size ? {tripStyles: TRIP_STYLES_VERSION, guideRules: GUIDE_RULES} : {})};
   await fsp.writeFile(path.join(outDir, 'current.json'), zlib.gzipSync(JSON.stringify(manifest) + '\n'));
   return {manifest, ...stats, files, bytes, counts: buckets.counts};
 }

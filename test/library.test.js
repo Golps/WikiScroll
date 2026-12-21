@@ -6,7 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {spawnSync} from 'node:child_process';
 import crypto from 'node:crypto';
-import {readLocalFiles,trustedUploads,thumbURL,sqlRows,readTable,readPageProps,readLinkTargets,readCategoryLinks,readPages,topicCategories,cirrusReader,libraryCard,voyageCard,guideBanner,guidePhotoGaps,fillGuidePhoto,cardNeeds,cardSets,dailyViews,vitalLevels,buildLibrary,packSet,averageDailyViews,emptyProps,shorten,SETS,TOPICS,HELP,SHARD_SIZE,MINIMUM,MAX_FILES,MAX_BYTES,SLICE_CAP,BODY_CHARS,translateTitles,localRoots,placeIndex,placeHash,PLACE_CAP,PLACE_STYLE_CAP,voyageItems} from '../scripts/build-library.mjs';
+import {readLocalFiles,trustedUploads,thumbURL,sqlRows,readTable,readPageProps,readLinkTargets,readCategoryLinks,readPages,topicCategories,cirrusReader,libraryCard,voyageCard,guideBanner,guidePhotoGaps,fillGuidePhoto,cardNeeds,cardSets,dailyViews,vitalLevels,buildLibrary,packSet,averageDailyViews,emptyProps,shorten,SETS,TOPICS,HELP,SHARD_SIZE,MINIMUM,MAX_FILES,MAX_BYTES,SLICE_CAP,BODY_CHARS,translateTitles,localRoots,placeIndex,placeHash,PLACE_CAP,PLACE_STYLE_CAP,voyageItems,GUIDE_RULES} from '../scripts/build-library.mjs';
 import {LIMITS} from '../scripts/r2-guards.mjs';
 import {roots,bands} from '../worker/topics.js';
 import {availableHelpTypes} from '../worker/needs.js';
@@ -134,7 +134,7 @@ test('a guide banner comes from its pagebanner template, never a default or cont
 
 test('guides without a lead photo take their banner, else the Wikipedia photo of the same place',async()=>{
  const guide=text.slice(0,60),doc=(title,extra)=>({namespace:0,title,opening_text:guide,...extra});
- const docs={1:doc('Harbour',{source_text:'{{pagebanner|Harbour banner.jpg}}',wikibase_item:'Q1'}),2:doc('Hill town',{wikibase_item:'Q2'}),3:doc('Lake',{wikibase_item:'Q3'}),4:doc('Old Town',{wikibase_item:'Q4'})};
+ const docs={1:doc('Harbour',{source_text:'{{pagebanner|Harbour banner.jpg}}\n'+guide,wikibase_item:'Q1'}),2:doc('Hill town',{wikibase_item:'Q2'}),3:doc('Lake',{wikibase_item:'Q3'}),4:doc('Old Town',{wikibase_item:'Q4'})};
  const p=props();p.free.set(4,'Old Town square.jpg');
  const voyage={props:p,lines:Object.entries(docs).flatMap(([id,d])=>[JSON.stringify({index:{_id:id}}),JSON.stringify(d)])};
  const gaps=await guidePhotoGaps(voyage);
@@ -154,7 +154,20 @@ test('travel guides skip phrasebooks and travel topics and need no image',()=>{
  assert.equal(voyageCard(4,{namespace:0,title:'Lithuanian phrasebook',opening_text:guide},p),null);
  assert.equal(voyageCard(4,{namespace:0,title:'Kalba',category:['Phrasebooks'],opening_text:guide},p),null);
  assert.equal(voyageCard(4,{namespace:0,title:'Travel topics',opening_text:guide},p),null);
+ assert.equal(voyageCard(4,{namespace:0,title:'Культурное наследие России/Чувашия/Чебоксары',opening_text:guide},p),null,'a table of monuments is no guide');
+ assert.equal(voyageCard(4,{namespace:0,title:'Burgos',opening_text:guide,source_text:'{{pagebanner}}\n{{wikificar|ciudad}}\n\n== Llegar =='},p),null,'a page with only a notice above its first heading is no guide');
  p.free.set(5,'Old Town.jpg');assert.match(voyageCard(5,{namespace:0,title:'Old Town',opening_text:guide},p).img,/wikipedia\/commons/);
+});
+
+test('a card opens with the article itself, and a short introduction is kept only where the dump’s own was long enough',()=>{
+ const p=props(),notice='Cet article est une ébauche concernant un lac. Vous pouvez partager vos connaissances. ';
+ const card=(title,opening_text,source_text,make=libraryCard)=>make(9,{namespace:0,title,opening_text,source_text},p);
+ assert.equal(card('Lake Example',notice+text,`{{Ébauche|lac}}\n'''Lake Example''' ${text.slice(13)}`).body,text.trim());
+ assert.equal(card('Lake Example',notice+'Lake Example est un lac.',"{{Ébauche|lac}}\n'''Lake Example''' est un [[lac]]."),null,'the notice no longer makes up the length');
+ const star='浜辺美波（はまべ みなみ、2000年8月29日 - ）は、日本の女優。石川県出身。東宝芸能所属。';
+ assert.equal(card('浜辺美波','この記事は存命人物の記事です。検証可能性を満たすために出典の追加をお願いしています。'.repeat(2)+star,"{{存命人物}}\n'''浜辺美波'''（はまべ みなみ、[[2000年]][[8月29日]] - ）は、日本の[[女優]]。[[石川県]]出身。[[東宝芸能]]所属。").body,star,'Japanese says as much in half the characters');
+ assert.equal(card('浜辺美波',star,`'''${star}'''`),null,'an article that was too short stays out');
+ assert.equal(card('Oslo','Disambiguazione – Per toponimi di identico nome, vedi Oslo (disambigua). Oslo è la capitale della Norvegia.',"{{Avviso|Per toponimi di identico nome, vedi [[Oslo (disambigua)]].}}\n'''Oslo''' è la capitale della [[Norvegia]].",voyageCard).body,'Oslo è la capitale della Norvegia.');
 });
 
 test('the set list covers every feed the site offers',()=>{
@@ -174,7 +187,7 @@ test('a full build shuffles every card into exactly one shard per set and writes
  lines.push(JSON.stringify({index:{_id:'99999'}}),JSON.stringify({namespace:0,title:'Unknown',opening_text:text}));p.free.set(99999,'U.jpg');
  // Town 0 has its own banner, Town 1 shares a Wikidata item with Wikipedia's article 7,
  // Town 2 has only a default banner and no match, so it stays without a photo.
- const guideExtras={0:{source_text:'{{pagebanner|Town 0 banner.jpg|caption=Harbour}}',wikibase_item:'Q99'},1:{wikibase_item:'Q7'},2:{source_text:'{{pagebanner|Pagebanner default.jpg}}',wikibase_item:'Q404'}};
+ const guideExtras={0:{source_text:'{{pagebanner|Town 0 banner.jpg|caption=Harbour}}\n'+text,wikibase_item:'Q99'},1:{wikibase_item:'Q7'},2:{source_text:'{{pagebanner|Pagebanner default.jpg}}\n'+text,wikibase_item:'Q404'}};
  const voyage={props:props(),lines:Array.from({length:150},(_,i)=>[JSON.stringify({index:{_id:String(i+1)}}),JSON.stringify({namespace:0,title:'Town '+i,opening_text:text,...guideExtras[i],...(i===3?{wikibase_item:'Q3'}:{})})]).flat(),facts:new Map([['Q3',{kinds:['island']}]])};
  const level3=Array.from({length:550},(_,i)=>`Vital ${i+1}`),level4=Array.from({length:600},(_,i)=>`Vital ${i+1}`);
  const minimum={...MINIMUM};for(const set of Object.keys(MINIMUM))MINIMUM[set]=1;
@@ -204,7 +217,7 @@ test('a full build shuffles every card into exactly one shard per set and writes
   assert.equal(manifest.sets['wiki-en-1'],5,'550 Level 3 cards make five full shards');
   assert.ok(!seen['wiki-en-2'].has('w1'),'Level 3 articles are Popular, not Known');
   assert.ok(manifest.sets['topic-en-geo-1']>0&&manifest.sets['help-en-detail-4']>0,'topic and Help sets are built');assert.equal(manifest.sets['how-en'],1);
-  assert.equal(manifest.tripStyles,2);assert.equal(manifest.sets['how-en-island'],1);assert.equal(manifest.sets['how-en-city'],0);
+  assert.equal(manifest.tripStyles,2);assert.equal(manifest.guideRules,GUIDE_RULES);assert.equal(manifest.sets['how-en-island'],1);assert.equal(manifest.sets['how-en-city'],0);
   assert.deepEqual(JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(out,'20261025','how-en-island','0.json')))).map(c=>[c.title,c.styles]),[['Town 3',['island']]],'a style set holds only its own guides');
   const order=[...seen['wiki-en-3']].map(id=>Number(id.slice(1)));
   assert.ok(order.some((id,i)=>i&&id<order[i-1]),'cards are shuffled, not in dump order');
@@ -381,6 +394,16 @@ test('a build much smaller than the live library is not published', async () => 
   const hindi = {sets: {'wiki-hi-3': 900, 'wiki-hi-4': 620, 'wiki-hi-5': 117}};
   assert.deepEqual(shrunk(hindi, {sets: {...hindi.sets, 'wiki-hi-5': 24}}), [], 'a smaller Obscure set alone passes');
   assert.match(shrunk(hindi, {sets: {'wiki-hi-3': 300, 'wiki-hi-4': 200, 'wiki-hi-5': 117}})[0], /^The library has /, 'a partial dump is still caught');
+  // Articles change depth with that week's readership (Dutch Space, 21 December
+  // 2026), so a topic or Help type is compared over all its depths.
+  const dutch = {sets: {'topic-nl-space-3': 20, 'topic-nl-space-4': 55, 'topic-nl-space-5': 60, 'help-nl-sources-4': 90, 'help-nl-sources-5': 40, 'topic-nl-space-help-sources-4': 30, 'topic-nl-space-help-sources-5': 30}};
+  assert.deepEqual(shrunk(dutch, {sets: {'topic-nl-space-3': 28, 'topic-nl-space-4': 25, 'topic-nl-space-5': 80, 'help-nl-sources-4': 50, 'help-nl-sources-5': 78, 'topic-nl-space-help-sources-4': 18, 'topic-nl-space-help-sources-5': 41}}), [], 'articles that only changed depth pass');
+  assert.deepEqual(shrunk(dutch, {sets: {...dutch.sets, 'topic-nl-space-3': 0, 'topic-nl-space-4': 25}}).map(reason => reason.split(' has')[0]), ['topic-nl-space'], 'a topic that lost articles is caught');
+  assert.match(shrunk(dutch, {sets: {...dutch.sets, 'topic-nl-space-help-sources-4': 5, 'topic-nl-space-help-sources-5': 5}})[0], /^topic-nl-space-help-sources has 17% /);
+  // Guides picked by other rules can't be compared; the next build can.
+  const russian = {sets: {'wiki-ru-3': 900, 'how-ru': 63}};
+  assert.deepEqual(shrunk(russian, {guideRules: 2, sets: {'wiki-ru-3': 900, 'how-ru': 27}}), []);
+  assert.match(shrunk({guideRules: 2, sets: russian.sets}, {guideRules: 2, sets: {'wiki-ru-3': 900, 'how-ru': 27}})[0], /^how-ru has 43% /);
   assert.equal(shrunk(live, null).length, 1);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'library-size-'));
   const write = (name, value, gzip) => { const file = path.join(dir, name); fs.writeFileSync(file, gzip ? zlib.gzipSync(JSON.stringify(value)) : JSON.stringify(value)); return file; };

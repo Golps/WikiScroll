@@ -513,7 +513,7 @@ function renderWeekHeatmap(containerId) {
     const date=new Date(monday);date.setDate(monday.getDate()+i);
     const key=todayKey(date),count=wk[key]||0;
     const level=count===0?'':count<=3?'lvl-1':count<=8?'lvl-2':count<=20?'lvl-3':'lvl-4';
-    const description=`${date.toLocaleDateString(curLang,{weekday:'long',month:'short',day:'numeric'})}: ${count} articles`;
+    const description=`${date.toLocaleDateString(curLang,{weekday:'long',month:'short',day:'numeric'})}: ${count} ${count===1?'article':'articles'}`;
     return `<div class="week-day${key>todayStr?' future':''}" data-date="${key}" title="${description}">
       <div ${key===todayStr?'aria-current="date"':''} class="week-day-cell ${level}${key===todayStr?' today':''}" role="img" aria-label="${description}"></div>
       <div class="week-day-lbl">${curLang==='en'?label:date.toLocaleDateString(curLang,{weekday:'narrow'})}</div><div class="week-day-cnt">${count||'&nbsp;'}</div>
@@ -4498,6 +4498,7 @@ async function openMap(article) {
 function closeMap() {
   mapRequest++;
   document.getElementById('mapOverlay').classList.remove('open');
+  document.getElementById('feed').focus();
 }
 document.getElementById('mapClose').addEventListener('click', closeMap);
 document.getElementById('mapOverlay').addEventListener('click', ev => {

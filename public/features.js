@@ -222,7 +222,7 @@ if(importCode){
  const data=await response.json();
  const dlg=cloneUiTemplate('collectionImportTemplate');
  const heading=dlg.querySelector('h2');heading.textContent='Save “'+data.name+'”?';
- const note=dlg.querySelector('.collection-import-note');note.textContent=`Add ${data.items.length} articles to a new collection on this device.`;
+ const note=dlg.querySelector('.collection-import-note');note.textContent=data.items.length===1?'Add 1 article to a new collection on this device.':`Add ${data.items.length} articles to a new collection on this device.`;
  const save=dlg.querySelector('.feature-action'),cancel=dlg.querySelector('.source-close');
  save.onclick=()=>{if(saveImportedCollection(data))dlg.close();};
  cancel.onclick=()=>dlg.close();dlg.addEventListener('keydown',e=>e.stopPropagation());dlg.addEventListener('close',()=>setTimeout(()=>dlg.remove(),400));document.body.append(dlg);dlg.showModal();

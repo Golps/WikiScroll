@@ -29,8 +29,9 @@
     let key = source.trim(), prefix = '', suffix = '';
     if (!key) return source;
     for (const brand of ['Wikipedia · ','Wikivoyage · ']) if (key.startsWith(brand)) { prefix=brand; key=key.slice(brand.length); break; }
-    const count=key.match(/^(.*?\d+) articles$/);
-    if(count)return leading+count[1]+' '+words.Articles+trailing;
+    // "Monday, Dec 21: 5 articles". The label comes first, so no language has to inflect it.
+    const count=key.match(/^(.*?)(?:: )?(\d+) articles?$/);
+    if(count)return leading+(count[1]&&count[1]+' · ')+words.Articles+': '+count[2]+trailing;
     const depth=key.match(/^Depth: (.+)$/);
     if(depth)return words['Article Depth']+': '+(words[depth[1]]||depth[1]);
     // Preserve icon glyphs, keyboard decorations and numeric counters around UI labels.

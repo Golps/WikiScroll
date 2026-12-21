@@ -36,6 +36,13 @@ async function withWikimedia(source,run){
  try{return await run((path,code=encode(shared))=>collectionResponse(new Request('https://wikiscroll.com'+path+'?c='+code),ctx,env),async()=>{await Promise.all(tasks);});}
  finally{globalThis.fetch=oldFetch;globalThis.caches=oldCaches;}
 }
+test('a collection of one article is worded as one',async()=>{
+ await withWikimedia(wikimedia({11:page(11,'Alder')}),async(get,settle)=>{
+  const response=await get('/collection',encode({...shared,items:shared.items.slice(0,1)}));await settle();
+  const html=await response.text();
+  assert.match(html,/content="1 article to explore: Alder\."/);assert.match(html,/a collection of 1 article on WikiScroll/);assert.match(html,/<small>1 DISCOVERY<\/small>/);
+ });
+});
 test('a collection with a deleted article shows the rest and says one is missing',async()=>{
  const source=wikimedia({11:page(11,'Alder'),33:page(33,'Cedar')});
  await withWikimedia(source,async(get,settle)=>{

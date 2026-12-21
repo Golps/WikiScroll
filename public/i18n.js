@@ -21,7 +21,7 @@
   // A topic name in a message is shown in the reader's language. "History"
   // alone is the reading history, so the topic has its own entry.
   const topicName = (name, words) => (name === 'History' ? words['Topic history'] : words[name]) || name;
-  const aliases = {'Article depth':'Article Depth','Reading history':'History','Explore on Map':'Map','New collection name':'New collection name…','Ambient Mode':'Ambient','SKIP':'Skip','Close settings':'Settings','Close saved articles':'Saved Articles','Close history':'History','Close map':'Map','Close ambient mode':'Ambient','Close source guide':'Close','Toggle swipe gestures':'Swipe Gestures','Toggle light mode':'Light Mode','Toggle keyboard hints':'Show Keyboard Hints','About Wikipedia and Wikivoyage':'About'};
+  const aliases = {'Article depth':'Article Depth','Reading history':'History','Explore on Map':'Map','New collection name':'New collection name…','Ambient Mode':'Ambient','SKIP':'Skip','Close settings':'Close','Close saved articles':'Close','Close history':'Close','Close map':'Close','Close ambient mode':'Close','Close source guide':'Close','Toggle swipe gestures':'Swipe Gestures','Toggle light mode':'Light Mode','Toggle keyboard hints':'Show Keyboard Hints','About Wikipedia and Wikivoyage':'About'};
   function translate(source, lang = language) {
     const words = dictionaries[lang];
     if (!words) return source;

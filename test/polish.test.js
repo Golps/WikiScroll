@@ -77,8 +77,8 @@ test('beside a picture the first-visit hint sits on the picture, clear of the la
 test('failed map lookup clears the old destination and keeps the failure visible',async()=>{
  const overlay={classList:classes()},loading={classList:classes(),querySelector:()=>label},label={textContent:''};let removed=false,view;
  const map={setView:(coords,zoom)=>{view={coords,zoom};return map},invalidateSize(){}};
- const c=vm.createContext({mapRequest:0,mapMarker:{remove(){removed=true}},mapInstance:map,closeAllPanels(){},closeBurger(){},ensureMapLibrary:async()=>{},geocodePlace:async()=>null,setTimeout:f=>{f();return 1},console,document:{getElementById:id=>id==='mapOverlay'?overlay:id==='mapLoading'?loading:{},body:{classList:classes()}}});
- vm.runInContext(app.slice(app.indexOf('async function openMap'),app.indexOf('function closeMap')),c);
+ const c=vm.createContext({mapRequest:0,mapMarker:{remove(){removed=true}},mapInstance:map,mapTiles:{setUrl(){}},cartoTileURL:()=>'',closeAllPanels(){},closeBurger(){},ensureMapLibrary:async()=>{},geocodePlace:async()=>null,setTimeout:f=>{f();return 1},console,document:{getElementById:id=>id==='mapOverlay'?overlay:id==='mapLoading'?loading:{},body:{classList:classes()}}});
+ vm.runInContext(app.slice(app.indexOf('function showMap('),app.indexOf('function closeMap')),c);
  await c.openMap({title:'Unresolvable destination',url:'https://en.wikivoyage.org'});
  assert.ok(removed);assert.equal(c.mapMarker,null);assert.deepEqual(Array.from(view.coords),[20,0]);assert.equal(view.zoom,2);assert.match(label.textContent,/Could not locate/);assert.equal(loading.classList.contains('hidden'),false);
 });

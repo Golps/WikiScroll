@@ -23,9 +23,12 @@
   .panel>.acts>.act.cta{grid-column:1/-1}.panel>.acts>.act{min-height:44px;padding:9px 12px}
   .kb-bar{display:none}
 }
+/* The desktop panel on a touch tablet explains gestures, not keys. */
+@media not all and (pointer:coarse){.for-touch{display:none!important}}
 @media (pointer:coarse) and (min-width:768px){
   .pill,body.light .pill,.lopt,.topic-chip,.btopic{min-height:44px}
   .kb-bar{display:none}
+  .for-keys{display:none!important}
   .panel>.acts>.act{min-height:48px}
 }
 @media (min-width:768px) and (max-width:1100px){
@@ -38,6 +41,7 @@
 .sp-about-logo,body .sp-about-logo,body.how .sp-about-logo,body.light .sp-about-logo{width:180px;height:38px;margin:0 auto 16px;display:block}
 @media(max-width:767px){.logo,body.light .logo,body.how .logo{width:min(192px,calc(100vw - 128px));height:40px}}
 .rtl-ui .meta-row,.rtl-ui .mobile-settings-heading{direction:rtl;text-align:right}.rtl-ui .act{direction:rtl}.rtl-ui .brand{direction:ltr}
+.rtl-ui :is(.act.cta,.li-btn[data-read],.history-read) .atlas-icon{transform:scaleX(-1)}
 
 /* Preserve the media geometry and map action when a remote image fails. */
 .art-media-fallback{display:none}.art-media.image-unavailable>.art-backdrop{display:none}.art-media.image-unavailable>.art-media-fallback{position:absolute;inset:0;display:grid;place-items:center;background:var(--surface-alt);color:var(--muted)}.art-media-fallback svg{width:76px;height:76px;opacity:.38}
@@ -80,7 +84,7 @@ button.hi{display:block;width:100%;font:inherit;color:inherit;text-align:start;c
 .history-action{min-height:40px;padding:8px 13px;border-radius:10px;font:600 12px/1 var(--sans)}
 .history-action:hover,.sp-history-action:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent),transparent 86%)}
 .history-action:active,.sp-history-action:active{transform:scale(.98)}
-.sp-history-action{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;padding:14px 15px;border-radius:12px;text-align:left;cursor:pointer}
+.sp-history-action{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;padding:14px 15px;border-radius:12px;text-align:start;cursor:pointer}
 .sp-history-action .sp-row-label>span:last-child{display:flex;flex-direction:column;gap:4px}
 .sp-history-action strong{font:600 14px/1.2 var(--sans)}
 .sp-history-action small{color:var(--muted);font:400 11px/1.35 var(--sans)}
@@ -164,6 +168,7 @@ button.hi{display:block;width:100%;font:inherit;color:inherit;text-align:start;c
 #likedList .li-btn[data-collect]{font-size:10px}
 #deleteCollBtn{min-height:44px;padding:10px 18px!important;border:1px solid color-mix(in srgb,#e87070,transparent 50%)!important;background:color-mix(in srgb,#e87070,transparent 94%)!important;border-radius:12px!important;font:500 13px/1.4 var(--sans);margin-top:12px}
 .collection-dialog{width:min(460px,calc(100vw - 32px));box-sizing:border-box;border-radius:18px;padding:26px;max-height:85dvh;overflow:auto;overflow-wrap:anywhere}
+.collection-dialog form{text-align:start}
 .collection-dialog h2{margin:0 0 14px;font:600 22px/1.3 var(--sans)}
 .collection-dialog p{margin:0 0 20px;color:var(--muted);line-height:1.5}
 .collection-dialog-actions{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:22px}

@@ -2282,8 +2282,12 @@ body.light .hi-body, .light .hi-time {
   display: flex;
 }
 
+/* Each name is centred under its dot and wraps before it reaches the next one. */
 .depth-step span {
-  white-space: nowrap;
+  hyphens: auto;
+  text-align: center;
+  width: max-content;
+  max-width: min(76px, 19vw);
 }
 
 .depth-step .ds-dot {

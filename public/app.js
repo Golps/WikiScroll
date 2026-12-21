@@ -2351,7 +2351,7 @@ function renderLikedList(opening = false) {
       <div class="li-acts">
         <button class="li-btn" data-read="${esc(a.url)}">${atlasIcon.arrow}<span>Read</span></button>
         <button class="li-btn" data-share-url="${esc(a.url)}" data-share-title="${esc(a.title)}" data-share-id="${esc(a.id)}">${atlasIcon.share}<span>Share</span></button>
-        <button class="li-btn" data-collect="${esc(a.id)}" aria-label="Save to collection">${atlasIcon.bookmark}<span>Collect</span></button>
+        <button class="li-btn" data-collect="${esc(a.id)}" title="Save to collection">${atlasIcon.bookmark}<span>Collect</span></button>
         <button class="li-btn" ${activeCollection !== null ? `data-uncollect="${esc(a.id)}" aria-label="Remove from this collection" title="Remove from this collection"` : `data-unlike="${esc(a.id)}"`}><svg class="atlas-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><span>Remove</span></button>
       </div>
     </div>`;
@@ -4320,6 +4320,7 @@ function cartoTileURL(isDark,key=CARTO_BASEMAP_KEY) {
   return 'https://{s}.basemaps.cartocdn.com/rastertiles/'+style+'/{z}/{x}/{y}{r}.png?key='+encodeURIComponent(key);
 }
 let mapInstance = null;
+let mapTiles = null;
 let mapMarker = null;
 let mapRequest = 0;
 let mapUserMoved = false;
@@ -4377,6 +4378,21 @@ function ensureMapLibrary(){
   return mapLibraryPromise;
 }
 
+// The map is built once and reused. Its tiles follow the theme each time it opens.
+function showMap(canvas, center, zoom) {
+  const tiles = cartoTileURL(!document.body.classList.contains('light'));
+  if (mapInstance) {
+    mapTiles.setUrl(tiles);
+    mapInstance.setView(center, zoom, { animate: false });
+    return;
+  }
+  mapInstance = L.map(canvas, { zoomControl: false, attributionControl: true, scrollWheelZoom: true, zoomSnap: 1, wheelPxPerZoomLevel: 120 }).setView(center, zoom);
+  mapTiles = L.tileLayer(tiles, {
+    detectRetina:true, maxZoom: 19, subdomains: 'abcd', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  }).addTo(mapInstance);
+  L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
+}
+
 async function openMap(article) {
   const request=++mapRequest;
   if (mapMarker) { mapMarker.remove(); mapMarker = null; }
@@ -4409,18 +4425,10 @@ async function openMap(article) {
   if(request!==mapRequest||!overlay.classList.contains('open'))return;
   if (!geo) {
     loading.querySelector('.map-loading-text').textContent = 'Could not locate this place';
-    // Keep the failure visible and never show the previous destination as this place.
-    if (mapInstance) mapInstance.setView([20, 0], 2, {animate:false});
-    // Still show a world view
+    // Keep the failure visible over a world view, and never show the previous
+    // destination as this place.
     try {
-      if (!mapInstance) {
-        mapInstance = L.map(canvas, { zoomControl: false, attributionControl: true, scrollWheelZoom: true, zoomSnap: 1, wheelPxPerZoomLevel: 120 }).setView([20, 0], 2);
-        const isDark = !document.body.classList.contains('light');
-        L.tileLayer(cartoTileURL(isDark), {
-          detectRetina:true, maxZoom: 19, subdomains: 'abcd', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-        }).addTo(mapInstance);
-        L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
-      }
+      showMap(canvas, [20, 0], 2);
       setTimeout(() => mapInstance.invalidateSize(), 200);
       setTimeout(() => mapInstance.invalidateSize(), 500);
     } catch (e) { console.warn('Map init failed:', e); }
@@ -4430,14 +4438,7 @@ async function openMap(article) {
   loading.classList.add('hidden');
 
   try {
-    if (!mapInstance) {
-      mapInstance = L.map(canvas, { zoomControl: false, attributionControl: true, scrollWheelZoom: true, zoomSnap: 1, wheelPxPerZoomLevel: 120 }).setView([geo.lat, geo.lng], 5);
-      const isDark = !document.body.classList.contains('light');
-      L.tileLayer(cartoTileURL(isDark), {
-        detectRetina:true, maxZoom: 19, subdomains: 'abcd', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-      }).addTo(mapInstance);
-      L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
-    }
+    showMap(canvas, [geo.lat, geo.lng], 5);
     mapUserMoved = false;
     mapInstance.invalidateSize({ pan: false });
     mapInstance.setView([geo.lat, geo.lng], 5, { animate: false });

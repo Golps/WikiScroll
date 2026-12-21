@@ -180,7 +180,7 @@ function installTravelFilters(){
  info.onclick=()=>{help.hidden=!help.hidden;info.setAttribute('aria-expanded',String(!help.hidden));};
  form.querySelector('.travel-style-pick').onclick=()=>openTripStyles(form);
  form.onsubmit=e=>{e.preventDefault();if(!validateTravelForm(form.elements.place))return;travelFilters={place:form.elements.place.value.trim(),style:tripStyle(form.elements.style.value)};lsSet('ws_travel_filters',travelFilters);syncTravel();changeFeedThenClose(()=>{if(curMode!=='how')setMode('how');else resetFeed();});};
- form.querySelector('.travel-clear').onclick=()=>{travelFilters={place:'',style:''};lsSet('ws_travel_filters',travelFilters);syncTravel();if(curMode==='how')changeFeedThenClose(resetFeed);};
+ form.querySelector('.travel-clear').onclick=()=>{const filtered=travelFilters.place||travelFilters.style;travelFilters={place:'',style:''};lsSet('ws_travel_filters',travelFilters);syncTravel();if(filtered&&curMode==='how')changeFeedThenClose(resetFeed);};
  });
  syncTravel();
 }

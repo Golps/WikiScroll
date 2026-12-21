@@ -159,7 +159,7 @@ test('startup explains an upstream failure during cooldown while preserving auto
    document:{getElementById:()=>({remove(){removed++;}})},
    startStartupFallback:async()=>{},fillQueue:async()=>{},ensureFeedAhead(){},warmStarterPool(){},
    showError(){errors++;},scheduleRefill(){retries++;}});
-  vm.runInContext(`let fillGeneration=1,articles=[],curMode='${mode}',workerCooldownUntil=Date.now()+180000;${boot}`,c);
+  vm.runInContext(`let fillGeneration=1,articles=[],supplyUnreachable=false,curMode='${mode}',workerCooldownUntil=Date.now()+180000;${boot}`,c);
   await c.boot();
   assert.equal(removed,1,mode+' stops the indefinite spinner');
   assert.equal(errors,1,mode+' explains why no cards arrived');
@@ -175,6 +175,6 @@ test('a startup response from an old feed cannot replace the new feed with an er
   document:{getElementById(){throw Error('Old startup must not remove the new spinner');}},
   startStartupFallback:async()=>{},fillQueue:()=>pending,warmStarterPool(){},ensureFeedAhead(){throw Error('Stale response');},
   showError(){errors++;},scheduleRefill(){throw Error('Stale retry');}});
- vm.runInContext(`let fillGeneration=1,articles=[],workerCooldownUntil=Date.now()+180000;${boot}`,c);
+ vm.runInContext(`let fillGeneration=1,articles=[],supplyUnreachable=false,workerCooldownUntil=Date.now()+180000;${boot}`,c);
  const first=c.boot();vm.runInContext('fillGeneration++',c);resolve();await first;assert.equal(errors,0);
 });

@@ -1,7 +1,7 @@
 name: Text sample (temporary)
 # One-off, read-only: samples article introductions from the public search dumps
 # next to the live introductions, to check how library cards should start. It
-# uses no secrets and writes nothing outside its own artifact. Not for merging.
+# uses no secrets and prints the sample to its own log. Not for merging.
 on:
   push:
     branches: ['claude/project-thread-9swwpz']
@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 8
       matrix:
         lang: [fr, it, en, pt, de, es, ko, zh, ja, ru, nl, pl, he, ar, hi]
     env:
@@ -31,7 +31,7 @@ jobs:
           import fs from 'node:fs';
           import zlib from 'node:zlib';
           import readline from 'node:readline';
-          const [,, project, outFile, maxDocs = '80000', nRandom = '320', nTop = '200'] = process.argv;
+          const [,, project, outFile, maxDocs = '60000', nRandom = '320', nTop = '200'] = process.argv;
           const lang = process.env.LANG_CODE, host = `${lang}.${project}.org`, UA = process.env.UA;
           const random = [], top = [], brackets = new Map(), starts = new Map();
           let id = null, seen = 0, withSource = 0, lines = 0;
@@ -60,13 +60,13 @@ jobs:
           let answered = 0;
           for (let i = 0; i < list.length; i += 20) {
             const batch = list.slice(i, i + 20), q = new URLSearchParams({action: 'query', format: 'json', formatversion: '2', prop: 'extracts', exintro: '1', explaintext: '1', exlimit: '20', pageids: batch.map(d => d.id).join('|'), maxlag: '5'});
-            for (let attempt = 0; attempt < 4; attempt++) {
+            for (let attempt = 0; attempt < 3; attempt++) {
               try {
                 const r = await fetch(`https://${host}/w/api.php?${q}`, {headers: {'User-Agent': UA}, signal: AbortSignal.timeout(30000)});
                 if (r.ok) { const j = await r.json(); if (j.query) { for (const p of j.query.pages) if (docs.has(p.pageid)) { docs.get(p.pageid).extract = String(p.extract ?? '').slice(0, 1500); answered++; } break; } }
                 else console.log('extracts', r.status);
               } catch (e) { console.log('extracts', e.message); }
-              await wait(3000 * (attempt + 1));
+              await wait(2500 * (attempt + 1));
             }
             await wait(700);
           }
@@ -93,8 +93,8 @@ jobs:
             done
           done
           ls -la "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: text-sample-${{ matrix.lang }}
-          path: ${{ runner.temp }}/out/*.json.gz
-          retention-days: 3
+      - name: Print the sample
+        run: |
+          for file in "$RUNNER_TEMP"/out/*.json.gz; do
+            echo "BEGIN $(basename "$file")"; base64 -w 4000 "$file"; echo "END $(basename "$file")"
+          done

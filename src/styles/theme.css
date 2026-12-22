@@ -929,6 +929,9 @@ body.light, body.light.how {
   letter-spacing: 0;
   text-transform: none;
   transform: none;
+  /* It fades with every move of the finger. On a layer of its own that
+     doesn't repaint the article each time. */
+  will-change: opacity;
 }
 
 .card > .like-ind {
@@ -946,16 +949,22 @@ body.light, body.light.how {
   background: color-mix(in srgb, var(--swipe-tone) 10%, var(--paper)) !important;
 }
 
-/* The article coming up behind a sideways drag stays dimmed until the swipe
-   commits, so its text does not compete with the Save/Skip panel. Opacity
-   only: no blur or repaint while it moves. */
-.card > .panel {
-  transition: opacity .3s ease-out;
+/* Everything a swipe moves or fades has its layer beforehand, and nothing
+   changes how an article is clipped, so a swipe starts without repainting.
+   The Save/Skip panels beside it are outside the feed until it moves. */
+.feed.touch-pages > .card[data-id] {
+  overflow: visible;
 }
 
-.card.incoming > .panel {
-  opacity: .18;
-  transition: opacity .12s ease-out;
+/* Dims the next article behind a sideways drag. The pager sets its opacity. */
+.card > .veil {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: var(--paper);
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity;
 }
 
 .swipe-ind .swipe-ico {

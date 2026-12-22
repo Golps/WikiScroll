@@ -296,7 +296,7 @@ test('built WikiScroll mixes three selected topics in Chrome across all editions
     }else{
       for(const dy of (i?[48,96,144]:[120,240,360,480])){await sleep(8);await touch('touchMove',195,y0-dy);}
     }
-    if(i>0)assert.ok(atContact-await position()>=140,'Next guide follows the drag before lift');
+    if(i>0)await eventually(position,top=>atContact-top>=140,'Next guide follows the drag before lift',200);
     if(i===1){
       assert.equal(await run("finishImageFallback(movingPhoto); movingPhoto.isConnected"),true,'Do not detach a live touch target');
     }

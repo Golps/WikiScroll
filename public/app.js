@@ -2972,57 +2972,38 @@ document.getElementById('ambientOverlay').addEventListener('click', ev => {
 document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
 // ── SWIPE GESTURES + LONG PRESS ────────────────────────────────────────────
-// rAF-driven swipe engine, built for native refresh rate (60/120/144fps):
+// How a swipe works, up and down as well as sideways:
 //
-//   DRAG   Pointer events only record dx; ONE rAF loop writes the transform
-//          once per display frame. Zero layout reads in the hot path (the old
-//          per-move curCard() forced full layout every event — that was the
-//          stutter under the finger).
+//   REST     The feed's scroll offset always points at one article: the one
+//            everything settles on (`rest`). It changes once per swipe, at
+//            release. On touch screens nothing else scrolls the feed.
 //
-//   FLIGHT The outgoing card's X and the next card's rise share one easing
-//          curve — the next card rises into place while the old one flies
-//          out, so there is no black gap. Both run as Web Animations on
-//          transforms only, which the compositor plays at the display's full
-//          rate (120 Hz on ProMotion iPhones, where requestAnimationFrame is
-//          held to 60). The feed's scrollTop stays put until landing, then
-//          moves to the next card's exact offset in the same frame the
-//          animations are removed, so re-enabling scroll-snap never causes a
-//          correction jump. The flight starts from your exact drag position
-//          and eases both cards into their final positions together.
+//   MOTION   Everything that moves is drawn on top of that with transforms:
+//            the feed on its way to `rest` (`feedY`), an article pulled aside
+//            and springing back (`aside`), and saved or skipped articles on
+//            their way off the screen (`flights`). Each follows a critically
+//            damped spring, which starts at the finger's own speed and
+//            settles without overshooting.
+//
+//   FINGER   While a finger drags, script draws the motion once per frame. On
+//            release the same springs are baked into Web Animations, which
+//            the compositor plays at the display's full rate (120 Hz on
+//            ProMotion iPhones, where requestAnimationFrame is held to 60)
+//            however busy the page is.
+//
+//   CHAINS   A new swipe can start at any moment and in any direction. What is
+//            still moving carries on under the finger, and one stroke always
+//            moves one article on from the one the feed is heading for.
 (function() {
   const feed = document.getElementById('feed');
   const HAS_TOUCH = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
   const reducedMotion = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
-  let flyLock = false, flightRaf = 0, flightCard = null, flightNext = null, flightAnims = [];
-  let claimLanding = null, remainingRise = null, riseOrigin = 0;
   const EASE_OUT = 'cubic-bezier(.33,1,.68,1)'; // easeOutCubic
-  const animate = (el, frames, options) => typeof el?.animate === 'function' ? el.animate(frames, options) : null;
-  function stopFlightAnims() {
-    for (const anim of flightAnims) anim.cancel();
-    flightAnims = [];
-    if (flightNext) flightNext.style.contentVisibility = '';
-    flightNext = null;
-  }
-
-  // Release velocity — last 5 pointer samples (captures throw speed, not drag average)
-  let velSamples = [];
-  function velReset(x) { velSamples = [{x, t: performance.now()}]; }
-  function velPush(x)  { velSamples.push({x, t: performance.now()}); if (velSamples.length > 5) velSamples.shift(); }
-  function velGet() {
-    if (velSamples.length < 2) return 0;
-    const a = velSamples[0], b = velSamples[velSamples.length-1];
-    const dt = b.t - a.t;
-    return dt > 0 ? (b.x - a.x) / dt : 0; // px/ms, signed
-  }
-
-  const SIDE_FLICK_MIN = 30;
-  function shouldFly(dx, vel) {
-    const absDx = Math.abs(dx), absVel = Math.abs(vel);
-    const sameDir = dx === 0 || vel === 0 || (dx > 0) === (vel > 0);
-    return absDx > 90 || (sameDir && absVel > 0.55 && absDx > SIDE_FLICK_MIN);
-  }
-
-  function curCard() { return getCurrentFeedCard(); }
+  const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
+  const isCard = el => !!el?.classList?.contains('card');
+  const neighbor = (card, direction) => direction > 0 ? card.nextElementSibling : card.previousElementSibling;
+  const pageCards = () => Array.from(feed.querySelectorAll('.card'));
+  const curCard = () => getCurrentFeedCard();
 
   // A swipe save ticks the header count where it is on screen (desktop). On
   // phones the count lives in the menu, so nothing flashes there.
@@ -3040,188 +3021,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     return !!document.querySelector('dialog[open], #spBackdrop.open, #burgerMenu.open, #topicSheet.open, #mapOverlay.open, #ambientOverlay.open, #langDd.open');
   }
 
-  function ind(card, cls) { return card?.querySelector('.'+cls); }
-
-  // A Save/Skip panel is fully shown where letting go completes the swipe
-  // (shouldFly's distance), and never fades in over less than this.
-  const BADGE_FADE_MIN = 60;
-  function setIndicators(card, dx, fadeFrom) {
-    // Start at zero where this drag claimed the horizontal axis, wherever the
-    // finger already was, so the badge never pops in at a partial opacity.
-    const fullAt = Math.max(90, fadeFrom + BADGE_FADE_MIN);
-    const t = Math.min(1, Math.max(0, (Math.abs(dx) - fadeFrom) / (fullAt - fadeFrom)));
-    const p = t * t * (3 - 2 * t);
-    const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
-    const [on, off] = dx > 0 ? [li, si] : [si, li];
-    if (on) { on.style.opacity = p; on.classList.toggle('armed', Math.abs(dx) > 90); }
-    if (off) { off.style.opacity = 0; off.classList.remove('armed'); }
-  }
-
-  // ── DRAG — paint on input, check the scroll position once per frame ──
-  let d = null, retreat = null;
-  function stopRetreat() {
-    retreat?.cancel();
-    retreat = null;
-  }
-  function dragStart(card, touch = false, fadeFrom = 10) {
-    stopRetreat();
-    // A canceled swipe leaves a fade-out transition on both badges.
-    for (const cls of ['like-ind', 'skip-ind']) {
-      const badge = ind(card, cls);
-      if (badge) badge.style.transition = 'none';
-    }
-    d = { ...prepareDrag(card, touch), fadeFrom, raf: 0, live: true };
-    feedMotionLocked = true;
-  }
-  function prepareDrag(card, touch) {
-    const drag = {card, cardTop: feedCardTop(card), dx: 0};
-    // Let the prepared card follow a sideways touch just as the next page
-    // follows a vertical scroll. Only paint a preview, never move the snap point.
-    const next = card.nextElementSibling;
-    if (touch && next?.dataset.id && typeof next.animate === 'function' &&
-        !reducedMotion?.matches && Math.abs(feed.scrollTop - drag.cardTop) <= 1) {
-      drag.next = next;
-      // Keep the next article quiet behind the Save/Skip panel until the
-      // swipe commits; it brightens as it rises in.
-      next.classList.add('incoming');
-      drag.width = feed.clientWidth || window.innerWidth;
-      drag.rise = feedCardTop(next) - drag.cardTop;
-      drag.lift = 0;
-      card.style.zIndex = '2';
-      next.style.contentVisibility = 'visible';
-    }
-    card.style.transition = 'none';
-    card.style.willChange = 'transform';
-    // The Save/Skip panels sit just outside the card's edges, in the gap it
-    // leaves. Let them paint there while the card is moved.
-    unclipCard(card, true);
-    return drag;
-  }
-  function dragFrame() {
-    if (!d || !d.live) return;
-    d.raf = 0;
-    // Cheap mid-drag guard: one scrollTop read, no per-card layout walk
-    if (Math.abs(feed.scrollTop - d.cardTop) > feed.clientHeight * 0.5) {
-      const c = d.card; dragEndInternal();
-      springBack(c);
-    }
-  }
-  // The card follows each touch event as it arrives (a transform write never
-  // forces layout), so the drag isn't held to requestAnimationFrame's rate.
-  function dragMove(dx) {
-    if (!d || !d.live) return;
-    paintDrag(d, dx);
-    setIndicators(d.card, dx, d.fadeFrom);
-    if (!d.raf) d.raf = requestAnimationFrame(dragFrame);
-  }
-  function paintDrag(drag, dx) {
-    drag.dx = dx;
-    // A straight left/right slide, no tilt.
-    drag.card.style.transform = `translate3d(${dx}px,0,0)`;
-    if (drag.next) {
-      drag.lift = Math.min(0.85, Math.abs(dx) / drag.width) * drag.rise;
-      drag.next.style.transform = `translate3d(0,${-drag.lift}px,0)`;
-    }
-  }
-  function dragEndInternal() {
-    if (d?.raf) cancelAnimationFrame(d.raf);
-    if (d) clearDrag(d);
-    d = null;
-    if (!flyLock) feedMotionLocked = false;
-  }
-
-  function clearDrag(drag) {
-    if (drag.next) {
-      drag.card.style.zIndex = '';
-      drag.next.style.transform = '';
-      drag.next.style.contentVisibility = '';
-      drag.next.classList.remove('incoming');
-    }
-    drag.card.style.willChange = '';
-  }
-
-  function springBack(card, drag = null) {
-    if (drag?.lift && drag.next?.isConnected && !reducedMotion?.matches) {
-      // Keep the original card above its neighbour while the preview retracts.
-      const timing = {duration: 200, easing: EASE_OUT};
-      animate(card, [{zIndex: 2}, {zIndex: 2}], timing);
-      retreat = animate(drag.next, [{transform: `translate3d(0,${-drag.lift}px,0)`},
-        {transform: 'none'}], timing);
-    }
-    // Settle straight back, without an overshoot that reads as the card
-    // pushing back against the finger.
-    card.style.transition = `transform .3s ${EASE_OUT}`;
-    card.style.transform = 'translateZ(0)';
-    const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
-    if(li){ li.style.transition='opacity .25s'; li.style.opacity=0; li.classList.remove('armed'); }
-    if(si){ si.style.transition='opacity .25s'; si.style.opacity=0; si.classList.remove('armed'); }
-    setTimeout(() => {
-      if (d?.card === card || lead?.card === card || flightCard === card) return;
-      unclipCard(card, false);
-    }, 450);
-  }
-  // Let the Save/Skip panels paint outside a moving card, or clip it again.
-  // A card the vertical pager keeps rendered stays visible.
-  function unclipCard(card, on) {
-    card.style.overflow = on ? 'visible' : '';
-    if (on) card.style.contentVisibility = 'visible';
-    else if (!primed.includes(card) && !painted.includes(card)) card.style.contentVisibility = '';
-  }
-
-  // The outgoing card stays in history. Never leave invisible full-height
-  // slots behind: users can scroll backward and every snap point has content.
-  function restoreCard(card) {
-    if (!card) return;
-    card.style.transition = 'none';
-    card.style.transform = '';
-    card.style.opacity = '';
-    card.style.visibility = '';
-    card.style.scrollSnapAlign = '';
-    card.style.pointerEvents = '';
-    card.style.willChange = '';
-    card.style.zIndex = '';
-    unclipCard(card, false);
-    for (const cls of ['like-ind', 'skip-ind']) {
-      const indicator = ind(card, cls);
-      if (indicator) { indicator.style.opacity = '0'; indicator.style.transform = ''; indicator.classList.remove('armed'); }
-    }
-  }
-  function releaseFlight(landed) {
-    claimLanding = null;
-    flightRaf = 0;
-    flightCard = null;
-    feed.style.scrollSnapType = '';
-    feed.style.webkitScrollSnapType = '';
-    feed.style.overflowY = '';
-    flyLock = false;
-    feedMotionLocked = false;
-    // A stream of swipe animations can keep the idle scroll timer locked.
-    // Prune only after landing, preserving the visible card and its offset.
-    if (landed) pruneOldCards();
-  }
-  // ── VERTICAL PAGER ──
-  // On touch screens the feed never scrolls natively. The finger and every
-  // glide move the visible articles with a transform; the scroll offset only
-  // changes once, at release, to the destination's exact top. The glide is
-  // a Web Animation on transforms, which the compositor plays at the display's
-  // full rate while the main thread renders and records the new article.
-  //
-  // A new stroke can join a glide at any point. The glide keeps coasting under
-  // the finger until the finger turns back, and a flick in the same direction
-  // always continues to the article after the glide's destination, carrying
-  // whichever is faster: the glide or the finger.
-  const GLIDE_MS = 700, RATE_MIN = 3.8, RATE_MAX = 9, GLIDE_FRAMES = 40;
-  const FLICK_SPEED = .3, FLICK_SAMPLE = 90, AXIS_SLOP = 8, REVERSE_SLOP = 12;
-  const MAX_SPEED = 4, MIN_GLIDE_MS = 340; // px/ms at launch, shortest glide
-  const clock = () => document.timeline?.currentTime ?? performance.now();
-  const pageCards = () => Array.from(feed.querySelectorAll('.card'));
-  const neighbor = (card, direction) => direction > 0 ? card.nextElementSibling : card.previousElementSibling;
-  // r/(1 - e^-r): a glide's launch speed in units of distance / duration.
-  const launchRatio = r => r / (1 - Math.exp(-r));
-  let motion = null, vt = null, painted = [], primed = [];
   // Swipe diagnostics, off by default: open the site with ?debug=swipe to
-  // show a small log of every glide and of anything that ends one early, for
-  // the rest of the tab's visit. ?debug=off turns it off again.
+  // show a small log of every stroke and glide and of anything that ends one
+  // early, for the rest of the tab's visit. ?debug=off turns it off again.
   const swipeDebug = (() => {
     try {
       if (/[?&]debug=swipe\b/.test(location.search)) sessionStorage.setItem('ws_debug_swipe', '1');
@@ -3246,112 +3048,399 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     return log;
   })();
 
-  // Time into a glide on the compositor's clock. An animation the browser
-  // has not started yet (the main thread was busy) still shows its first
-  // frame, held by the inline offset, so it counts as not started.
-  function glideElapsed(m, t) {
-    const anim = m.anims?.[0];
-    if (anim && 'startTime' in anim) return anim.startTime == null ? 0 : Math.max(0, t - anim.startTime);
-    return Math.max(0, t - m.start);
+  // ── SPRINGS ──
+  // Distance still to go, on its way to 0 (px, ms). RATE sets the pace: 90% of
+  // the way in 280 ms and at rest within 700, much like paging on iOS. The
+  // time doesn't depend on the distance.
+  const RATE = .014;
+  function spring(from, speed, rate, at) {
+    if (Math.abs(from) < .5 && Math.abs(speed) < .02) return null;
+    // Tight enough that a hard flick never carries it past its end.
+    if (from * speed < 0) rate = Math.max(rate, -speed / from);
+    const s = {from, speed, rate, at, ms: 4 / rate, left: 0};
+    while (s.ms < 4000 && Math.abs(travelLeft(s, s.ms)) > .5) s.ms += 8;
+    s.left = travelLeft(s, s.ms);
+    return s;
   }
-  function glideShift(m, t) {
-    const elapsed = glideElapsed(m, t);
-    if (elapsed >= m.duration) return 0;
-    return m.shift * (Math.exp(-m.rate * elapsed / m.duration) - m.end) / (1 - m.end);
+  const travelLeft = (s, ms) => (s.from + (s.speed + s.rate * s.from) * ms) * Math.exp(-s.rate * ms);
+  function springAt(s, t) {
+    const ms = s ? Math.max(0, t - s.at) : 0;
+    return !s || ms >= s.ms ? 0 : travelLeft(s, ms) - s.left * ms / s.ms;
   }
-  // Velocity of the visible position (px/ms, positive toward later articles).
-  function glideSpeed(m, t) {
-    const elapsed = glideElapsed(m, t);
-    if (elapsed >= m.duration) return 0;
-    return m.shift * (m.rate / m.duration) * Math.exp(-m.rate * elapsed / m.duration) / (1 - m.end);
+  function springSpeed(s, t) {
+    const ms = s ? t - s.at : -1;
+    if (ms < 0 || ms >= s.ms) return 0;
+    return (s.speed - s.rate * (s.speed + s.rate * s.from) * ms) * Math.exp(-s.rate * ms);
   }
-  function motionPosition(t = clock()) {
-    return motion ? feedCardTop(motion.target) - glideShift(motion, t) : feed.scrollTop;
+  const springEnd = s => s ? s.at + s.ms : -Infinity;
+
+  // ── CLOCKS ──
+  let frame = 0, frameAt = 0, frameGap = 1000 / 60;
+  // When a change made now will reach the screen, on the page's clock. An
+  // event can arrive just before its frame or long before it.
+  function nextFrame() {
+    const now = performance.now(), since = now - frameAt;
+    return since > 4 * frameGap ? now : frameAt + frameGap * Math.max(1, Math.round(since / frameGap));
+  }
+  // The motion has a clock of its own, which stands still until the browser
+  // has started the animations. If the page is busy at release, the glide
+  // waits for it; it never skips ahead to where it should have been.
+  let anims = [], playedFrom = 0, lag = 0;
+  function motionTime(t) {
+    const anim = anims[0];
+    if (anim && 'startTime' in anim) lag = (anim.startTime ?? t) - playedFrom;
+    return t - lag;
   }
 
-  // Every article overlapping either the visible window or the resting
-  // window of `base` moves together by the same offset.
-  function rangeFor(base, from, to) {
-    const height = feed.clientHeight, lo = Math.min(from, to), hi = Math.max(from, to) + height;
+  // ── WHAT MOVES ──
+  let rest = null;    // the article the feed is heading for or resting on; null when nothing moves
+  let feedY = null;   // spring: how far below its place `rest` still is
+  let aside = null;   // {card, next, rise, spring}: an article pulled aside, with the next one rising behind it
+  let flights = [];   // {card, out, x, y, dy, end, anim, fade}: articles leaving the screen on their own
+  let held = null;    // {axis, by, from, heading}: what a finger or the mouse adds
+  let painted = [], primed = [], primedFor = null;
+
+  // Positions are read once per gesture. Nothing above an article is added or
+  // removed while one moves (see pruneOldCards), so they hold until it lands.
+  const tops = new Map();
+  let height = 0, width = 0;
+  function measure() {
+    tops.clear();
+    height = feed.clientHeight;
+    width = feed.clientWidth || window.innerWidth;
+  }
+  function topOf(card) {
+    let top = tops.get(card);
+    if (top === undefined) tops.set(card, top = feedCardTop(card));
+    return top;
+  }
+
+  // The scroll position on screen.
+  function feedAt(t) {
+    const at = topOf(rest) - springAt(feedY, t);
+    if (held?.axis !== 'y') return at;
+    const pulled = at - held.from - held.by;
+    // Past the first article the pull-to-refresh hint takes over; past the
+    // last one the feed resists.
+    const cards = pageCards(), first = topOf(cards[0]), last = topOf(cards[cards.length - 1]);
+    if (pulled < first) return first;
+    return pulled > last ? last + Math.min(height * .25, (pulled - last) * .35) : pulled;
+  }
+  const feedSpeed = t => -springSpeed(feedY, t);
+  // How far `aside` is off to the side, and how far the next article has risen.
+  const asideAt = t => springAt(aside?.spring, t) + (held?.axis === 'x' ? held.from + held.by : 0);
+  const riseAt = t => Math.min(.85, Math.abs(asideAt(t)) / width) * aside.rise;
+
+  const at = (x, y) => `translate3d(${x ? Math.round(x * 100) / 100 + 'px' : 0},${Math.round(y * 100) / 100}px,0)`;
+  function place(card, shift, t) {
+    if (card === aside?.card) return at(asideAt(t), shift);
+    return at(0, card === aside?.next ? shift - riseAt(t) : shift);
+  }
+  const flightOf = card => flights.find(f => f.card === card);
+  function flightAt(f, t) {
+    const x = t < f.x?.at ? f.from + (f.wound - f.from) * (1 - (1 - clamp((t - f.began) / (f.x.at - f.began), 0, 1)) ** 3)
+      : f.out + springAt(f.x, t);
+    return at(x, springAt(f.y, t) + f.dy + topOf(rest) - topOf(f.card));
+  }
+
+  // Every article on screen anywhere between two scroll positions. One that is
+  // leaving on its own is not part of the feed for now.
+  function cardsBetween(low, high) {
     const cards = [];
-    for (let card = base; card; card = card.previousElementSibling) {
-      const top = feedCardTop(card);
-      if (top + height <= lo) break;
-      if (card.classList?.contains('card')) cards.unshift(card);
-    }
-    for (let card = base.nextElementSibling; card; card = card.nextElementSibling) {
-      if (feedCardTop(card) >= hi) break;
-      if (card.classList?.contains('card')) cards.push(card);
-    }
+    for (let card = rest; card && topOf(card) + height > low + .5; card = card.previousElementSibling)
+      if (isCard(card) && !flightOf(card)) cards.unshift(card);
+    for (let card = rest.nextElementSibling; card && topOf(card) < high + height - .5; card = card.nextElementSibling)
+      if (isCard(card) && !flightOf(card)) cards.push(card);
+    if (aside?.next && !cards.includes(aside.next)) cards.push(aside.next);
     return cards;
+  }
+  function showOnly(cards) {
+    // Chrome measures snap areas after transforms. Pause snapping while any
+    // article is offset, or the browser would chase the moving articles.
+    feed.style.scrollSnapType = 'none';
+    for (const card of painted) if (!cards.includes(card) && !flightOf(card)) clearCard(card);
+    for (const card of cards) if (!painted.includes(card)) {
+      card.style.transition = 'none';
+      card.style.contentVisibility = 'visible';
+      card.style.willChange = 'transform';
+    }
+    painted = cards;
   }
   function clearCard(card) {
     card.style.transform = '';
     card.style.transition = '';
-    card.style.willChange = '';
-    if (!primed.includes(card)) card.style.contentVisibility = '';
-  }
-  // Chrome measures snap areas after transforms. Pause snapping while any
-  // article is offset, or the browser would chase the moving articles.
-  function paintRange(cards, shift) {
-    feed.style.scrollSnapType = 'none';
-    for (const card of painted) if (!cards.includes(card)) clearCard(card);
-    for (const card of cards) {
-      card.style.transition = 'none';
-      card.style.contentVisibility = 'visible';
-      // Only the moving articles (two, at most three) get their own layer.
-      card.style.willChange = 'transform';
-      card.style.transform = shift == null ? '' : `translate3d(0,${shift}px,0)`;
+    if (!primed.includes(card)) {
+      card.style.contentVisibility = '';
+      card.style.willChange = '';
     }
-    painted = cards;
   }
-  // Render the neighbours while at rest, so a launch never waits for them.
+  function paint(t) {
+    const top = topOf(rest), now = feedAt(t);
+    showOnly(cardsBetween(Math.min(now, top), Math.max(now, top)));
+    for (const card of painted) card.style.transform = place(card, top - now, t);
+  }
+  // Keep the articles around the current one rendered and, on touch screens,
+  // each on its own layer. Starting or ending a swipe then repaints nothing,
+  // and two quick flicks in a row never wait for an article to be drawn.
   function prime(card) {
-    const keep = card ? [card.previousElementSibling, card.nextElementSibling].filter(el => el?.classList?.contains('card')) : [];
-    for (const el of primed) if (!keep.includes(el) && !painted.includes(el)) el.style.contentVisibility = '';
+    const next = card?.nextElementSibling;
+    const keep = card ? [card.previousElementSibling, card, next, next?.nextElementSibling].filter(isCard) : [];
+    const layers = feed.classList.contains('touch-pages');
+    for (const el of primed) if (!keep.includes(el) && !painted.includes(el) && !flightOf(el)) {
+      el.style.contentVisibility = '';
+      el.style.willChange = '';
+    }
     primed = keep;
-    for (const el of keep) el.style.contentVisibility = 'visible';
+    primedFor = card;
+    for (const el of keep) {
+      el.style.contentVisibility = 'visible';
+      if (layers) el.style.willChange = 'transform';
+    }
+  }
+
+  // ── SAVE AND SKIP PANELS ──
+  const badge = (card, cls) => card?.querySelector('.' + cls);
+  // A Save/Skip panel is fully shown where letting go completes the swipe
+  // (SIDE_FAR), and never fades in over less than this.
+  const SIDE_FAR = 90, BADGE_FADE_MIN = 60, PANEL_OUT_MS = 200;
+  function setIndicators(card, dx, fadeFrom) {
+    // Start at zero where this drag claimed the horizontal axis, wherever the
+    // finger already was, so the badge never pops in at a partial opacity.
+    const fullAt = Math.max(SIDE_FAR, fadeFrom + BADGE_FADE_MIN);
+    const t = clamp((Math.abs(dx) - fadeFrom) / (fullAt - fadeFrom), 0, 1);
+    const p = t * t * (3 - 2 * t);
+    const li = badge(card, 'like-ind'), si = badge(card, 'skip-ind');
+    const [on, off] = dx > 0 ? [li, si] : [si, li];
+    if (on) { on.style.opacity = p; on.classList.toggle('armed', Math.abs(dx) > SIDE_FAR); }
+    if (off) { off.style.opacity = 0; off.classList.remove('armed'); }
+  }
+  function clearIndicators(card, transition = 'none') {
+    for (const cls of ['like-ind', 'skip-ind']) {
+      const panel = badge(card, cls);
+      if (panel) { panel.style.transition = transition; panel.style.opacity = '0'; panel.classList.remove('armed'); }
+    }
+  }
+  // Let the Save/Skip panels paint outside a moving card, or clip it again.
+  // An article the pager keeps rendered stays visible.
+  function unclipCard(card, on) {
+    card.style.overflow = on ? 'visible' : '';
+    if (on) card.style.contentVisibility = 'visible';
+    else if (!primed.includes(card) && !painted.includes(card)) card.style.contentVisibility = '';
+  }
+  // Articles that left first stay on top of the ones that follow.
+  function restack() {
+    const order = [...(aside ? [aside] : []), ...flights.filter(f => f.x).reverse()];
+    order.forEach((item, i) => { item.card.style.zIndex = String(2 + i); });
+  }
+
+  function pullAside(card) {
+    dropAside();
+    const next = card.nextElementSibling;
+    // The next article follows a sideways drag up just as it follows a
+    // vertical one. It stays dimmed until the swipe commits, so its text
+    // doesn't compete with the Save/Skip panel.
+    const follows = next?.dataset?.id && !flightOf(next) && !reducedMotion?.matches;
+    aside = {card, next: follows ? next : null, rise: follows ? topOf(next) - topOf(card) : 0, spring: null};
+    if (follows) next.classList.add('incoming');
+    clearIndicators(card);
+    // The Save/Skip panels sit just outside the card's edges, in the gap it
+    // leaves. Let them paint there while the card is moved.
+    unclipCard(card, true);
+    restack();
+  }
+  function dropAside() {
+    if (!aside) return;
+    const {card, next} = aside;
+    aside = null;
+    next?.classList.remove('incoming');
+    card.style.zIndex = '';
+    unclipCard(card, false);
+  }
+  // The article that left stays in the feed's history, back in its place.
+  // Never leave invisible full-height slots behind: readers can swipe back.
+  function endFlight(f) {
+    flights = flights.filter(other => other !== f);
+    f.anim?.cancel();
+    f.fade?.cancel();
+    clearCard(f.card);
+    f.card.style.zIndex = '';
+    if (f.x) { clearIndicators(f.card, ''); unclipCard(f.card, false); }
+  }
+
+  // ── PLAYING IT ──
+  const FRAME_STEP = 10; // ms between keyframes
+  function bake(card, t, end, where) {
+    const ms = Math.max(1, end - t), steps = Math.max(1, Math.round(ms / FRAME_STEP));
+    const frames = Array.from({length: steps + 1}, (_, i) => ({transform: where(t + ms * i / steps)}));
+    return card.animate(frames, {duration: ms, fill: 'forwards'});
   }
   function stopAnims() {
-    if (!motion) return;
-    cancelAnimationFrame(motion.frame);
-    for (const anim of motion.anims) anim.cancel();
-    motion.anims = [];
+    for (const anim of anims) anim.cancel();
+    anims = [];
   }
-  function clearPaint() {
-    for (const card of painted) clearCard(card);
-    painted = [];
-    if (!flyLock) feed.style.scrollSnapType = '';
-  }
-  // Freeze the visible position as a plain transform, then drop the animation.
-  function holdMotion(t = clock()) {
-    if (!motion) return null;
-    const m = motion, shift = glideShift(m, t);
-    paintRange(rangeFor(m.target, feedCardTop(m.target) - shift, feedCardTop(m.target)), shift);
+  const motionEnd = () => Math.max(springEnd(feedY), springEnd(aside?.spring), ...flights.map(f => f.end));
+  // Hand everything that moves to the compositor, from motion time t on.
+  function play(t) {
     stopAnims();
-    motion = null;
-    return {base: m.target, shift, glide: m};
+    const top = topOf(rest), end = Math.max(springEnd(feedY), springEnd(aside?.spring));
+    // A finger still moving away at release carries the feed a little further
+    // before it turns, so look at the whole path for what comes into view.
+    let low = top, high = top;
+    for (let time = t; time < end; time += FRAME_STEP) { const y = feedAt(time); low = Math.min(low, y); high = Math.max(high, y); }
+    showOnly(cardsBetween(low, high));
+    for (const card of painted) {
+      // The inline offset covers the frame before the animation starts. It is
+      // not back-dated: a page that is busy now delays the glide, no more.
+      card.style.transform = place(card, top - feedAt(t), t);
+      if (end > t) anims.push(bake(card, t, end, time => place(card, top - feedAt(time), time)));
+    }
+    for (const f of flights) {
+      if (f.anim && f.base === top - topOf(f.card)) continue;
+      f.anim?.cancel();
+      f.base = top - topOf(f.card);
+      f.card.style.transform = flightAt(f, t);
+      f.anim = f.end > t ? bake(f.card, t, f.end, time => flightAt(f, time)) : null;
+    }
+    playedFrom = t;
+    feedGliding = true;
+    feedMotionLocked = flights.some(f => f.x);
+    wake();
+  }
+  function wake() { if (!frame) frame = requestAnimationFrame(tick); }
+  function tick(now) {
+    frame = 0;
+    const gap = now - frameAt;
+    if (gap > 3 && gap < 40) frameGap += (gap - frameGap) * .25;
+    frameAt = now;
+    if (!rest) { if (strokes.size) wake(); return; }
+    if (!rest.isConnected) return cancelMotion();
+    const t = motionTime(now);
+    if (held) {
+      if (lead) followFinger(now, t);
+      else paint(t);
+    } else if (t >= motionEnd()) return land();
+    wake();
+  }
+
+  // Move the feed's scroll offset to an article, once per swipe.
+  function anchor(card) {
+    const top = topOf(card);
+    feedPagerCard = card;
+    if (Math.abs(feed.scrollTop - top) > .5) feed.scrollTop = top;
+  }
+  // Start describing the feed as motion. At rest there is none.
+  function openMotion() {
+    if (rest) return true;
+    measure();
+    const card = getCurrentFeedCard('.card');
+    if (!card) return false;
+    rest = card;
+    lag = 0;
+    // A scroll by other means (find in page, a resize) can leave the feed
+    // between two articles. It settles from there.
+    const off = topOf(card) - feed.scrollTop;
+    if (Math.abs(off) > .5) { feedY = spring(off, 0, RATE, motionTime(nextFrame())); anchor(card); }
+    return true;
+  }
+  // Settle on `target`, from scroll position `now` moving at `speed` (px/ms).
+  const MAX_SPEED = 4;
+  function glide(target, now, speed, t, wait = 0) {
+    const returning = flightOf(target);
+    if (returning) endFlight(returning);
+    for (const f of flights) if (f.end <= t) endFlight(f);
+    held = null;
+    rest = target;
+    anchor(target);
+    const off = topOf(target) - now;
+    // A longer way (a flick that joins a glide) takes a little longer, so
+    // articles never whip past in a blink.
+    const rate = RATE / Math.max(1, Math.abs(off) / height) ** .8;
+    feedY = spring(off, -clamp(speed, -MAX_SPEED, MAX_SPEED), rate, t + wait);
+    const animated = typeof target.animate === 'function' && !reducedMotion?.matches;
+    swipeDebug?.(`glide ${Math.round(off)}px v${speed.toFixed(2)} ${feedY ? Math.round(feedY.ms) + 'ms' : 'at rest'}${animated ? '' : ' NOT ANIMATED'}`);
+    if (!animated || motionEnd() <= t) return land();
+    play(t);
+    topUp();
   }
   function land() {
-    const target = motion?.target;
-    if (swipeDebug && motion) {
-      const left = motion.duration - glideElapsed(motion, clock());
-      swipeDebug(left > 20 ? `EARLY land ${Math.round(left)}ms left, shift ${Math.round(glideShift(motion, clock()))}` : 'land', left > 20);
+    const target = rest, flown = flights.some(f => f.x);
+    if (swipeDebug && target) {
+      const left = motionEnd() - motionTime(nextFrame());
+      swipeDebug(left > 40 ? `EARLY land ${Math.round(left)}ms left` : 'land', left > 40);
     }
-    stopAnims();
-    motion = null;
-    clearPaint();
+    clearMotion();
     if (target?.isConnected) {
-      if (Math.abs(feed.scrollTop - feedCardTop(target)) > .5) feed.scrollTop = feedCardTop(target);
-      prime(target);
+      measure();
+      anchor(target);
     }
-    feedGliding = false;
+    // A stream of saves and skips can keep the idle timer from ever running.
+    if (flown) pruneOldCards();
     afterLanding();
   }
-  // A run of re-flicks never lands, so nothing builds new articles and the
-  // ones ready ahead run out, then a whole batch is built at once. When a
-  // glide heads within a few articles of the end, build a few more in idle
-  // time during the glide (the compositor plays it meanwhile).
+  function clearMotion() {
+    stopAnims();
+    for (const f of flights) endFlight(f);
+    if (aside) { clearIndicators(aside.card, ''); dropAside(); }
+    for (const card of painted) clearCard(card);
+    painted = [];
+    rest = feedY = held = null;
+    feed.style.scrollSnapType = '';
+    feedGliding = feedMotionLocked = false;
+  }
+  // Drop everything where it is: a new feed, or a scroll by other means.
+  function cancelMotion() {
+    if (swipeDebug && rest) swipeDebug(`CANCEL ${held ? 'drag' : 'glide'} top ${Math.round(feed.scrollTop)}`, true);
+    dropStrokes();
+    clearMotion();
+    prime(null);
+    document.body.classList.remove('dragging');
+  }
+  // Finish at once: the page is zoomed, hidden or has a new size.
+  function settleNow() {
+    dropStrokes();
+    if (rest) land();
+  }
+
+  // ── BETWEEN SWIPES ──
+  // Preparing articles, recording the view and trimming history all compete
+  // with a finger or a glide for the main thread. They wait until the feed is
+  // still, and run one at a time in idle moments.
+  const whenIdle = window.requestIdleCallback ? (fn, timeout) => window.requestIdleCallback(fn, {timeout})
+    : (fn, timeout, wait = 60) => setTimeout(fn, wait);
+  const busy = () => !!(rest || lead);
+  let chores = [], choring = false;
+  function runChores() {
+    choring = false;
+    if (busy()) return; // the next landing starts over
+    chores.shift()?.();
+    if (chores.length) { choring = true; whenIdle(runChores, 200, 0); }
+  }
+  function startChores() { if (chores.length && !choring) { choring = true; whenIdle(runChores, 300); } }
+  function afterLanding() {
+    chores = [
+      () => prime(getCurrentFeedCard('.card')),
+      () => ensureFeedAhead(),
+      () => {
+        if (typeof trackScrollView === 'function') { updateKbHints(); trackScrollView(); }
+        clearTimeout(pruneTimer);
+        pruneTimer = setTimeout(pruneOldCards, 400);
+      },
+    ];
+    startChores();
+  }
+  // Get the first swipe ready as well, and keep up when articles arrive.
+  if (typeof MutationObserver === 'function') {
+    let pending = false;
+    new MutationObserver(() => {
+      if (pending) return;
+      pending = true;
+      whenIdle(() => { pending = false; if (!busy()) prime(getCurrentFeedCard('.card')); }, 500);
+    }).observe(feed, {childList: true});
+  }
+  // A run of quick flicks never lands, so nothing builds new articles and the
+  // ones ready ahead run out, then a whole batch is built at once. While a
+  // glide plays, get the next articles ready in idle time and, within a few
+  // of the end, build some more.
   const RUNWAY = 4;
   let topUpPending = false;
   function runway(card) {
@@ -3359,132 +3448,258 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     for (let el = card?.nextElementSibling; el && ahead < RUNWAY; el = el.nextElementSibling) if (el.dataset?.id) ahead++;
     return ahead;
   }
-  function topUp(target) {
-    if (topUpPending || runway(target) >= RUNWAY) return;
+  function topUp() {
+    if (topUpPending) return;
     topUpPending = true;
-    const idle = window.requestIdleCallback ? fn => window.requestIdleCallback(fn, {timeout: 250}) : fn => setTimeout(fn, 60);
-    idle(() => {
+    whenIdle(() => {
       topUpPending = false;
-      if (!vt?.claimed) ensureFeedAhead(RUNWAY);
-    });
-  }
-  // Building the next articles, recording the view and trimming history all
-  // wait until the feed is at rest, so none of it competes with a glide.
-  function afterLanding() {
-    const idle = window.requestIdleCallback ? fn => window.requestIdleCallback(fn, {timeout: 300}) : fn => setTimeout(fn, 60);
-    idle(() => {
-      if (motion || vt?.claimed) return;
-      ensureFeedAhead();
-      if (typeof trackScrollView === 'function') { updateKbHints(); trackScrollView(); }
-      clearTimeout(pruneTimer);
-      pruneTimer = setTimeout(pruneOldCards, 400);
-    });
-  }
-  function cancelPager() {
-    if (swipeDebug && (motion || vt?.claimed)) swipeDebug(`CANCEL ${motion ? 'glide' : 'drag'} top ${Math.round(feed.scrollTop)}`, true);
-    stopAnims();
-    motion = null;
-    feedGliding = false;
-    vt = null;
-    clearPaint();
-    prime(null);
-  }
-  // Settle the glide at once, for a sideways swipe that starts on the
-  // destination as it arrives. Too far away to jump? Leave it gliding.
-  function pagerYield(card) {
-    if (vt?.claimed) return false;
-    if (!motion) return true;
-    if (card !== motion.target || Math.abs(glideShift(motion, clock())) > feed.clientHeight * .12) return false;
-    land();
-    return true;
-  }
-  const pagerBusy = () => !!(motion || vt?.claimed);
-  // A glide still visibly under way: a thumb resting on it is not a long press.
-  const pagerMoving = () => !!motion && Math.abs(glideSpeed(motion, clock())) > .05;
-  // The article a glide is bringing in, while no vertical drag holds it.
-  const pagerArriving = () => motion && !vt?.claimed ? motion.target : null;
-  // Drop a drag and finish any glide at once (zoom, a sideways wheel swipe).
-  function settleNow() {
-    if (vt) cancelAnimationFrame(vt.frame);
-    vt = null;
-    land();
+      if (!rest || held || strokes.size) return;
+      if (primedFor !== rest) prime(rest);
+      if (runway(rest) < RUNWAY) ensureFeedAhead(RUNWAY);
+    }, 250);
   }
 
-  // Glide from the visible `position` to `target`, keeping speed `velocity`.
-  function launch(target, position, velocity = 0) {
-    if (!target?.isConnected) return cancelPager();
-    stopAnims();
-    motion = null;
-    const top = feedCardTop(target), shift = top - position, distance = Math.abs(shift);
-    feedPagerCard = target;
-    if (Math.abs(feed.scrollTop - top) > .5) feed.scrollTop = top;
-    const animated = typeof target.animate === 'function' && !reducedMotion?.matches;
-    swipeDebug?.(`launch ${Math.round(shift)}px v${velocity.toFixed(2)} top ${Math.round(feed.scrollTop)}/${Math.round(top)}${animated ? '' : ' NOT ANIMATED'}`);
-    if (distance < .5 || !animated) {
-      clearPaint();
-      return land();
-    }
-    const height = feed.clientHeight || distance;
-    let duration = GLIDE_MS * (1 + .2 * Math.min(1, Math.max(0, distance / height - 1)));
-    let rate = RATE_MIN;
-    // Match the release speed: a faster finish front-loads the same curve,
-    // and only a speed beyond that curve shortens the glide.
-    const speed = Math.sign(shift) * velocity, need = speed * duration / distance;
-    if (need > launchRatio(RATE_MAX)) {
-      rate = RATE_MAX;
-      duration = Math.max(MIN_GLIDE_MS, launchRatio(RATE_MAX) * distance / speed);
-    } else if (need > launchRatio(RATE_MIN)) {
-      let lo = RATE_MIN, hi = RATE_MAX;
-      for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (launchRatio(mid) < need) lo = mid; else hi = mid; }
-      rate = (lo + hi) / 2;
-    }
-    const m = {target, shift, rate, duration, end: Math.exp(-rate), start: 0, anims: [], frame: 0};
-    const cards = rangeFor(target, position, top);
-    // The inline offset covers the frame before the animation starts.
-    paintRange(cards, shift);
-    const frames = Array.from({length: GLIDE_FRAMES + 1}, (_, i) =>
-      ({transform: `translate3d(0,${glideShift({...m, start: 0}, duration * i / GLIDE_FRAMES)}px,0)`}));
-    m.start = clock();
-    for (const card of cards) {
-      const anim = card.animate(frames, {duration, fill: 'forwards'});
-      if (!anim) continue;
-      // Not back-dated: if the main thread stalls before the animation
-      // reaches the compositor, the glide waits instead of skipping ahead.
-      m.anims.push(anim);
-    }
-    motion = m;
-    feedGliding = true;
-    feedPagerCard = target;
-    swipeDebug?.(`glide ${Math.round(duration)}ms r${rate.toFixed(1)} ${m.anims.length} anims`);
-    topUp(target);
-    // Land in the first frame after the animation's own end, on its clock.
-    const watch = () => {
-      if (motion !== m) return;
-      if (!target.isConnected) return cancelPager();
-      if (glideElapsed(m, clock()) >= duration) land();
-      else m.frame = requestAnimationFrame(watch);
-    };
-    m.frame = requestAnimationFrame(watch);
-  }
-
-  // One step for keys, wheels and programmatic moves; steps chain from the
-  // destination of a glide already under way.
+  // ── MOVING ON ──
+  // One step for keys, wheels and links. Steps chain from the article a glide
+  // is already heading for.
   function pagerStep(direction) {
-    const from = motion?.target || getCurrentFeedCard('.card');
-    if (!from) return false;
-    if (direction > 0 && !neighbor(from, 1)) ensureFeedAhead(RUNWAY);
-    const target = neighbor(from, direction);
-    if (!target?.classList?.contains('card')) return false;
-    const t = clock();
-    launch(target, motionPosition(t), motion ? glideSpeed(motion, t) : 0);
-    return true;
+    if (held || !openMotion()) return false;
+    if (direction > 0 && !neighbor(rest, 1)) ensureFeedAhead(RUNWAY);
+    const t = motionTime(nextFrame()), target = neighbor(rest, direction), found = isCard(target);
+    if (found || !anims.length) glide(found ? target : rest, feedAt(t), feedSpeed(t), t);
+    return found;
   }
-  function pagerGoTo(card) {
-    const t = clock();
-    launch(card, motionPosition(t), motion ? glideSpeed(motion, t) : 0);
+  // An article pulled aside goes back to its place. The feed carries on.
+  function springBack(speed, t) {
+    if (aside) {
+      aside.spring = spring(asideAt(t), speed, RATE, t);
+      clearIndicators(aside.card, 'opacity .25s');
+      if (!aside.spring) dropAside();
+    }
+    held = null;
+    if (motionEnd() <= t || typeof rest.animate !== 'function' || reducedMotion?.matches) return land();
+    play(t);
+  }
+  // Save (dir 1) or skip (dir -1) the article: it leaves to the side while the
+  // next one glides in. `wait` holds it a moment with its panel showing, for
+  // keys and wheels, where no drag has shown what is about to happen.
+  function fly(dir, speed = 0, wait = 0) {
+    if (!openMotion()) return;
+    const card = rest, t = motionTime(nextFrame());
+    if (!card.dataset?.id) return springBack(0, t);
+    if (runway(card) < 2) ensureFeedAhead(RUNWAY);
+    let next = card.nextElementSibling;
+    while (next && !next.dataset?.id) next = next.nextElementSibling;
+    // A loading connection is allowed to pause a gesture; it is never allowed
+    // to throw away the only visible content or snap back to an older card.
+    if (!next) {
+      springBack(speed, t);
+      // At the end of a travel filter, show the card that says so.
+      const end = travelExhausted && feed.querySelector('.travel-end');
+      if (end) {
+        openMotion();
+        const from = motionTime(nextFrame());
+        glide(end, feedAt(from), feedSpeed(from), from);
+      }
+      return;
+    }
+    // A right swipe confirms the save before letting this card go.
+    if (dir > 0) {
+      const id = card.dataset.id, generation = fillGeneration;
+      const saved = saveArticle(articles.find(a => a.id === id));
+      if (saved === false) return springBack(speed, t);
+      if (saved?.then) {
+        springBack(speed, t);
+        saved.then(ok => {
+          if (ok && generation === fillGeneration && card.dataset.id === id && !held && !strokes.size && card.isConnected &&
+              card === curCard() && !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, wait);
+        });
+        return;
+      }
+    }
+    if (typeof markViewed === 'function') markViewed(card, true);
+    window.WSDiscoveryHint?.learned('swipe');
+    swipeDebug?.(dir > 0 ? 'save' : 'skip');
+    if (dir > 0) tickSaveBadge();
+
+    const x = aside?.card === card ? asideAt(t) : 0, risen = aside?.next ? riseAt(t) : 0;
+    const rising = risen && risen < aside.rise * .85 && speed * dir > 0 ? Math.abs(speed) / width * aside.rise : 0;
+    const now = feedAt(t), out = dir * window.innerWidth * 1.2;
+    // Whatever the feed still had to travel, the articles leaving with it
+    // finish on their own; the next one starts from where it is drawn now.
+    for (const other of painted)
+      if (other !== card && topOf(other) < topOf(card) && topOf(other) + height > now)
+        flights.push({card: other, out: 0, x: null, y: feedY, dy: topOf(other) - topOf(card), end: springEnd(feedY)});
+    const wound = wait ? dir * Math.max(Math.abs(x), 28) : x;
+    const flight = {card, out, x: spring(wound - out, speed, RATE, t + wait), y: feedY, dy: 0, from: x, wound, began: t, end: 0};
+    // It is gone once it has crossed the edge and its panel has faded.
+    flight.end = t + wait + PANEL_OUT_MS;
+    while (Math.abs(out + springAt(flight.x, flight.end)) < width + 8 && flight.end < springEnd(flight.x)) flight.end += FRAME_STEP;
+    if (aside?.next) aside.next.classList.remove('incoming');
+    aside = null;
+    painted = painted.filter(other => !flightOf(other) && other !== card);
+    flights.push(flight);
+    unclipCard(card, true);
+    card.style.willChange = 'transform';
+    card.style.transition = 'none';
+    restack();
+    const stamp = badge(card, dir > 0 ? 'like-ind' : 'skip-ind'), other = badge(card, dir > 0 ? 'skip-ind' : 'like-ind');
+    if (other) { other.style.opacity = '0'; other.classList.remove('armed'); }
+    if (stamp) {
+      // The panel trails the card across the screen, so it leaves quickly:
+      // a key press shows it during the wind-up, a swipe fades it from where
+      // the drag left it, before it can cover the arriving article.
+      const from = parseFloat(stamp.style.opacity) || 0, total = wait + PANEL_OUT_MS;
+      stamp.style.transition = 'none';
+      stamp.classList.add('armed');
+      stamp.style.opacity = '0';
+      if (typeof stamp.animate === 'function' && !reducedMotion?.matches) flight.fade = stamp.animate(wait
+        ? [{opacity: from, easing: EASE_OUT}, {opacity: 1, offset: wait / total, easing: EASE_OUT}, {opacity: 0}]
+        : [{opacity: from, easing: EASE_OUT}, {opacity: 0}], {duration: total, fill: 'forwards'});
+    }
+    glide(next, now + risen, feedSpeed(t) + rising, t, wait);
   }
 
-  // ── TOUCH ──
+  // ── TAKING HOLD ──
+  // A finger or the mouse takes over what is on screen, exactly where it is.
+  function hold(axis, back = false) {
+    if (!openMotion()) return false;
+    const t = motionTime(nextFrame()), card = rest;
+    if (axis === 'x') {
+      if (!swipeEnabled || !card.dataset?.id) return false;
+      // An article still springing back is picked up on its way.
+      const from = aside?.card === card ? asideAt(t) : 0;
+      if (aside?.card !== card) pullAside(card);
+      aside.spring = null;
+      held = {axis, by: 0, from, id: card.dataset.id, fadeFrom: 0};
+      if (!neighbor(card, 1)) ensureFeedAhead(RUNWAY);
+    } else {
+      // The glide under way carries on beneath the finger.
+      held = {axis, by: 0, from: 0, heading: t < springEnd(feedY) ? Math.sign(feedY.from) : 0};
+      if (back) recall();
+      if (!neighbor(card, 1)) ensureFeedAhead(RUNWAY);
+      feedGliding = true;
+    }
+    if (axis === 'x') feedMotionLocked = true;
+    paint(t);
+    stopAnims();
+    wake();
+    return true;
+  }
+  // Going back to an article that is still leaving: it belongs to the feed again.
+  function recall() {
+    const f = rest.previousElementSibling && flightOf(rest.previousElementSibling);
+    if (f) endFlight(f);
+  }
+  // The finger turned back against the glide: the feed stops where it is and
+  // follows the finger from there.
+  function catchFeed(t) {
+    if (!feedY) return;
+    held.from += springAt(feedY, t);
+    held.heading = 0;
+    feedY = null;
+  }
+
+  // ── STROKES ──
+  // One recogniser reads every touch on the feed and decides whether it is
+  // up/down or sideways, so the two can never both act, and no angle does
+  // nothing. A clear direction counts from the first few pixels. A diagonal
+  // one waits a little longer (up to DECIDED), then takes the nearer axis,
+  // with some preference for scrolling: a scroll is easy to undo, a save or a
+  // skip is not. Angles are degrees from level.
+  const DECIDED = 44, DIAGONAL = 38, SURE_UP = 62, SURE_LEVEL = 18;
+  const angleOf = (dx, dy) => Math.atan2(Math.abs(dy), Math.abs(dx)) * 180 / Math.PI;
+  function axisOf(dx, dy) {
+    const far = Math.hypot(dx, dy), angle = angleOf(dx, dy), k = clamp((far - 10) / (DECIDED - 10), 0, 1);
+    if (far >= 8 && angle >= SURE_UP + k * (DIAGONAL - SURE_UP)) return 'y';
+    if (far >= 10 && angle <= SURE_LEVEL + k * (DIAGONAL - SURE_LEVEL)) return 'x';
+    return '';
+  }
+  // A thumb moves in an arc, so the first few pixels can point the wrong way.
+  // The stroke's overall direction can still correct that: for a while in a
+  // quick stroke, not for long in a slow drag, where the article has visibly
+  // gone along. Coming back to where it started never does.
+  const TURN_BY = {y: 1.25, x: 1.05};
+  function bends(s, dx, dy, now) {
+    const across = Math.abs(s.axis === 'y' ? dx : dy);
+    return s.peak <= (now - s.began < 450 ? 200 : 100) && across >= Math.max(24, s.peak * TURN_BY[s.axis]);
+  }
+  const FLICK_WINDOW = 90;  // ms: how far back a stroke's speed is measured
+  const FLICK_SPEED = {x: .45, y: .3}, FLICK_TRAVEL = {x: 24, y: 12};
+  // A quick stroke: how far, within how long, how fast on average (px/ms), and
+  // how long the finger may stop before it lifts. Stricter sideways, where a
+  // short pull that stops is a look at what is behind the article.
+  const QUICK = {x: {far: 32, ms: 320, pace: .22, rest: 120}, y: {far: 26, ms: 420, pace: .2, rest: 220}};
+  const strokes = new Map(); // one for every finger on the feed, in landing order
+  let lead = null;           // the stroke that moves the feed
+  let lifted = null;         // where the last one that moved on left off
+  let sampleDelay = 8;
+  const listOf = touches => Array.from(touches || []);
+  const latest = s => s.samples[s.samples.length - 1];
+  function eventTime(ev) {
+    const now = performance.now(), t = ev.timeStamp;
+    return t > 0 && Math.abs(now - t) < 1000 ? t : now;
+  }
+
+  // Speed along the stroke's axis over the last `span` ms (px/ms, signed). It
+  // fades to nothing while the finger rests before lifting.
+  function strokeSpeed(s, axis, span, now) {
+    const last = latest(s);
+    let first = last;
+    for (let i = s.samples.length - 2; i >= 0 && (last.t - s.samples[i].t <= span || last.t - first.t < 6); i--) first = s.samples[i];
+    const ms = last.t - first.t, paused = clamp((now - last.t - 24) / (FLICK_WINDOW - 24), 0, 1);
+    return ms > 0 ? (last[axis] - first[axis]) / ms * (1 - paused) : 0;
+  }
+  // The direction a stroke was flicked in when it lifted, or 0 for a slow one.
+  function flickOf(s, now) {
+    const axis = s.axis, last = latest(s), travel = last[axis] - s[axis], far = Math.abs(travel);
+    const speed = strokeSpeed(s, axis, FLICK_WINDOW, now), ms = last.t - s.began;
+    // Joining a glide takes a deliberate stroke, not a finger that bounces.
+    if (Math.abs(speed) >= FLICK_SPEED[axis] && far >= (s.moving ? Math.max(22, FLICK_TRAVEL[axis]) : FLICK_TRAVEL[axis])) return Math.sign(speed);
+    // A quick stroke counts even if the finger stopped for a moment before it
+    // lifted, unless it was on its way back.
+    const q = QUICK[axis], quick = far >= q.far && ms <= q.ms && far >= ms * q.pace && now - last.t <= q.rest;
+    return quick && far >= s.peak * .7 ? Math.sign(travel) : 0;
+  }
+  // A fast swipe can lose contact for an instant and touch down again a little
+  // further along. That is still the same swipe, not a second one.
+  function echoes(point, now) {
+    if (!lifted || now - lifted.t > 60) return false;
+    const dx = point.clientX - lifted.x, dy = point.clientY - lifted.y;
+    const along = (lifted.axis === 'y' ? dy : dx) * lifted.dir, across = Math.abs(lifted.axis === 'y' ? dx : dy);
+    return along > -12 && along < 40 + lifted.speed * (now - lifted.t) * 1.5 && across < 40;
+  }
+
+  // Where the finger was a few ms before the frame at `now`, read between its
+  // samples. Touches don't arrive in step with the display; this makes every
+  // frame move by the right amount instead of by none and then twice.
+  function fingerAt(s, now) {
+    const list = s.samples, t = now - sampleDelay, last = latest(s);
+    let b = list.length - 1;
+    while (b > 1 && list[b - 1].t >= t) b--;
+    const from = list[b - 1], to = list[b];
+    if (!from || to.t <= from.t || now - last.t > 40) return last;
+    const k = clamp((t - from.t) / (to.t - from.t), 0, 1 + 6 / (to.t - from.t));
+    return {x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k};
+  }
+  // A stroke is recognised a few pixels in. The article catches up with the
+  // finger over the next stretch instead of jumping there.
+  function pulled(s, point) {
+    const d = point[s.axis] - s.origin, far = Math.abs(d);
+    return Math.sign(d) * Math.max(0, far - s.slack * clamp(1 - (far - s.slack) / Math.max(48, s.slack * 1.5), 0, 1));
+  }
+  function followFinger(now, t) {
+    const last = latest(lead);
+    if (now > last.t && now - last.t < 24 && last !== lead.timed) { sampleDelay += (now - last.t + 3 - sampleDelay) * .2; lead.timed = last; }
+    follow(fingerAt(lead, now), t);
+  }
+  function follow(point, t) {
+    held.by = pulled(lead, point);
+    if (held.axis === 'x') setIndicators(aside.card, asideAt(t), held.fadeFrom);
+    else if (held.by + held.from > 0) recall();
+    paint(t);
+  }
+
   // The first-use hint sits above the feed. Share the pan handlers so
   // a swipe through it works while a tap still dismisses just the hint.
   const coach = document.querySelector('#coach');
@@ -3493,219 +3708,299 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     coach?.addEventListener(type, listener, options);
   }
   const zoomed = () => window.visualViewport?.scale > 1.05;
+
+  // Only pair completed, stationary taps on the same card, using the original
+  // start-to-start window.
+  let tap = null, lastTap = null, zoomUntil = 0, pressTimer = null;
+  function clearTaps() { tap = lastTap = null; }
+  function pauseTaps() { clearTaps(); zoomUntil = performance.now() + 1200; }
+  function dropStrokes() {
+    strokes.clear();
+    lead = null;
+    clearTimeout(pressTimer);
+    clearTaps();
+  }
+  // Still visibly on the move: a touch now is about the motion, not about what
+  // happens to slide under the finger.
+  const adrift = t => !!rest && (Math.abs(springAt(feedY, t)) > 24 || Math.abs(asideAt(t)) > 8);
+
   onPan('touchstart', ev => {
-    if (vt?.claimed) return;
-    vt = null;
-    if (ev.touches.length !== 1 || feedInputBlocked() || zoomed()) return;
-    const point = ev.touches[0];
-    const fromCoach = coach && ev.currentTarget === coach;
-    const hit = fromCoach ? getCurrentFeedCard('.card') :
-      ev.target.closest?.('.card') || (flyLock && ev.target === feed ? flightNext : null);
-    // During a sideways flight only the arriving article can be grabbed.
-    if (flyLock && !(hit && claimLanding?.(hit, true, true) === true)) return;
-    const t = clock();
-    vt = {id: point.identifier, x: point.clientX, y: point.clientY, hit, flight: flyLock,
-      moving: motion ? Math.abs(glideSpeed(motion, t)) > .05 : false,
-      samples: [{y: point.clientY, t: ev.timeStamp ?? performance.now()}]};
+    const now = eventTime(ev), down = listOf(ev.touches), t = motionTime(nextFrame());
+    clearTimeout(pressTimer);
+    for (const id of strokes.keys()) if (!down.some(p => p.identifier === id)) strokes.delete(id);
+    if (down.length > 1) clearTaps();
+    if (feedInputBlocked() || zoomed()) return clearTaps();
+    const card = ev.target.closest?.('.card');
+    let s;
+    for (const point of listOf(ev.changedTouches || ev.touches)) {
+      const {clientX: x, clientY: y, identifier: id} = point;
+      strokes.set(id, s = {id, x, y, t: now, began: now, axis: '', card, peak: 0, idle: false,
+        samples: [{x, y, t: now}], moving: adrift(t), echo: echoes(point, now)});
+    }
+    wake();
+    if (!card || s.moving || ev.target.closest('button,.acts,a')) return clearTaps();
+    if (down.length > 1 || now < zoomUntil || ev.target.closest('[data-image-inspect]') || ev.target.closest('.cbg')) clearTaps();
+    else tap = {card, id: s.id, x: s.x, y: s.y, time: now};
+    // A long press opens Ambient Mode for the article at rest under the finger,
+    // never for one a glide is carrying away.
+    if (ambientEnabled && down.length === 1) pressTimer = setTimeout(() => {
+      if (ambientEnabled && strokes.get(s.id) === s && !s.axis && !rest && card === curCard()) { dropStrokes(); openAmbient(card); }
+    }, 620);
   }, {passive: true});
 
-  function claim(point) {
-    let held;
-    if (vt.flight && flyLock) {
-      // Trade the sideways flight for the same on-screen position.
-      const hit = vt.hit, origin = feed.getBoundingClientRect().top;
-      const y = hit.getBoundingClientRect().top - origin;
-      if (claimLanding?.(hit, false, true) !== true) return false;
-      held = {base: hit, shift: Math.max(0, y), glide: null};
-      paintRange(rangeFor(hit, feedCardTop(hit) - held.shift, feedCardTop(hit)), held.shift);
-    } else {
-      // A flight that has already landed (the sideways handler lands it when a
-      // finger touches the nearly arrived article) hands over from rest. Keep
-      // the rise the feed may still be finishing, so nothing jumps.
-      let rise = 0;
-      if (remainingRise?.playState === 'running') {
-        rise = feed.getBoundingClientRect().top - riseOrigin;
-        remainingRise.cancel();
-        remainingRise = null;
-      }
-      held = holdMotion();
-      if (!held) {
-        const base = getCurrentFeedCard('.card');
-        if (!base) return false;
-        held = {base, shift: feedCardTop(base) - feed.scrollTop + rise, glide: null};
-        paintRange(rangeFor(base, feed.scrollTop - rise, feedCardTop(base)), held.shift);
-      }
+  // How far a finger is from where it landed.
+  const strayed = s => Math.hypot(latest(s).x - s.x, latest(s).y - s.y);
+  // A finger that lies still (a thumb holding the edge of the phone), or whose
+  // stroke is over, takes no part in what another finger does.
+  const settled = (s, now) => s.idle || strayed(s) < 10 && (now - s.t > 250 || s.x < 24 || s.x > window.innerWidth - 24);
+  // Two fingers that land together and move apart or together are a pinch,
+  // which the browser handles. Two thumbs taking turns are not: they go the
+  // same way, and the second starts when the first is well on its way.
+  function pinches(s, now) {
+    for (const other of strokes.values()) {
+      if (other === s || settled(other, now)) continue;
+      const a = latest(s), b = latest(other), far = strayed(other);
+      if (far < 6 ? Math.abs(s.t - other.t) < 100 :
+        far < 60 && (a.x - s.x) * (b.x - other.x) + (a.y - s.y) * (b.y - other.y) < 0) return true;
     }
-    Object.assign(vt, held, {claimed: true, grabY: point.clientY, peakY: point.clientY,
-      lastY: point.clientY, coast: held.glide, frame: 0});
-    return true;
-  }
-  // The finger's offset adds to a glide that is still coasting.
-  function dragShift(t) {
-    const coast = vt.coast ? glideShift(vt.coast, t) - glideShift(vt.coast, vt.coastFrom) : 0;
-    return vt.shift + coast - (vt.grabY - vt.lastY);
-  }
-  function paintDragAt(t = clock()) {
-    const base = vt.base;
-    if (!base.isConnected) { cancelPager(); return; }
-    const top = feedCardTop(base), cards = pageCards();
-    const first = cards[0], last = cards[cards.length - 1];
-    let position = top - dragShift(t);
-    // Past the first article the pull-to-refresh hint takes over; past the
-    // last one the feed resists.
-    const min = first ? feedCardTop(first) : top, max = last ? feedCardTop(last) : top;
-    if (position < min) position = min;
-    else if (position > max) position = max + Math.min(feed.clientHeight * .25, (position - max) * .35);
-    vt.position = position;
-    paintRange(rangeFor(base, position, top), top - position);
-  }
-  function coastFrame() {
-    if (!vt?.claimed || !vt.coast) return;
-    paintDragAt();
-    vt.frame = glideShift(vt.coast, clock()) ? requestAnimationFrame(coastFrame) : 0;
-    if (!vt.frame) freezeCoast();
-  }
-  function freezeCoast() {
-    if (!vt.coast) return;
-    const t = clock();
-    vt.shift += glideShift(vt.coast, t) - glideShift(vt.coast, vt.coastFrom);
-    vt.coast = null;
-    cancelAnimationFrame(vt.frame);
-    vt.frame = 0;
+    return false;
   }
 
   onPan('touchmove', ev => {
-    const point = ev.touches[0];
-    if (!vt || ev.touches.length !== 1 || point?.identifier !== vt.id) return;
-    const now = ev.timeStamp ?? performance.now();
-    vt.samples.push({y: point.clientY, t: now});
-    while (vt.samples.length > 2 && now - vt.samples[0].t > FLICK_SAMPLE) vt.samples.shift();
-    vt.lastY = point.clientY;
-    vt.moved = true;
-    if (!vt.claimed) {
-      const dx = point.clientX - vt.x, dy = point.clientY - vt.y;
-      // A sideways swipe owns the touch once it has started.
-      if (swiping) { vt = null; return; }
-      if (Math.abs(dy) <= Math.abs(dx) + AXIS_SLOP) return;
-      if (!claim(point)) { vt = null; return; }
-      // The glide kept moving through the slop; take over from where it is,
-      // and keep the article under the finger from the point of contact.
-      vt.grabY = vt.y;
-      vt.coastFrom = clock();
-      if (vt.coast) vt.frame = requestAnimationFrame(coastFrame);
+    if (!strokes.size) return;
+    const touches = listOf(ev.touches), now = eventTime(ev);
+    for (const s of [...strokes.values()]) {
+      const point = touches.find(p => p.identifier === s.id);
+      if (!point) { finish(s, 'cancel', now); continue; } // its lift was lost
+      const last = latest(s), next = {x: point.clientX, y: point.clientY, t: now};
+      if (s.idle || next.x === last.x && next.y === last.y && s !== lead) continue;
+      s.samples.push(next);
+      while (s.samples.length > 3 && now - s.samples[0].t > 140) s.samples.shift();
+      if (Math.hypot(last.x - s.x, last.y - s.y) < 6) s.began = last.t; // a finger can rest before it moves
+      const dx = next.x - s.x, dy = next.y - s.y;
+      if (!s.axis) {
+        if (Math.hypot(dx, dy) > 10) { clearTaps(); clearTimeout(pressTimer); }
+        const axis = axisOf(dx, dy);
+        if (axis) take(s, axis, last, now);
+      } else {
+        s.peak = Math.max(s.peak, Math.abs(next[s.axis] - s[s.axis]));
+        if (s === lead && !s.turned && bends(s, dx, dy, now)) turn(s, last);
+      }
     }
-    if (ev.cancelable) ev.preventDefault();
-    // Turning back hands the whole position to the finger.
-    if (vt.coast) {
-      const sign = Math.sign(vt.coast.shift); // + while moving to a later article
-      if (sign > 0) vt.peakY = Math.min(vt.peakY, point.clientY); else vt.peakY = Math.max(vt.peakY, point.clientY);
-      if (sign * (point.clientY - vt.peakY) > REVERSE_SLOP) freezeCoast();
+    // The browser never pans the feed, but it would still pinch-zoom with a
+    // resting thumb and a swiping finger.
+    const others = touches.filter(p => { const s = strokes.get(p.identifier); return !s || settled(s, now); }).length;
+    if (ev.cancelable && (lead || touches.length > 1 && others)) ev.preventDefault();
+    if (!lead) return;
+    const t = motionTime(nextFrame()), point = latest(lead);
+    if (held.heading) {
+      // Turning back hands the whole position to the finger.
+      const back = held.heading * point.y;
+      lead.crest = Math.min(lead.crest ?? held.heading * lead.y, back);
+      if (back - lead.crest > 12) catchFeed(t);
     }
-    paintDragAt();
+    follow(point, t);
   }, {passive: false});
 
-  function fingerSpeed(start, now) {
-    const s = start.samples, a = s[0], b = s[s.length - 1];
-    if (!a || !b || b.t - a.t <= 0 || now - b.t > FLICK_SAMPLE) return 0;
-    return (a.y - b.y) / (b.t - a.t); // px/ms, positive for an upward finger
+  // The stroke has a direction from here on. `last` is the sample before that.
+  function take(s, axis, last, now) {
+    const d = latest(s)[axis] - s[axis];
+    s.axis = axis;
+    s.origin = s[axis];
+    // A browser can hold back the first dozen pixels, and a diagonal stroke
+    // takes a while to decide. Neither should make the article jump.
+    s.slack = Math.min(Math.abs(d), Math.max(12, Math.abs(last[axis] - s[axis])));
+    clearTaps();
+    clearTimeout(pressTimer);
+    if (pinches(s, now)) {
+      for (const other of strokes.values()) other.idle = true;
+      if (lead) finish(lead, 'cancel', now);
+      return pauseTaps();
+    }
+    if (lead) {
+      // Two fingers side by side make one swipe. In a quick run, though, the
+      // next thumb can start before the last one has lifted: that stroke ends
+      // here, and the new one carries on.
+      if (s.began - lead.began < 70) { s.idle = true; return; }
+      const before = lead;
+      finish(before, 'handover', now);
+      before.idle = true;
+      strokes.set(before.id, before);
+    }
+    const again = s.echo && lifted && axis === lifted.axis && Math.sign(d) === lifted.dir;
+    if (again || !hold(axis, d > 0)) s.idle = true;
+    else {
+      lead = s;
+      if (axis === 'x') held.fadeFrom = s.slack;
+    }
+    swipeDebug?.(`${axis === 'y' ? 'scroll' : 'swipe'} ${Math.round(angleOf(latest(s).x - s.x, latest(s).y - s.y))}°${s.idle ? ' ignored' : ''}`);
+  }
+  // Change to the other axis. What the finger had moved so far springs back.
+  function turn(s, last) {
+    const t = motionTime(nextFrame());
+    if (s.axis === 'y' && (!swipeEnabled || !rest.dataset?.id)) return;
+    if (s.axis === 'y') feedY = spring(topOf(rest) - feedAt(t), -feedSpeed(t), RATE, t);
+    else { aside.spring = spring(asideAt(t), 0, RATE, t); clearIndicators(aside.card, 'opacity .25s'); }
+    held = null;
+    s.axis = s.axis === 'y' ? 'x' : 'y';
+    s.turned = true;
+    s.origin = last[s.axis];
+    s.slack = s.peak = 0;
+    hold(s.axis, latest(s).y > s.y);
+    swipeDebug?.(s.axis === 'y' ? 'turned to scroll' : 'turned to swipe');
+  }
+
+  // A stroke ends with a lift, a handover (another finger took over) or a
+  // cancel (the system took the touch away, such as a swipe up to go home).
+  function finish(s, how, now, point = null) {
+    let last = latest(s);
+    if (point && Math.hypot(point.clientX - last.x, point.clientY - last.y) > 2)
+      s.samples.push(last = {x: point.clientX, y: point.clientY, t: now});
+    if (!s.axis && !s.idle && how === 'lift' && strayed(s) >= 20) {
+      // Over before it was clear: take the nearer axis now.
+      take(s, angleOf(last.x - s.x, last.y - s.y) >= DIAGONAL ? 'y' : 'x', s.samples[s.samples.length - 2], now);
+    }
+    strokes.delete(s.id);
+    if (s !== lead) return startChores();
+    lead = lifted = null;
+    if (!held) return startChores();
+    const axis = s.axis, flick = how === 'cancel' ? 0 : flickOf(s, now);
+    // Carry on from where the finger will be when the next frame is shown.
+    const speed = how === 'cancel' ? 0 : strokeSpeed(s, axis, 45, now), ahead = clamp(nextFrame() - sampleDelay - last.t, 0, 24);
+    const t = motionTime(nextFrame()), end = {...last, [axis]: last[axis] + speed * ahead};
+    const gain = (pulled(s, {...end, [axis]: end[axis] + 1}) - pulled(s, {...end, [axis]: end[axis] - 1})) / 2;
+    held.by = pulled(s, end);
+    const moved = axis === 'y' ? releaseFeed(flick, last.y - s.y, speed * gain, t) : releaseAside(flick, speed * gain, t);
+    if (moved) lifted = {x: last.x, y: last.y, t: now, axis, dir: Math.sign(last[axis] - s[axis]), speed: Math.abs(speed)};
   }
   // Continuous position in article units.
   function pageIndex(cards, position) {
     let i = 0;
-    while (i < cards.length - 1 && feedCardTop(cards[i + 1]) <= position) i++;
-    const top = feedCardTop(cards[i]), next = cards[i + 1];
-    const span = next ? feedCardTop(next) - top : feed.clientHeight;
+    while (i < cards.length - 1 && topOf(cards[i + 1]) <= position) i++;
+    const top = topOf(cards[i]), next = cards[i + 1], span = next ? topOf(next) - top : height;
     return i + (span > 0 ? Math.max(0, position - top) / span : 0);
   }
-  function release(ev) {
-    const start = vt;
-    vt = null;
-    cancelAnimationFrame(start.frame);
-    const t = clock(), now = ev.timeStamp ?? performance.now();
-    const glide = start.coast, coastSpeed = glide ? glideSpeed(glide, t) : 0;
-    vt = start;
-    paintDragAt(t);
-    vt = null;
-    const position = start.position ?? feedCardTop(start.base) - start.shift;
-    const up = fingerSpeed(start, now), travel = start.y - (start.lastY ?? start.y);
+  // Let go of an up/down stroke. A flick moves one article on from the one the
+  // feed was heading for. A slow drag moves on after a fifth of a page, or less
+  // if it is still moving, and springs back otherwise. Positions grow toward
+  // later articles, so an upward finger (negative) moves forward.
+  function releaseFeed(flick, travel, speed, t) {
+    const from = rest, now = feedAt(t), pace = feedSpeed(t);
     let cards = pageCards();
-    if (!cards.length) return cancelPager();
-    let p = pageIndex(cards, position), target;
-    const flick = Math.abs(up) >= FLICK_SPEED && Math.abs(travel) > 10 ? Math.sign(up) : 0;
-    if (flick) {
-      // A flick after the glide's own direction always goes one further.
-      const heading = start.glide && Math.sign(start.glide.shift) === flick ? cards.indexOf(start.glide.target) : -1;
-      const from = heading >= 0 ? heading : flick > 0 ? Math.floor(p + .05) : Math.ceil(p - .05);
-      target = Math.max(Math.floor(p) - 1, Math.min(Math.ceil(p) + 1, from + flick));
-    } else if (glide) {
-      target = cards.indexOf(glide.target); // still coasting: finish the glide
-    } else {
-      const lean = Math.abs(travel) > 10 ? Math.sign(travel) * .25 : 0;
-      target = Math.round(p + lean);
+    const start = cards.indexOf(rest), p = pageIndex(cards, now), dir = -flick;
+    let target;
+    if (dir && held.heading === dir) target = start + dir;
+    else if (dir) target = dir > 0 ? Math.floor(p + .05) + 1 : Math.ceil(p - .05) - 1;
+    else {
+      const lean = Math.abs(travel) > 10 ? -Math.sign(travel) * .3 : 0;
+      target = Math.round(pageIndex(cards, topOf(rest) - held.from - held.by - speed * 250) + lean); // from where a glide still under way ends
     }
-    if (target >= cards.length - 1) {
-      ensureFeedAhead(RUNWAY);
-      cards = pageCards();
-    }
-    target = Math.max(0, Math.min(cards.length - 1, target));
-    // Hold the visible position, rebased onto the new destination.
-    // Keep the speed the reader sees: the finger plus any glide still coasting.
-    // Capped, so two quick flicks never zip past an article in a blink.
-    const speed = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, up + coastSpeed));
-    launch(cards[target], position, speed);
+    // One stroke, one article, however far it reached.
+    if (!held.heading) target = clamp(target, start - 1, start + 1);
+    target = clamp(target, Math.floor(p) - 1, Math.ceil(p) + 1);
+    if (target >= cards.length - 1) { ensureFeedAhead(RUNWAY); cards = pageCards(); }
+    target = clamp(target, 0, cards.length - 1);
+    const atEdge = now <= topOf(cards[0]) && speed > 0 || now >= topOf(cards[cards.length - 1]) && speed < 0;
+    glide(cards[target], now, atEdge ? 0 : pace - speed, t);
+    return cards[target] !== from;
   }
+  // Let go of a sideways one: past SIDE_FAR or flicked outward it saves or
+  // skips, unless the finger was on its way back.
+  function releaseAside(flick, speed, t) {
+    const x = asideAt(t), dir = Math.sign(Math.abs(x) > 1 ? x : flick);
+    const go = held.id === rest.dataset.id && dir && (flick === dir || !flick && Math.abs(x) > SIDE_FAR && speed * dir > -.3);
+    if (go) fly(dir, clamp(speed, -MAX_SPEED, MAX_SPEED)); else springBack(speed, t);
+    return go;
+  }
+
   onPan('touchend', ev => {
-    const point = ev.changedTouches?.[0];
-    if (!vt) return;
-    if (!vt.claimed) {
-      if (point?.identifier !== vt.id) return;
+    const now = eventTime(ev), left = listOf(ev.touches);
+    for (const point of listOf(ev.changedTouches)) {
+      const s = strokes.get(point.identifier);
+      if (!s) continue;
+      finish(s, 'lift', now, point);
+      if (s.axis || s.idle || left.length) continue;
       // A brief contact on moving content must not activate what slid under it.
-      if (vt.moving && ev.cancelable) ev.preventDefault();
-      vt = null;
-      return;
+      if (s.moving) { if (ev.cancelable) ev.preventDefault(); clearTaps(); }
+      else if (tap) finishTap(ev, point);
     }
-    // The drag ends with the last finger, whichever one lifts last.
-    if (!ev.touches.length) release(ev);
+    for (const s of [...strokes.values()]) if (!left.some(p => p.identifier === s.id)) finish(s, 'cancel', now); // its lift was lost
   }, {passive: false});
   onPan('touchcancel', ev => {
-    if (!vt?.claimed) { vt = null; return; }
-    release(ev);
+    for (const point of listOf(ev.changedTouches)) { const s = strokes.get(point.identifier); if (s) finish(s, 'cancel', eventTime(ev)); }
+    clearTimeout(pressTimer);
+    clearTaps();
   }, {passive: true});
 
-  // Only the pager moves the feed during a glide. Any other scroll (a
-  // resize, find in page, a focused control) ends the glide where it is.
+  async function finishTap(ev, end) {
+    if (tap.id !== end.identifier || Math.hypot(end.clientX - tap.x, end.clientY - tap.y) > 10 ||
+        eventTime(ev) - tap.time >= 340 || feedInputBlocked() || tap.card !== curCard()) return clearTaps();
+    const {card, x, y, time} = tap;
+    if (lastTap?.card !== card || time - lastTap.time >= 340 || Math.hypot(x - lastTap.x, y - lastTap.y) >= 40) {
+      lastTap = tap; tap = null;
+      return;
+    }
+    clearTaps();
+    if (ev.cancelable) ev.preventDefault();
+    const id = card.dataset.id;
+    if (!await toggleLike(id) || !card.isConnected || card.dataset.id !== id ||
+        card !== curCard() || feedMotionLocked || feedInputBlocked()) return;
+    // A quick undo can arrive while the first bookmark is still visible.
+    document.querySelector('.heart')?.remove();
+    const h = document.createElement('div');
+    h.className = liked.has(feedKey(id)) ? 'heart' : 'heart unsaved';
+    h.innerHTML = uiIcon('bookmark');
+    h.style.cssText = `left:${x}px;top:${y}px`;
+    document.body.appendChild(h); setTimeout(() => h.remove(), 750);
+  }
+
+  // ── EVERYTHING ELSE THAT CAN MOVE THE FEED ──
   feed.addEventListener('scroll', () => {
-    if (feedMotionLocked && feed.scrollLeft) feed.scrollLeft = 0;
-    const target = motion?.target || (vt?.claimed ? vt.base : null);
-    // A scroll the pager did not make (keyboard paging, find in page) moves on.
-    if (!target && feedPagerCard && (!feedPagerCard.isConnected ||
-        Math.abs(feed.scrollTop - feedCardTop(feedPagerCard)) > 1)) feedPagerCard = null;
-    if (!target) return;
-    if (swipeDebug && target.isConnected && Math.abs(feed.scrollTop - feedCardTop(target)) > 1)
-      swipeDebug(`scroll off ${Math.round(feed.scrollTop)} vs ${Math.round(feedCardTop(target))}`);
-    if (!target.isConnected) return cancelPager();
-    const top = feedCardTop(target);
-    if (Math.abs(feed.scrollTop - top) <= 1 || vt?.claimed) return;
+    if (feed.scrollLeft) feed.scrollLeft = 0; // an article flying off to the right must not pan it
+    const target = rest || feedPagerCard, off = target?.isConnected ? feed.scrollTop - feedCardTop(target) : NaN;
+    if (Math.abs(off) <= 1) return;
+    clearTaps();
+    // At rest, a scroll the pager did not make (find in page, a link) moves on.
+    if (!rest) { feedPagerCard = null; return; }
+    swipeDebug?.(`scroll off by ${Math.round(off)}`);
+    if (!rest.isConnected) return cancelMotion();
     // On touch screens nothing else may scroll the feed, yet iOS Safari can
     // still play a leftover scroll of its own back toward the previous
     // article. Hold the destination so the glide carries on, rather than
     // ending it and showing the article snapped into place.
-    if (motion && feed.classList.contains('touch-pages')) {
-      feed.scrollTop = top;
-      swipeDebug?.('scroll held');
-      return;
-    }
-    cancelPager();
+    if (held || feed.classList.contains('touch-pages')) feed.scrollTop = feedCardTop(rest);
+    else cancelMotion();
   }, {passive: true});
-  // A new height moves every article top. Finish a glide on its destination;
-  // a drag keeps its offset from the article under the finger.
-  window.addEventListener('resize', () => { if (motion) land(); else if (vt?.claimed) paintDragAt(); });
-  window.addEventListener('feed-reset', cancelPager);
-  document.addEventListener('visibilitychange', () => { if (document.hidden && motion) land(); });
+  // A new height moves every article. Finish what was moving; an up/down drag
+  // keeps its offset from the article under the finger.
+  window.addEventListener('resize', () => {
+    clearTaps();
+    clearTimeout(pressTimer);
+    if (held?.axis === 'y' && rest.isConnected) { measure(); anchor(rest); paint(motionTime(nextFrame())); }
+    else settleNow();
+    // The scroll offset can still refer to the old card height. Wait for the
+    // reanchored scroll before retiring any cards.
+    clearTimeout(pruneTimer);
+  });
+  window.addEventListener('feed-reset', cancelMotion);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) settleNow(); });
+
+  // The pager owns vertical touch movement, so the browser never pans the
+  // feed. A magnified page gets native panning back to move around.
+  const touchPages = 'ontouchstart' in window && !!window.visualViewport;
+  function syncTouchPages() {
+    const magnified = zoomed();
+    if (touchPages) feed.classList.toggle('touch-pages', !magnified);
+    if (magnified) { pauseTaps(); settleNow(); }
+  }
+  if (touchPages) syncTouchPages();
+  window.visualViewport?.addEventListener('resize', syncTouchPages);
 
   // Wheel events cover trackpads, including laptops with touchscreens.
   // One gesture, including its momentum tail, moves at most one article.
   const GESTURE_GAP = 240;
+  // A key press or wheel swipe shows the Save/Skip panel this long first.
+  const PANEL_MS = 220;
   let wheelLast = -Infinity, wheelX = 0, wheelY = 0, wheelAxis = '', wheelUsed = false;
   // A Mac trackpad keeps sending a flick's momentum for a second or two, and a
   // new swipe cuts in with no pause, so the gap alone can't tell them apart.
@@ -3741,7 +4036,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // Pinch zoom and modified scrolling retain their browser behavior.
     if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || feedInputBlocked() ||
         ev.target.closest('input,textarea,select,[contenteditable="true"]')) return resetWheel();
-    if (d) return;
+    if (held) return;
     const now = performance.now(), at = ev.timeStamp > 0 ? ev.timeStamp : now;
     if (now - wheelLast > GESTURE_GAP) resetWheel();
     const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? feed.clientHeight : 1;
@@ -3754,7 +4049,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       else if (Math.abs(wheelY) >= Math.abs(wheelX)) wheelAxis = 'y';
     }
     if (ev.cancelable) ev.preventDefault();
-    if (flyLock || wheelUsed) { useWheel(now); return; }
+    if (keysWait() || wheelUsed) { useWheel(now); return; }
     if (wheelAxis !== 'x' || !swipeEnabled) {
       if (Math.abs(wheelY) < 24) return;
       useWheel(now);
@@ -3763,502 +4058,61 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     if (Math.abs(wheelX) < 90) return;
     useWheel(now);
-    if (pagerBusy()) settleNow();
-    const card = curCard();
     // Natural scrolling reports negative deltaX for a rightward finger swipe.
-    if (card) flyOff(card, wheelX < 0 ? 1 : -1, 0.7, 0);
+    fly(wheelX < 0 ? 1 : -1, 0, PANEL_MS);
   }, {passive:false});
-
-  function cancelMotion() {
-    stopRetreat();
-    remainingRise?.cancel();
-    remainingRise = null;
-    if (flightRaf) cancelAnimationFrame(flightRaf);
-    stopFlightAnims();
-    restoreCard(flightCard);
-    if (d) restoreCard(d.card);
-    dragEndInternal();
-    // On resize the scroll offset can still refer to the old card height.
-    // Wait for the reanchored scroll before retiring any cards.
-    clearTimeout(pruneTimer);
-    releaseFlight(false);
-    document.body.classList.remove('dragging');
-  }
-  // Source/filter changes must invalidate old animations before new cards
-  // render; a late frame from the previous feed must never move the new one.
-  window.addEventListener('feed-reset', cancelMotion);
-  window.addEventListener('resize', cancelMotion);
-
-  // ── FLIGHT — card X and feed Y on one easing clock ──
-  function flyOff(card, dir, vel, fromDx, fromTouch = false, drag = null) {
-    stopRetreat();
-    if (motion) land();
-    if (flyLock || vt?.claimed || !card?.isConnected || card !== curCard()) { springBack(card, drag); return; }
-    ensureFeedAhead();
-    const allCards = Array.from(feed.querySelectorAll('.card[data-id]'));
-    const nextCard = allCards[allCards.indexOf(card) + 1];
-    // A loading connection is allowed to pause a gesture; it is never allowed
-    // to throw away the only visible content or snap back to an older card.
-    if (!nextCard) {
-      springBack(card, drag);
-      // At the end of a travel filter, show the card that says so.
-      const end = travelExhausted && feed.querySelector('.travel-end');
-      if (end) pagerGoTo(end);
-      return;
-    }
-    const generation = fillGeneration;
-    // A right swipe confirms the save before letting this card go.
-    if (dir > 0) {
-      const id = card.dataset.id;
-      const saved = saveArticle(articles.find(a => a.id === id));
-      if (saved === false) { springBack(card, drag); return; }
-      if (saved?.then) {
-        springBack(card, drag);
-        saved.then(ok => {
-          if (ok && generation === fillGeneration && card.dataset.id === id &&
-              !d && !touchCard && !flyLock && card.isConnected && card === curCard() &&
-              !feedInputBlocked() && liked.has(feedKey(id))) flyOff(card, dir, vel, 0, fromTouch);
-        });
-        return;
-      }
-    }
-    window.WSDiscoveryHint?.learned('swipe');
-    swipeDebug?.(dir > 0 ? 'save flight' : 'skip flight');
-    if (dir > 0) tickSaveBadge();
-    flyLock = true;
-    feedMotionLocked = true;
-    flightCard = card;
-
-    const li = ind(card,'like-ind'), si = ind(card,'skip-ind');
-    const stamp = dir > 0 ? li : si;
-    const other = dir > 0 ? si : li;
-    if (other) { other.style.opacity = '0'; other.classList.remove('armed'); }
-    if (stamp) { stamp.style.transition = 'none'; stamp.classList.add('armed'); }
-    unclipCard(card, true);
-
-    // Geometry (single upfront read pass — none inside the loop)
-    const startX = fromDx || 0;
-    const endX = dir * (window.innerWidth * 1.2);
-    const startScroll = feed.scrollTop;
-    const endScroll = feedCardTop(nextCard);
-
-    // Match the measured deceleration of a vertical flick. Blend in a quicker
-    // launch only for short, fast flicks, retaining the same gentle tail.
-    // Use the full curve from 180 ms or 60% travel. At 90 ms and under
-    // with at most 40% travel, expose the next card early for a repeat.
-    const lifted = drag?.next === nextCard ? drag.lift : 0;
-    const pace = lifted && drag.rise > 0 ? Math.min(1, Math.max(0,
-      (drag.elapsed - 90) / 90, (lifted / drag.rise - 0.4) / 0.2)) : 1;
-    const ease = fromTouch
-      ? `cubic-bezier(${.075 + .105 * pace},${.99 - .37 * pace},${.02 + .35 * pace},1)`
-      : EASE_OUT;
-    const absVel = Math.abs(vel || 0);
-    const dur = reducedMotion?.matches ? 0.01
-      : fromTouch ? (typeof nextCard.animate === 'function' ? 0.73 : 0.2)
-      : Math.max(0.26, Math.min(0.46, 0.46 - absVel * 0.10));
-
-    // Even a short touch flick shows its stamp as it leaves. Keep the wind-up
-    // for keyboard, wheel and short mouse gestures.
-    const hold = (fromTouch || reducedMotion?.matches || Math.abs(startX) >= 60) ? 0 : 0.22;
-    const windX = hold ? dir * Math.max(Math.abs(startX), 28) : startX;
-    const stampFrom = stamp ? (parseFloat(stamp.style.opacity) || 0) : 1;
-    // The panel rides out with the card: show it in full, then let it fade so
-    // its tint never covers the incoming article once the card is away.
-    if (stamp) stamp.style.opacity = '0';
-
-    card.style.transition = 'none';
-    card.style.zIndex = '2'; // the outgoing card flies over the incoming one
-    feed.style.scrollSnapType = 'none';
-    feed.style.webkitScrollSnapType = 'none';
-    feed.style.overflowY = 'hidden';
-    // Keep the next card painted throughout the rise, including short flicks.
-    nextCard.style.contentVisibility = 'visible';
-    flightNext = nextCard;
-
-    const holdMs = hold * 1000, durMs = dur * 1000, total = holdMs + durMs;
-    const rise = endScroll - startScroll;
-    const at = (x, y) => `translate3d(${x}px,${y}px,0)`;
-    const timing = {duration: total, fill: 'forwards'};
-    // Phase 1 (hold) — the stamp moment: the card winds up while the stamp pops in.
-    // Phase 2 — the flight: the card slides straight out to the side while
-    // the next card rises into place beneath it, both on one curve.
-    const fly = hold
-      ? [{transform: at(startX, 0), easing: EASE_OUT}, {transform: at(windX, 0), offset: holdMs / total, easing: EASE_OUT}, {transform: at(endX, 0)}]
-      : [{transform: at(startX, 0), easing: ease}, {transform: at(endX, 0)}];
-    const lift = hold
-      ? [{transform: 'translate3d(0,0,0)'}, {transform: 'translate3d(0,0,0)', offset: holdMs / total, easing: EASE_OUT}, {transform: `translate3d(0,${-rise}px,0)`}]
-      : [{transform: `translate3d(0,${-lifted}px,0)`, easing: ease}, {transform: `translate3d(0,${-rise}px,0)`}];
-    flightAnims = [animate(card, fly, timing), animate(nextCard, lift, timing)];
-    if (stamp && !reducedMotion?.matches) {
-      // The panel trails the card across the screen, so it leaves quickly:
-      // a key press shows it during the wind-up, a swipe fades it from where
-      // the drag left it, before it can cover the arriving article.
-      const out = holdMs + 200;
-      const frames = hold
-        ? [{opacity: stampFrom, easing: EASE_OUT}, {opacity: 1, offset: holdMs / out, easing: EASE_OUT}, {opacity: 0}]
-        : [{opacity: stampFrom, easing: EASE_OUT}, {opacity: 0}];
-      flightAnims.push(animate(stamp, frames, {duration: out, fill: 'forwards'}));
-    }
-    flightAnims = flightAnims.filter(Boolean);
-
-    const t0 = performance.now();
-    // Start both compositor animations on release, without waiting for a
-    // pending animation frame before the next card starts becoming visible.
-    if (fromTouch) for (const anim of flightAnims) anim.startTime = t0;
-    function landFlight() {
-      // Move to the exact offset in the same frame the transforms come off.
-      feed.scrollTop = feedCardTop(nextCard);
-      stopFlightAnims();
-      restoreCard(card);
-    }
-    function finishLanding() {
-      swipeDebug?.('flight landed');
-      if (generation !== fillGeneration) { cancelMotion(); return; }
-      releaseFlight(true);
-      ensureFeedAhead();
-    }
-    function frame(now) {
-      if (generation !== fillGeneration || !card.isConnected || !nextCard.isConnected) { cancelMotion(); return; }
-      const finished = flightAnims.length
-        ? flightAnims.every(anim => anim.playState === 'finished')
-        : now - t0 >= total;
-      if (!finished && now - t0 < total + 500) { flightRaf = requestAnimationFrame(frame); return; }
-      landFlight();
-      flightRaf = requestAnimationFrame(finishLanding);
-    }
-    flightRaf = requestAnimationFrame(frame);
-
-    if (fromTouch) {
-      const nextId = nextCard.dataset.id;
-      // At least half of this swipe's destination must be visible.
-      // A sideways grab still waits for four fifths and a direct hit.
-      claimLanding = (target, defer = false, vertical = false) => {
-        if (target !== nextCard || target.dataset.id !== nextId || generation !== fillGeneration ||
-            !card.isConnected || !nextCard.isConnected) return false;
-        // During a chain of swipes the viewport may still be finishing a rise.
-        // Use the fixed origin so replacing that animation keeps every pixel.
-        const top = remainingRise?.playState === 'running' ? riseOrigin : feed.getBoundingClientRect().top;
-        const y = nextCard.getBoundingClientRect().top - top;
-        if (y < -1 || y > feed.clientHeight / 2) return false;
-        if (!vertical && y > feed.clientHeight / 5) return 'rising';
-        if (defer) return true;
-        cancelAnimationFrame(flightRaf);
-        if (flightNext) {
-          const remaining = total - (flightAnims[1]?.currentTime ?? performance.now() - t0);
-          landFlight();
-          // Continue the rise on the viewport so the card is free to drag.
-          // Moving the snap target would also move the scroll position.
-          if (!vertical && y > 1 && remaining > 0 && !reducedMotion?.matches) {
-            remainingRise?.cancel();
-            riseOrigin = top;
-            remainingRise = animate(feed, [{transform: `translateY(${y}px)`}, {transform: 'none'}],
-              {duration: Math.min(remaining, 200), easing: EASE_OUT});
-          }
-        }
-        finishLanding();
-        return true;
-      };
-    }
-  }
-
-  // ── TOUCH ──
-  let startX=0, startY=0, swiping=false, lpTimer=null, touchCard=null;
-  let touchId, touchArticle, touchTime, arriving, ignoredX, heldStroke = false;
-  // A quick sideways flick lifted while it waited for the arriving article
-  // (see touchmove) plays as soon as that article has nearly landed: the
-  // moment a stroke still held would take over. A new touch drops it.
-  let queuedFly = null;
-  function dropQueuedFly() {
-    if (queuedFly) cancelAnimationFrame(queuedFly.frame);
-    queuedFly = null;
-  }
-  function playQueuedFly() {
-    const q = queuedFly;
-    if (!q) return;
-    const heading = pagerArriving();
-    if (q.generation !== fillGeneration || !q.card.isConnected || q.card.dataset.id !== q.id || vt?.claimed ||
-        flyLock || !swipeEnabled || feedInputBlocked() || (heading ? heading !== q.card : q.card !== curCard())) return dropQueuedFly();
-    if (!pagerYield(q.card)) { q.frame = requestAnimationFrame(playQueuedFly); return; }
-    queuedFly = null;
-    if (q.card === curCard()) flyOff(q.card, q.dir, q.vel, 0, true);
-  }
-  function queueFly(card, dir, vel) {
-    dropQueuedFly();
-    queuedFly = {card, id: card.dataset.id, dir, vel, generation: fillGeneration, frame: 0};
-    queuedFly.frame = requestAnimationFrame(playQueuedFly);
-  }
-  window.addEventListener('feed-reset', dropQueuedFly);
-  // Show the sideways movement without claiming the gesture. A short
-  // horizontal lead can still turn into a vertical swipe or a tap.
-  let lead = null;
-  function clearLead(retract = false) {
-    if (!lead) return;
-    clearDrag(lead);
-    if (retract && Math.abs(lead.dx) > 10 && !pagerBusy() && lead.card.isConnected) springBack(lead.card, lead);
-    else lead.card.style.transform = '';
-    lead = null;
-  }
-  function previewSide(dx, dy) {
-    const width = Math.abs(dx), ahead = width - Math.abs(dy);
-    if (ahead <= 0 || !swipeEnabled || !touchCard || arriving || flyLock || feedMotionLocked ||
-        touchCard.dataset.id !== touchArticle || pagerBusy() || window.visualViewport?.scale > 1.05)
-      return clearLead();
-    if (!lead) {
-      if (touchCard !== curCard()) return;
-      lead = prepareDrag(touchCard, true);
-    }
-    // Fade out near the diagonal. At the axis decision the offset is
-    // already one to one, including when the thumb drifts a few pixels.
-    paintDrag(lead, dx * Math.min(1, ahead / Math.min(10, width / 2)));
-  }
-  // Some browsers deliver pointer positions before the first touchmove.
-  if ('ontouchstart' in window) feed.addEventListener('pointermove', ev => {
-    if (ev.pointerType !== 'touch' || !ev.isPrimary || !touchCard || swiping || ignoredX ||
-        !vt || vt.moved || ev.target.closest('.card') !== touchCard) return;
-    previewSide(ev.clientX - startX, ev.clientY - startY);
-  }, {passive:true});
-  // A second touch might be another skip. Only pair completed, stationary
-  // taps on the same card, using the original start-to-start window.
-  let tap = null, lastTap = null, zoomUntil = 0;
-  function clearTaps() { tap = lastTap = null; }
-  function pauseTaps() { clearTaps(); zoomUntil = performance.now() + 1200; }
-  // The pager owns vertical touch movement, so the browser never pans the
-  // feed. A magnified page gets native panning back to move around.
-  const touchPages = 'ontouchstart' in window && !!window.visualViewport;
-  function syncTouchPages() {
-    const zoomed = window.visualViewport.scale > 1.05;
-    if (touchPages) feed.classList.toggle('touch-pages', !zoomed);
-    if (zoomed) { pauseTaps(); if (pagerBusy()) settleNow(); }
-  }
-  if (touchPages) syncTouchPages();
-  window.visualViewport?.addEventListener('resize', syncTouchPages);
-  feed.addEventListener('scroll', () => {
-    // A handoff can dispatch its own scroll after the new finger is down.
-    // Only that exact landing may preserve a pending stationary tap.
-    const pending = tap || lastTap;
-    if (pending?.landingTop != null && pending.landingTop === feed.scrollTop) pending.landingTop = null;
-    else clearTaps();
-  }, {passive:true});
-
-  async function finishTap(ev) {
-    const end = ev.changedTouches?.[0];
-    if (tap.card !== touchCard || swiping || feedMotionLocked || ev.touches.length ||
-        !end || end.identifier !== tap.id || Math.hypot(end.clientX - tap.x, end.clientY - tap.y) > 10 ||
-        performance.now() - tap.time >= 340 || feedInputBlocked() || tap.card !== curCard()) return clearTaps();
-    const {card, x, y, time} = tap;
-    if (lastTap?.card !== card || time - lastTap.time >= 340 || Math.hypot(x - lastTap.x, y - lastTap.y) >= 40) {
-      lastTap = tap; tap = null;
-      return;
-    }
-    clearTaps();
-    if (ev.cancelable) ev.preventDefault();
-    const id = card.dataset.id;
-    if (!await toggleLike(id) || !card.isConnected || card.dataset.id !== id ||
-        card !== curCard() || feedMotionLocked || feedInputBlocked()) return;
-    // A quick undo can arrive while the first bookmark is still visible.
-    document.querySelector('.heart')?.remove();
-    const h = document.createElement('div');
-    h.className = liked.has(feedKey(id)) ? 'heart' : 'heart unsaved';
-    h.innerHTML = uiIcon('bookmark');
-    h.style.cssText = `left:${x}px;top:${y}px`;
-    document.body.appendChild(h); setTimeout(() => h.remove(), 750);
-  }
-
-  document.addEventListener('touchstart', ev => {
-    dropQueuedFly();
-    heldStroke = false;
-    if (ev.touches.length > 1) { cancelTouch(); pauseTaps(); return; }
-    if (feedInputBlocked()) return clearTaps();
-    const card = ev.target.closest('.card');
-    if (!card || !feed.contains(card) || ev.target.closest('button,.acts,a')) return clearTaps();
-    // Moving the scroll position under a stationary image tap can retarget
-    // WebKit's click. Check eligibility now, then land only if the finger moves.
-    const image = !!ev.target.closest('[data-image-inspect]');
-    const handoff = flyLock;
-    if (handoff && !swipeEnabled) return clearTaps();
-    const hit = handoff && claimLanding?.(card, image);
-    if (handoff && !hit) return clearTaps();
-    arriving = hit === 'rising';
-    ignoredX = 0;
-    startX=ev.touches[0].clientX; startY=ev.touches[0].clientY;
-    swiping=false; touchCard=card;
-    touchId=ev.touches[0].identifier; touchArticle=card.dataset.id;
-    const time = performance.now();
-    touchTime = time;
-    if (arriving) return clearTaps();
-    if (time < zoomUntil || image || ev.target.closest('.cbg')) clearTaps();
-    else tap = {card, time, x:startX, y:startY, id:touchId, landingTop:handoff ? feed.scrollTop : null};
-    velReset(startX);
-    // A long press opens Ambient Mode for the article at rest under the finger,
-    // never for one a glide is carrying away.
-    if (ambientEnabled && !pagerMoving()) lpTimer = setTimeout(() => {
-      lpTimer = null;
-      if (ambientEnabled && !swiping && card === curCard() && !pagerBusy()) { clearLead(); openAmbient(card); touchCard = null; }
-    }, 620);
-  },{passive:true});
-
-  document.addEventListener('touchmove', ev => {
-    if (flyLock && !touchCard) { if (feed.contains(ev.target) && ev.cancelable) ev.preventDefault(); return; }
-    if (!touchCard) return;
-    if (ev.touches.length !== 1 || ev.touches[0].identifier !== touchId) return cancelTouch();
-    let dx = ev.touches[0].clientX - startX;
-    const dy = ev.touches[0].clientY - startY;
-    if (arriving) {
-      // The finger landed on the incoming card while it was still rising.
-      // Ignore all travel until it is ready. Only fresh movement can swipe it.
-      if (touchCard.dataset.id !== touchArticle || Math.abs(dy) > Math.abs(dx) + 8) return cancelTouch();
-      if (ev.cancelable) ev.preventDefault();
-      if (flyLock ? claimLanding?.(touchCard, true) !== true : touchCard !== curCard()) return;
-      arriving = false;
-      ignoredX = dx;
-      touchTime = performance.now();
-      startX = ev.touches[0].clientX; startY = ev.touches[0].clientY;
-      velReset(startX);
-      return;
-    }
-    // Retracing the ignored distance must never turn a cancelled skip into a save.
-    if (dx * ignoredX < 0) dx = Math.sign(dx) * Math.max(0, Math.abs(dx) - Math.abs(ignoredX));
-    if (flyLock) {
-      if (Math.hypot(dx, dy) <= 8) return; // still an image tap
-      if (claimLanding?.(touchCard) !== true) return cancelTouch();
-    }
-    if (tap && Math.hypot(dx, dy) > 10) clearTaps();
-    if (!swiping) {
-      if (Math.abs(dy)>Math.abs(dx)+8) { clearLead(); clearTimeout(lpTimer); touchCard=null; return; }
-      if (Math.abs(dx) <= 10) return previewSide(dx, dy);
-      clearTimeout(lpTimer);
-      // A short sideways lead can curve into either vertical direction.
-      // Wait until a sideways flick could actually commit.
-      if (dy !== 0 && (Math.abs(dx) <= SIDE_FLICK_MIN || Math.abs(dx) <= Math.abs(dy) + 10)) {
-        previewSide(dx, dy);
-        velPush(ev.touches[0].clientX);
-        if (swipeEnabled && ev.cancelable) ev.preventDefault();
-        return;
-      }
-      // A left/right action must belong to the current article. Never
-      // discard the prior vertical stop on an early or stale contact.
-      // A sideways stroke soon after a flick belongs to the article gliding
-      // in, even if the finger first landed on the one leaving. Hold it until
-      // the glide is close enough to settle instead of dropping it.
-      const incoming = pagerArriving();
-      if (incoming && touchCard !== incoming && incoming.dataset.id) {
-        touchCard = incoming; touchArticle = incoming.dataset.id;
-      }
-      if (!pagerYield(touchCard)) {
-        if (incoming && touchCard === incoming) {
-          heldStroke = true;
-          velPush(ev.touches[0].clientX);
-          if (swipeEnabled && ev.cancelable) ev.preventDefault();
-          return;
-        }
-        return cancelTouch();
-      }
-      if (touchCard !== curCard()) return cancelTouch();
-      clearLead();
-      swiping=true;
-      if (swipeEnabled) dragStart(touchCard, true, Math.abs(dx));
-    }
-    velPush(ev.touches[0].clientX);
-    if (swipeEnabled && ev.cancelable) { dragMove(dx); ev.preventDefault(); }
-  },{passive:false});
-
-  document.addEventListener('touchend', ev => {
-    clearTimeout(lpTimer);
-    if (touchCard && (ev.touches.length || ev.changedTouches?.[0]?.identifier !== touchId ||
-        touchCard.dataset.id !== touchArticle)) return cancelTouch();
-    // A diagonal thumb swipe can carry the card well to the side before the
-    // axis is decided. Honour what the card shows: a release after a clear
-    // sideways preview is a save or skip, not a spring back.
-    const shown = !swiping && lead && touchCard && swipeEnabled && !flyLock ? lead.dx : 0;
-    if (Math.abs(shown) > SIDE_FLICK_MIN && !pagerBusy() && touchCard === lead.card &&
-        touchCard === curCard() && touchCard.dataset.id === touchArticle) {
-      clearLead();
-      swiping = true;
-      dragStart(touchCard, true, Math.abs(shown));
-      dragMove(shown);
-    } else clearLead(true);
-    if (tap) finishTap(ev);
-    if (heldStroke && touchCard && !swiping && swipeEnabled && touchCard === (pagerArriving() || curCard())) {
-      const end = ev.changedTouches?.[0], dx = (end?.clientX ?? startX) - startX, vel = velGet();
-      if (shouldFly(dx, vel)) queueFly(touchCard, dx > 0 ? 1 : -1, vel);
-    }
-    heldStroke = false;
-    if (!touchCard || !swiping || flyLock) { touchCard=null; swiping=false; return; }
-    const card = touchCard; touchCard=null; swiping=false;
-    const drag = d, dx = d?.dx || 0;
-    if (drag) drag.elapsed = performance.now() - touchTime;
-    dragEndInternal();
-    if (!swipeEnabled) { springBack(card, drag); return; }
-    const vel = velGet();
-    if (shouldFly(dx, vel)) flyOff(card, dx>0?1:-1, vel, dx, true, drag);
-    else springBack(card, drag);
-  },{passive:false});
-
-  function cancelTouch() {
-    clearLead();
-    clearTaps();
-    clearTimeout(lpTimer);
-    heldStroke = false;
-    if (d) {
-      const drag = d;
-      dragEndInternal();
-      springBack(drag.card, drag);
-    }
-    touchCard = null;
-    swiping = false;
-  }
-  document.addEventListener('touchcancel', cancelTouch, {passive:true});
-  window.addEventListener('feed-reset', cancelTouch);
-  window.addEventListener('resize', cancelTouch);
 
   // ── DESKTOP: mouse dragging (non-touch devices) ──
   if (!HAS_TOUCH) {
-    let mCard = null, mDragging = false, mStartX = 0, mStartY = 0;
+    let mCard = null, mDragging = false, mStartX = 0, mStartY = 0, moves = [];
 
     document.addEventListener('mousedown', ev => {
-      if (ev.button !== 0 || !ambientEnabled || flyLock || !swipeEnabled || feedInputBlocked()) return;
+      if (ev.button !== 0 || !ambientEnabled || !swipeEnabled || feedInputBlocked()) return;
       const card = ev.target.closest('.card');
       if (!card || !feed.contains(card) || ev.target.closest('button,.acts,a')) return;
       mCard = card; mDragging = false;
       mStartX = ev.clientX; mStartY = ev.clientY;
-      velReset(ev.clientX);
+      moves = [{x: ev.clientX, t: performance.now()}];
     });
 
     document.addEventListener('mousemove', ev => {
-      if (!mCard || flyLock) return;
+      if (!mCard) return;
       const dx = ev.clientX - mStartX, dy = ev.clientY - mStartY;
       if (!mDragging) {
         if (Math.abs(dy) > Math.abs(dx) + 8) { mCard = null; return; }
         if (Math.abs(dx) <= 6) return;
+        if (!hold('x')) { mCard = null; return; }
         mDragging = true;
+        held.fadeFrom = Math.abs(dx);
         document.body.classList.add('dragging');
-        dragStart(mCard, false, Math.abs(dx));
       }
-      velPush(ev.clientX);
-      dragMove(dx);
+      if (held?.axis !== 'x') { mCard = null; mDragging = false; return; }
+      moves.push({x: ev.clientX, t: performance.now()});
+      if (moves.length > 5) moves.shift();
+      held.by = dx;
+      const t = motionTime(nextFrame());
+      setIndicators(aside.card, asideAt(t), held.fadeFrom);
+      paint(t);
       ev.preventDefault();
     });
 
     const endMouseDrag = () => {
       if (!mCard) return;
-      const card = mCard, wasDragging = mDragging;
+      const wasDragging = mDragging;
       mCard = null; mDragging = false;
       document.body.classList.remove('dragging');
-      if (!wasDragging) return;
-      const dx = d?.dx || 0;
-      dragEndInternal();
+      if (!wasDragging || held?.axis !== 'x') return;
       // Swallow the click that follows a drag so it can't hit a button
       const swallow = e => { e.stopPropagation(); e.preventDefault(); };
       document.addEventListener('click', swallow, {capture:true, once:true});
       setTimeout(() => document.removeEventListener('click', swallow, {capture:true}), 60);
-      const vel = velGet();
-      if (shouldFly(dx, vel)) flyOff(card, dx > 0 ? 1 : -1, vel, dx);
-      else springBack(card);
+      const [first, last] = [moves[0], moves[moves.length - 1]], ms = last.t - first.t, speed = ms > 0 ? (last.x - first.x) / ms : 0;
+      const flick = Math.abs(speed) > .55 && Math.abs(held.by) > 30 ? Math.sign(speed) : 0;
+      releaseAside(flick, speed, motionTime(nextFrame()));
     };
     const cancelMouseDrag = () => {
-      if(mCard)restoreCard(mCard);
-      mCard=null;mDragging=false;
-      if(d)dragEndInternal();
+      mCard = null; mDragging = false;
+      if (held?.axis === 'x') land();
       document.body.classList.remove('dragging');
     };
     // A lost release must not keep blocking independent trackpad gestures.
@@ -4272,6 +4126,15 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
 
   // ── DESKTOP: keyboard shortcuts ──
+  // A key that repeats, or is pressed again before the next article can be
+  // seen, must not save or skip it unread.
+  let keysUntil = 0;
+  const keysWait = () => performance.now() < keysUntil;
+  function flyByKey(dir) {
+    const card = curCard();
+    fly(dir, 0, PANEL_MS);
+    if (curCard() !== card) keysUntil = performance.now() + PANEL_MS + 180;
+  }
   document.addEventListener('keydown', ev => {
     // Preserve browser shortcuts and native button/link activation, and never
     // navigate or save the feed through an open settings panel or dialog.
@@ -4283,7 +4146,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       }
       return;
     }
-    if (flyLock && ['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','PageDown','PageUp','Home','End',' '].includes(ev.key)) { ev.preventDefault(); return; }
+    if (keysWait() && ['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','PageDown','PageUp','Home','End',' '].includes(ev.key)) { ev.preventDefault(); return; }
 
     if (ev.key === ' ') {
       if(!ambientEnabled)return;
@@ -4297,6 +4160,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
+      // A held key pages at a pace the eye can follow.
+      if (ev.repeat && rest && Math.abs(springAt(feedY, motionTime(nextFrame()))) > height * .3) return;
       pagerStep(ev.key === 'ArrowDown' ? 1 : -1);
       return;
     }
@@ -4304,9 +4169,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const card = curCard(); if (!card) return;
     const id = card.dataset.id;
     switch (ev.key) {
-      // Arrows launch a medium-flick flight (~0.39s)
-      case 'ArrowLeft':  ev.preventDefault(); flyOff(card, -1, 0.7, 0); break;
-      case 'ArrowRight': ev.preventDefault(); flyOff(card,  1, 0.7, 0); break;
+      case 'ArrowLeft':  ev.preventDefault(); flyByKey(-1); break;
+      case 'ArrowRight': ev.preventDefault(); flyByKey(1); break;
       case 'l': case 'L': toggleLike(id); break;
       case 's': case 'S': { const a = articles.find(x => x.id === id); if (a) doShare(a); break; }
       case 'r': case 'R': { const a = articles.find(x => x.id === id); if (a) window.open(a.url, '_blank', 'noopener'); break; }

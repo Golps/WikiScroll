@@ -417,7 +417,7 @@ test('a sideways drag starts without a jump, catches up with the finger and does
   }
 });
 
-test('a sideways drag gives way to a vertical swipe, and a lift, reset or cancellation puts it back', () => {
+test('a small sideways drag stays one when the finger moves up, and a lift, reset or cancellation puts it back', () => {
   for (const sign of [-1, 1]) for (const end of ['up', 'end', 'cancel', 'reset']) {
     const h = harness(5, 800, []), [a, b] = h.cards, touch = finger(h, a);
     touch('start', 180, 400);
@@ -426,11 +426,12 @@ test('a sideways drag gives way to a vertical swipe, and a lift, reset or cancel
     if (end === 'up') {
       h.step(40); touch('move', 180 + sign * 27, 320);
       h.step(42); touch('move', 180 + sign * 27, 250);
+      assert.ok(sign * h.spot(a).x > 5 && h.spot(a).y === 0);
       touch('end', 180 + sign * 27, 250);
     } else if (end === 'reset') h.reset();
     else touch(end, 180 + sign * 26, 402);
     h.step(950);
-    assert.equal(h.current(), end === 'up' ? 'w2' : end === 'reset' ? 'w1000' : 'w1');
+    assert.equal(h.current(), end === 'reset' ? 'w1000' : 'w1');
     assert.ok(!a.style.transform && !b.style.transform && !a.style.zIndex);
     assert.deepEqual(h.likes, []);
     assert.equal(h.refreshes, 0);
@@ -999,7 +1000,7 @@ test('a diagonal stroke always does something: it scrolls without saving, or str
     const h = harness(4, 700, [], false, true), a = h.cards[0];
     stroke(h, a, level
       ? [[13,17],[15,19],[16,20],[17,21],[18,22],[19,23],[45,25],[72,27]].map(([dx, up]) => [20, sign * dx, -up])
-      : [[18,16],[37,34],[44,42],[48,46],[50,48],[55,52]].map(([dx, up]) => [16, sign * dx, -up]));
+      : [[14,18],[29,37],[35,45],[38,49],[40,51],[44,56]].map(([dx, up]) => [16, sign * dx, -up]));
     h.step(100);
     const {x, y} = h.spot(a);
     assert.ok(level ? sign * x > 100 && Math.abs(y) < 10 : x === 0 && y < -100, `${sign}/${level}: ${x}, ${y}`);
@@ -1776,6 +1777,66 @@ test('a thumb that rolls sideways before it moves up scrolls, and one that bends
   bend.step(1200); bend.step(100);
   assert.equal(bend.current(), 'w2');
   assert.deepEqual(bend.likes, ['w1']);
+});
+
+test('a swipe keeps the direction it set off in until the finger lifts', () => {
+  // First 110 px one way, then 200 px the other, at two speeds.
+  for (const along of [-1, 1]) for (const across of [-1, 1]) for (const sideways of [false, true]) for (const pace of [16, 72]) {
+    const h = harness(5, 700, [], false, true), b = h.cards[1], touch = finger(h, b);
+    h.feed.scrollTop = 700;
+    const label = `${along}/${across}/${sideways}/${pace}`, move = (type, first, then) => sideways
+      ? touch(type, 200 + along * first, 400 + across * then) : touch(type, 200 + across * then, 400 + along * first);
+    move('start', 0, 0);
+    for (const [first, then] of [[30, 0], [70, 2], [110, 5], [112, 60], [113, 130], [113, 200]]) {
+      h.step(pace); move('move', first, then);
+      const {x, y} = h.spot(b);
+      assert.ok(sideways ? y === 0 && along * x >= 0 : x === 0 && along * y >= 0, `${label}: ${x}, ${y}`);
+    }
+    assert.ok(Math.abs(sideways ? h.spot(b).x : h.spot(b).y) > 100, label);
+    assert.deepEqual(h.likes, []);
+    move('end', 113, 200);
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), sideways || along < 0 ? 'w3' : 'w1', label);
+    assert.deepEqual(h.likes, sideways && along > 0 ? ['w2'] : [], label);
+  }
+});
+
+test('a finger that brings the article back to where it started can go on the other way', () => {
+  for (const sideways of [false, true]) for (const sign of [-1, 1]) {
+    const h = harness(5, 700, [], false, true), b = h.cards[1], touch = finger(h, b);
+    h.feed.scrollTop = 700;
+    touch('start', 200, 400);
+    const go = (dx, dy) => { h.step(30); touch('move', 200 + dx, 400 + dy); return h.spot(b); };
+    if (sideways) {
+      for (const x of [40, 110, 60, 20, 3]) go(sign * x, 0);
+      assert.ok(Math.abs(h.spot(b).x) < 8);
+      for (const up of [30, 80, 150]) go(sign * 3, -up);
+      assert.ok(h.spot(b).y < -100 && Math.abs(h.spot(b).x) < 8);
+      touch('end', 200 + sign * 3, 250);
+    } else {
+      for (const up of [40, 110, 60, 20, 3]) go(0, -up);
+      assert.ok(Math.abs(h.spot(b).y) < 8);
+      for (const x of [30, 80, 150]) go(sign * x, -3);
+      assert.ok(sign * h.spot(b).x > 100 && Math.abs(h.spot(b).y) < 8);
+      touch('end', 200 + sign * 150, 397);
+    }
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), 'w3');
+    assert.deepEqual(h.likes, !sideways && sign > 0 ? ['w2'] : []);
+  }
+});
+
+test('a save or skip toward a top corner never starts out as a scroll', () => {
+  // The arc a thumb makes: steep at first, then flatter.
+  for (const sign of [-1, 1]) for (const pace of [16, 40]) {
+    const h = harness(4, 700, [], false, true), a = h.cards[0], touch = finger(h, a), arc = [[3, 4], [10, 12], [23, 25], [42, 42], [64, 58], [88, 71], [108, 80], [120, 84]];
+    touch('start', 200, 500);
+    for (const [dx, up] of arc) { h.step(pace); touch('move', 200 + sign * dx, 500 - up); assert.equal(h.spot(a).y, 0); }
+    touch('end', 200 + sign * 120, 416);
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), 'w2');
+    assert.deepEqual(h.likes, sign > 0 ? ['w1'] : []);
+  }
 });
 
 test('a swipe can start on a button or a link', () => {

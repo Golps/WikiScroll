@@ -3658,26 +3658,25 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // One recogniser reads every touch on the feed and decides whether it is
   // up/down or sideways, so the two can never both act, and no angle does
   // nothing. A clear direction counts from the first few pixels. A diagonal
-  // one waits a little longer (up to DECIDED), then takes the nearer axis,
-  // with some preference for scrolling: a scroll is easy to undo, a save or a
-  // skip is not. Sideways waits a little longer too, because a thumb often
-  // rolls to the side before it moves up. Angles are degrees from level.
-  const DECIDED = 44, DIAGONAL = 38, SURE_UP = 62, SURE_LEVEL = 18;
+  // one waits a little longer (up to DECIDED), then falls on one side of the
+  // line. Sideways waits a little longer too, because a thumb often rolls to
+  // the side before it moves up. Angles are degrees from level. The line is
+  // higher on the way up, where a save toward a top corner starts out steeper
+  // than it ends, and lower on the way down, where a scroll starts out flatter.
+  const DECIDED = 48, LINE_UP = 48, LINE_DOWN = 40, SURE_UP = 66, SURE_LEVEL = 24;
   const angleOf = (dx, dy) => Math.atan2(Math.abs(dy), Math.abs(dx)) * 180 / Math.PI;
-  function axisOf(dx, dy) {
-    const far = Math.hypot(dx, dy), angle = angleOf(dx, dy), k = clamp((far - 10) / (DECIDED - 10), 0, 1);
-    if (far >= 8 && angle >= SURE_UP + k * (DIAGONAL - SURE_UP)) return 'y';
-    if (far >= (angle <= 12 ? 16 : 24) && angle <= SURE_LEVEL + k * (DIAGONAL - SURE_LEVEL)) return 'x';
+  // A thumb turns about its joint, so its strokes are arcs. The second half of
+  // the way so far says better where one will end up than all of it does, and
+  // it leaves out how the thumb rolled as it touched down.
+  function axisOf(s, from = s, lifting = false) {
+    const {x, y} = latest(s), away = p => Math.hypot(p.x - from.x, p.y - from.y), far = away({x, y});
+    let i = s.samples.length - 1;
+    while (i > 0 && away(s.samples[i]) > far / 2) i--;
+    const angle = angleOf(x - s.samples[i].x, y - s.samples[i].y), line = y < from.y ? LINE_UP : LINE_DOWN;
+    const k = lifting ? 1 : clamp((far - 10) / (DECIDED - 10), 0, 1);
+    if (far >= 8 && angle >= SURE_UP + k * (line - SURE_UP)) return 'y';
+    if ((lifting || far >= (angle <= 12 ? 16 : 24)) && angle <= SURE_LEVEL + k * (line - SURE_LEVEL)) return 'x';
     return '';
-  }
-  // A thumb moves in an arc, so the first few pixels can point the wrong way.
-  // The stroke's overall direction can still correct that: for a while in a
-  // quick stroke, not for long in a slow drag, where the article has visibly
-  // gone along. Coming back to where it started never does.
-  const TURN_BY = {y: 1.25, x: 1.05};
-  function bends(s, dx, dy, now) {
-    const across = Math.abs(s.axis === 'y' ? dx : dy);
-    return s.peak <= (now - s.began < 450 ? 200 : 100) && across >= Math.max(24, s.peak * TURN_BY[s.axis]);
   }
   const FLICK_WINDOW = 90;  // ms: how far back a stroke's speed is measured
   const FLICK_SPEED = {x: .45, y: .3}, FLICK_TRAVEL = {x: 24, y: 12};
@@ -3710,7 +3709,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const axis = s.axis, last = latest(s), dir = Math.sign(last[axis] - s[axis]), far = Math.abs(last[axis] - s[axis]);
     if (far < s.peak * .7) return 0; // it was on its way back to where it started: that takes a swipe back
     // Its speed at the end, or on the way there if it slowed down.
-    const speed = Math.max(...[45, FLICK_WINDOW].map(span => strokeSpeed(s, axis, span, now) * dir)), ms = last.t - s.began;
+    const speed = Math.max(...[45, FLICK_WINDOW].map(span => strokeSpeed(s, axis, span, now) * dir)), ms = s.wentOn - s.began;
     // A very quick flick is seen just two or three times, short of its real
     // length. Joining a glide takes a deliberate stroke, not a bouncing finger.
     const least = s.moving ? 22 : ms < 50 ? Math.min(14, FLICK_TRAVEL[axis]) : FLICK_TRAVEL[axis];
@@ -3720,7 +3719,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // A quick stroke counts even if the finger stopped for a moment before it
     // lifted.
     const q = QUICK[axis];
-    return far >= q.far && ms <= q.ms && far >= ms * q.pace && now - last.t <= q.rest && speed > -.15 ? dir : 0;
+    return far >= q.far && ms <= q.ms && far >= ms * q.pace && now - s.wentOn <= q.rest && speed > -.15 ? dir : 0;
   }
   // A fast swipe can lose contact for an instant and touch down again a little
   // further along. That is still the same swipe, not a second one.
@@ -3850,11 +3849,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       const dx = next.x - s.x, dy = next.y - s.y;
       if (!s.axis) {
         if (Math.hypot(dx, dy) > 10) { clearTaps(); clearTimeout(pressTimer); }
-        const axis = axisOf(dx, dy);
+        const axis = axisOf(s);
         if (axis) take(s, axis, last, now);
       } else {
         s.peak = Math.max(s.peak, Math.abs(next[s.axis] - s[s.axis]));
-        if (s === lead && !s.turned && bends(s, dx, dy, now)) turn(s, last);
+        if (Math.abs(next[s.axis] - last[s.axis]) >= 1) s.wentOn = now;
+        if (s === lead) reconsider(s, last, now);
       }
     }
     // The browser must not pan the feed. Its style sees to that on touch
@@ -3868,8 +3868,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (held.heading) {
       // Turning back hands the whole position to the finger.
       const back = held.heading * point.y;
-      lead.crest = Math.min(lead.crest ?? held.heading * lead.y, back);
-      if (back - lead.crest > 12) catchFeed(t);
+      held.crest = Math.min(held.crest ?? held.heading * lead.y, back);
+      if (back - held.crest > 12) catchFeed(t);
     }
     follow(point, t);
   }, {passive: false});
@@ -3879,9 +3879,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const d = latest(s)[axis] - s[axis];
     s.axis = axis;
     s.origin = s[axis];
+    s.home = {x: s.x, y: s.y, t: s.began};
+    s.wentOn = now; // when it last moved along its axis; to and fro across it counts as rest
     // A browser can hold back the first dozen pixels, and a stroke can take a
     // while to decide. Neither should make the article jump.
-    s.slack = Math.min(Math.abs(d), axis === 'x' ? 36 : Math.max(12, Math.abs(last.y - s.y)));
+    s.slack = Math.min(Math.abs(d), axis === 'x' ? 44 : Math.max(12, Math.abs(last.y - s.y)));
     clearTaps();
     clearTimeout(pressTimer);
     if (pinches(s, now)) {
@@ -3904,19 +3906,24 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     else lead = s;
     swipeDebug?.(`${axis === 'y' ? 'scroll' : 'swipe'} ${Math.round(angleOf(latest(s).x - s.x, latest(s).y - s.y))}°${s.idle ? ' ignored' : ''}`);
   }
-  // Change to the other axis. What the finger had moved so far springs back.
-  function turn(s, last) {
-    const t = motionTime(nextFrame());
-    if (s.axis === 'y' && (!swipeEnabled || !rest.dataset?.id)) return;
-    if (s.axis === 'y') feedY = spring(topOf(rest) - feedAt(t), -feedSpeed(t), RATE, t);
-    else { aside.spring = spring(asideAt(t), 0, RATE, t); clearIndicators(aside.card, 'opacity .25s'); }
-    held = null;
-    s.axis = s.axis === 'y' ? 'x' : 'y';
-    s.turned = true;
-    s.origin = last[s.axis];
-    s.slack = s.peak = 0;
-    hold(s.axis, latest(s).y > s.y);
-    swipeDebug?.(s.axis === 'y' ? 'turned to scroll' : 'turned to swipe');
+  // A stroke that has moved the article keeps its direction until the finger
+  // lifts. It can only go the other way while the article is where it started,
+  // or once the finger has brought it back there. A thumb often rolls as it
+  // sets off, so a stroke that has only just begun gets a little more room.
+  const HOME = 8, SETTING_OFF = 24; // px
+  function reconsider(s, last, now) {
+    if (Math.abs(held.by) >= (now - s.began < 150 ? SETTING_OFF : HOME)) { s.home = null; return; }
+    s.home ||= last;
+    const axis = axisOf(s, s.home), {x, y, t: began} = s.home, t = motionTime(nextFrame());
+    if (axis === s.axis) s.home = latest(s);
+    else if (axis && !s.echo && !pinches(s, now) && (axis === 'y' || swipeEnabled && rest.dataset?.id)) {
+      // What little the article has moved springs back.
+      if (axis === 'x') feedY = spring(topOf(rest) - feedAt(t), -feedSpeed(t), RATE, t);
+      else { aside.spring = spring(asideAt(t), 0, RATE, t); clearIndicators(aside.card, 'opacity .25s'); }
+      held = lead = null;
+      Object.assign(s, {x, y, began, peak: 0});
+      take(s, axis, last, now);
+    }
   }
 
   // A stroke ends with a lift, a handover (another finger took over) or a
@@ -3927,7 +3934,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       s.samples.push(last = {x: point.clientX, y: point.clientY, t: now});
     if (!s.axis && !s.idle && how === 'lift' && strayed(s) >= 20) {
       // Over before it was clear: take the nearer axis now.
-      take(s, angleOf(last.x - s.x, last.y - s.y) >= DIAGONAL ? 'y' : 'x', s.samples[s.samples.length - 2], now);
+      take(s, axisOf(s, s, true), s.samples[s.samples.length - 2], now);
     }
     strokes.delete(s.id);
     if (s !== lead) return startChores();

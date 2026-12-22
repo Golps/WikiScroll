@@ -2084,7 +2084,8 @@ function renderCard(a) {
         <button class="act">${atlasIcon.share}<span>Share</span></button>
         <button class="act cta${isHow?' hcta':''}"><span>Read full article</span>${atlasIcon.arrow}</button>
       </div>
-    </div>`;
+    </div>
+    <div class="veil" aria-hidden="true"></div>`;
   card.querySelector('.art-title').textContent = a.title;
   card.querySelector('.art-body').textContent  = a.body;
   const [likeBtn,shareBtn,readBtn] = card.querySelectorAll('.acts > .act');
@@ -3175,7 +3176,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     painted = cards;
   }
   function clearCard(card) {
-    card.style.transform = '';
+    card.style.transform = parked.get(card) || '';
     card.style.transition = '';
     if (!primed.includes(card)) {
       card.style.contentVisibility = '';
@@ -3186,6 +3187,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const top = topOf(rest), now = feedAt(t);
     showOnly(cardsBetween(Math.min(now, top), Math.max(now, top)));
     for (const card of painted) card.style.transform = place(card, top - now, t);
+    if (aside?.veil) aside.veil.style.opacity = dimAt(asideAt(t));
   }
   // Keep the articles around the current one rendered and, on touch screens,
   // each on its own layer. Starting or ending a swipe then repaints nothing,
@@ -3193,17 +3195,29 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   function prime(card) {
     const next = card?.nextElementSibling;
     const keep = card ? [card.previousElementSibling, card, next, next?.nextElementSibling].filter(isCard) : [];
-    const layers = feed.classList.contains('touch-pages');
-    for (const el of primed) if (!keep.includes(el) && !painted.includes(el) && !flightOf(el)) {
-      el.style.contentVisibility = '';
-      el.style.willChange = '';
+    const moving = el => painted.includes(el) || flightOf(el);
+    park(card);
+    for (const el of primed) if (!keep.includes(el) && !moving(el)) {
+      el.style.contentVisibility = el.style.willChange = el.style.transform = '';
     }
     primed = keep;
     primedFor = card;
     for (const el of keep) {
       el.style.contentVisibility = 'visible';
-      if (layers) el.style.willChange = 'transform';
+      if (feed.classList.contains('touch-pages')) el.style.willChange = 'transform';
+      if (!moving(el)) el.style.transform = parked.get(el) || '';
     }
+  }
+  // Safari only paints a layer once some of it is in view, and repaints it when
+  // it first gets a transform. So on touch screens the neighbours wait one
+  // pixel inside the edges of the feed, where nothing shows of them.
+  const parked = new Map(); // article: its transform while nothing moves
+  function park(card) {
+    parked.clear();
+    if (!card || !feed.classList.contains('touch-pages')) return;
+    parked.set(card, at(0, 0));
+    parked.set(card.nextElementSibling, at(0, -1));
+    parked.set(card.previousElementSibling, at(0, 1));
   }
 
   // ── SAVE AND SKIP PANELS ──
@@ -3228,6 +3242,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (panel) { panel.style.transition = transition; panel.style.opacity = '0'; panel.classList.remove('armed'); }
     }
   }
+  // The next article is dim behind a sideways drag, so that its text doesn't
+  // compete with the Save/Skip panel, and lights up once the swipe commits. A
+  // plain cover does it: fading the article itself would redraw all of it.
+  const DIM = .82;
+  const dimAt = x => Math.round(DIM * clamp(Math.abs(x) / 36, 0, 1) * 100) / 100;
   // Let the Save/Skip panels paint outside a moving card, or clip it again.
   // An article the pager keeps rendered stays visible.
   function unclipCard(card, on) {
@@ -3245,11 +3264,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     dropAside();
     const next = card.nextElementSibling;
     // The next article follows a sideways drag up just as it follows a
-    // vertical one. It stays dimmed until the swipe commits, so its text
-    // doesn't compete with the Save/Skip panel.
+    // vertical one.
     const follows = next?.dataset?.id && !flightOf(next) && !reducedMotion?.matches;
-    aside = {card, next: follows ? next : null, rise: follows ? topOf(next) - topOf(card) : 0, spring: null};
-    if (follows) next.classList.add('incoming');
+    aside = {card, next: follows ? next : null, rise: follows ? topOf(next) - topOf(card) : 0, spring: null, veil: follows ? next.querySelector('.veil') : null};
     clearIndicators(card);
     // The Save/Skip panels sit just outside the card's edges, in the gap it
     // leaves. Let them paint there while the card is moved.
@@ -3258,9 +3275,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   function dropAside() {
     if (!aside) return;
-    const {card, next} = aside;
+    const {card, veil} = aside;
     aside = null;
-    next?.classList.remove('incoming');
+    if (veil) veil.style.opacity = '';
     card.style.zIndex = '';
     unclipCard(card, false);
   }
@@ -3268,8 +3285,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // Never leave invisible full-height slots behind: readers can swipe back.
   function endFlight(f) {
     flights = flights.filter(other => other !== f);
-    f.anim?.cancel();
-    f.fade?.cancel();
+    for (const anim of [f.anim, f.fade, f.light]) anim?.cancel();
     clearCard(f.card);
     f.card.style.zIndex = '';
     if (f.x) { clearIndicators(f.card, ''); unclipCard(f.card, false); }
@@ -3277,10 +3293,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
 
   // ── PLAYING IT ──
   const FRAME_STEP = 10; // ms between keyframes
-  function bake(card, t, end, where) {
+  function bake(el, t, end, look) {
     const ms = Math.max(1, end - t), steps = Math.max(1, Math.round(ms / FRAME_STEP));
-    const frames = Array.from({length: steps + 1}, (_, i) => ({transform: where(t + ms * i / steps)}));
-    return card.animate(frames, {duration: ms, fill: 'forwards'});
+    return el.animate(Array.from({length: steps + 1}, (_, i) => look(t + ms * i / steps)), {duration: ms, fill: 'forwards'});
   }
   function stopAnims() {
     for (const anim of anims) anim.cancel();
@@ -3300,14 +3315,18 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       // The inline offset covers the frame before the animation starts. It is
       // not back-dated: a page that is busy now delays the glide, no more.
       card.style.transform = place(card, top - feedAt(t), t);
-      if (end > t) anims.push(bake(card, t, end, time => place(card, top - feedAt(time), time)));
+      if (end > t) anims.push(bake(card, t, end, time => ({transform: place(card, top - feedAt(time), time)})));
+    }
+    if (aside?.veil && end > t) {
+      aside.veil.style.opacity = dimAt(asideAt(t));
+      anims.push(bake(aside.veil, t, end, time => ({opacity: dimAt(asideAt(time))})));
     }
     for (const f of flights) {
       if (f.anim && f.base === top - topOf(f.card)) continue;
       f.anim?.cancel();
       f.base = top - topOf(f.card);
       f.card.style.transform = flightAt(f, t);
-      f.anim = f.end > t ? bake(f.card, t, f.end, time => flightAt(f, time)) : null;
+      f.anim = f.end > t ? bake(f.card, t, f.end, time => ({transform: flightAt(f, time)})) : null;
     }
     playedFrom = t;
     feedGliding = true;
@@ -3388,6 +3407,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       const left = motionEnd() - motionTime(nextFrame());
       swipeDebug(left > 40 ? `EARLY land ${Math.round(left)}ms left` : 'land', left > 40);
     }
+    if (target) park(target);
     clearMotion();
     if (target?.isConnected) {
       measure();
@@ -3562,7 +3582,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // It is gone once it has crossed the edge and its panel has faded.
     flight.end = t + wait + PANEL_OUT_MS;
     while (Math.abs(out + springAt(flight.x, flight.end)) < width + 8 && flight.end < springEnd(flight.x)) flight.end += FRAME_STEP;
-    if (aside?.next) aside.next.classList.remove('incoming');
+    const animated = typeof card.animate === 'function' && !reducedMotion?.matches;
+    if (aside?.veil) {
+      aside.veil.style.opacity = '';
+      if (animated) flight.light = aside.veil.animate([{opacity: dimAt(x)}, {opacity: 0}], {duration: 300, easing: EASE_OUT});
+    }
     aside = null;
     painted = painted.filter(other => !flightOf(other) && other !== card);
     flights.push(flight);
@@ -3580,7 +3604,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       stamp.style.transition = 'none';
       stamp.classList.add('armed');
       stamp.style.opacity = '0';
-      if (typeof stamp.animate === 'function' && !reducedMotion?.matches) flight.fade = stamp.animate(wait
+      if (animated) flight.fade = stamp.animate(wait
         ? [{opacity: from, easing: EASE_OUT}, {opacity: 1, offset: wait / total, easing: EASE_OUT}, {opacity: 0}]
         : [{opacity: from, easing: EASE_OUT}, {opacity: 0}], {duration: total, fill: 'forwards'});
     }

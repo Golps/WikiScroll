@@ -57,7 +57,7 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
     directRequest:async()=>{directCalls++;return [];},
   });
   vm.runInContext(`const TRIP_STYLES_VERSION=2;let curMode='wiki',curLang='en',depthLevel=3,curTopics=new Set(),travelFilters={place:'',style:''},helpMode='off',showMature=false,showImageless=false;
-    let queue=[],articles=[],filling=false,hinted=false,fillGeneration=0,fillBudget=null,apiCooldownUntil=0,supplyUnreachable=false,travelExhausted=false,travelContinuing=false;
+    let queue=[],articles=[],filling=false,hinted=false,fillGeneration=0,fillBudget=null,apiCooldownUntil=0,supplyUnreachable=false,travelExhausted=false,travelContinuing=false,feedGliding=false,feedMotionLocked=false;
     const helpTypeQuery=()=>'',matchesHelpTypes=a=>Array.isArray(a.needs)&&a.needs.some(n=>['sources','citations','unsourced','copyedit','clarify','images','outdated','incomplete','stub'].includes(n));
     const fetchWiki=()=>directRequest(),fetchWikiByTopic=()=>directRequest(),fetchVoyage=()=>directRequest();
     ${voyage}
@@ -172,6 +172,16 @@ test('a cached reserve restores only the exact source, language, and preference 
   h.run('curTopics.clear();');
   assert.equal(h.run('restoreFeedReserve().length'),20);
   assert.equal(h.run('restoreFeedReserve()[0].id'),'w6');
+});
+
+test('the reserve is written once the feed is still, not under a moving finger or article', async () => {
+  for(const moving of ['feedGliding','feedMotionLocked']){
+    const h=harness();h.add(batch(25));h.run('ensureFeedAhead()');
+    h.run(moving+'=true');h.persist();await h.fire(300);
+    assert.equal(h.run('restoreFeedReserve().length'),0,moving);
+    h.run(moving+'=false');await h.fire(300);
+    assert.equal(h.run('restoreFeedReserve().length'),25,moving);
+  }
 });
 
 test('starter fallback never substitutes English random content for explicit filters', async () => {

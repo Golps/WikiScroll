@@ -3858,10 +3858,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       }
     }
     // The browser must not pan the feed. Its style sees to that on touch
-    // screens (touch-pages); elsewhere every move does. It would also
-    // pinch-zoom with a resting thumb and a swiping finger.
-    const others = touches.filter(p => { const s = strokes.get(p.identifier); return !s || settled(s, now); }).length;
-    if (ev.cancelable && (lead || (touches.length > 1 ? others : !feed.classList.contains('touch-pages')))) ev.preventDefault();
+    // screens (touch-pages); elsewhere every move does. Nor may it take a
+    // resting thumb and a swiping finger for a pinch. A real pinch is its own.
+    const resting = touches.some(p => { const s = strokes.get(p.identifier); return !s || settled(s, now); });
+    const ours = lead || (touches.length > 1 ? resting : !feed.classList.contains('touch-pages'));
+    if (ev.cancelable && ours && ![...strokes.values()].some(s => s.pinch)) ev.preventDefault();
     if (!lead) return;
     const t = motionTime(nextFrame()), point = latest(lead);
     if (held.heading) {
@@ -3884,7 +3885,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     clearTaps();
     clearTimeout(pressTimer);
     if (pinches(s, now)) {
-      for (const other of strokes.values()) other.idle = true;
+      for (const other of strokes.values()) other.idle = other.pinch = true;
       if (lead) finish(lead, 'cancel', now);
       return pauseTaps();
     }

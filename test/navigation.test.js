@@ -908,73 +908,6 @@ test('a run of re-flicks builds a few articles at a time instead of running out'
   assert.ok(limits.at(-1) > 4, 'the landing fills up the rest');
 });
 
-// Reproduce a native pan with a 41ms gap between its last two samples.
-// The browser can deliver the last move and lift together and snap backward.
-function nativeRelease(h, mode = '') {
-  const touch = finger(h, h.cards[0], '', true);
-  touch('start', 200, 500, 1, 0);
-  for (const [time, dy] of [[34,64],[62,128],[94,192],[135,256]]) {
-    touch('move', 200, 500 - dy, 1, time);
-    h.feed.scrollTop = dy - 15;
-    h.dispatch('feed', 'scroll');
-  }
-  if (mode === 'jitter') touch('move', 202, 245, 1, 211);
-  const lift = mode === 'hold' || mode === 'jitter' ? 227 : 156;
-  touch(mode === 'cancel' ? 'cancel' : 'end', 200, mode === 'reverse' ? 254 : 244, 1, lift);
-}
-
-// A straight drag starts native scrolling. A diagonal start can leave the
-// reader in control after it prevents the first ambiguous move.
-function settledDrag(drift, path, lift = 8) {
-  const h = harness(5, 844), touch = finger(h, h.cards[1]);
-  h.feed.scrollTop = 844;
-  touch('start', 200, 600, 4, 2000);
-  for (const [ms, up] of path) {
-    touch('move', 200 + drift, 600 - up, 4, 2000 + ms);
-    if (!drift) {
-      // Native scrolling can cover less ground than the finger.
-      h.feed.scrollTop = 844 + Math.max(0, up - 28);
-      h.dispatch('feed', 'scroll');
-    }
-  }
-  const [ms, up] = path.at(-1);
-  touch('end', 200 + drift, 600 - up, 4, 2000 + ms + lift);
-  if (!drift) {
-    h.feed.scrollTop -= 6;
-    h.dispatch('feed', 'scroll');
-    if (h.feed.style.scrollSnapType !== 'none') h.feed.scrollTop = 844;
-  }
-  h.step(900);
-  assert.deepEqual(h.likes, []);
-  assert.equal(h.feed.style.overflowY || '', '');
-  return h.feed.scrollTop;
-}
-
-// Chromium can keep scrolling every frame while delivering only the start
-// and end of a slow stroke as touchmove events. These positions are from a
-// 99 px drag in 272 ms, followed 112 ms later by a second drag on the arrival.
-function sparsePan(sign, mode = 'steady') {
-  const h = harness(7, 726);
-  const base = 3 * 726, y = sign > 0 ? 611 : 239;
-  h.feed.scrollTop = base;
-  const touch = finger(h, h.cards[3], '', true);
-  touch('start', 190, y, 1, 0);
-  for (const [ms, distance] of [[9,3], [16,6], [25,9], [42,15], [58,21]])
-    touch('move', 190, y - sign * distance, 1, ms);
-  for (const [ms, distance] of [[59,3], [75,10], [92,17], [109,23], [126,29], [142,35],
-                               [159,41], [176,47], [192,53], [209,59], [226,65], [242,71], [259,77]]) {
-    if (mode === 'still' || (mode === 'pause' && ms > 92 && ms < 226)) continue;
-    if (mode === 'early' && ms > 176) continue;
-    const delta = mode === 'opposite' ? -distance : mode === 'jitter' ? distance % 3 : distance;
-    h.feed.scrollTop = base + sign * delta;
-    h.dispatch('feed', 'scroll', {timeStamp:ms});
-  }
-  const distance = mode === 'small' ? 43 : 99;
-  touch('move', 190, y - sign * distance, 1, 272);
-  touch(mode === 'cancel' ? 'cancel' : 'end', 190, y - sign * distance, 1, mode === 'hold' ? 375 : 272);
-  return h;
-}
-
 function startUp(h) {
   const first = finger(h);
   first('start', 200, 500); h.step(70);
@@ -1030,35 +963,33 @@ test('a diagonal start still allows an intentional save or skip', () => {
   }
 });
 
-function thumbSwipe(h, distance, duration, {rest = 0, hold = 12, drift = 0} = {}) {
-  const touch = finger(h, h.cards[1]);
-  const top = h.feed.scrollTop;
-  touch('start', 190, 620);
-  h.step(rest);
-  const steps = Math.round(duration / 16);
-  for (let i = 1; i <= steps; i++) {
-    h.step(duration / steps);
-    touch('move', 190 + drift * i / steps, 620 - distance * i / steps);
-  }
-  assert.equal(h.feed.scrollTop, top + distance, 'the card follows the whole stroke');
-  h.step(hold);
-  touch('end', 190 + drift, 620 - distance);
-}
-
-test('a busy callback before a glide frame cannot change its position on the same timeline', () => {
-  function positions(late) {
-    const h = harness(5, 844);
-    startUp(h);
-    const clock = h.context.performance.now;
-    const offsets = [];
-    for (let i = 0; i < 12; i++) {
-      h.context.performance.now = () => clock() + (late && i % 2 ? 8 : 0);
-      h.step(1000 / 60);
-      offsets.push(h.feed.scrollTop);
-    }
-    return offsets;
-  }
-  assert.deepEqual(positions(true), positions(false));
+test('a busy page delays a glide; it never skips ahead to where it should have been', () => {
+  const anims = [], h = harness(6, 800, anims, false, true), b = h.cards[1];
+  flick(h, h.cards[0], 1);
+  // The page is busy, so the browser starts the animations 120 ms late.
+  const late = h.context.performance.now() + 120, playing = liveAnims(anims), {duration} = playing[0].options;
+  for (const anim of playing) { anim.startTime = null; anim.began = Infinity; }
+  h.step(120);
+  for (const anim of playing) anim.startTime = anim.began = late;
+  h.step(80);
+  // A finger finds the feed where the late glide has brought it.
+  const touch = finger(h, b), first = h.spot(b).y;
+  touch('start', 200, 500); h.step(16);
+  const before = h.spot(b).y;
+  touch('move', 200, 488);
+  const taken = before - h.spot(b).y;
+  assert.ok(taken >= -3 && taken <= first - before + 3, `it takes over at ${h.spot(b).y} after ${before}`);
+  touch('cancel', 200, 488); h.step(1200);
+  // Without a finger the landing waits just as long.
+  const again = [], g = harness(6, 800, again, false, true);
+  flick(g, g.cards[0], 1);
+  const start = g.context.performance.now() + 120;
+  for (const anim of liveAnims(again)) anim.startTime = start;
+  g.step(duration + 60);
+  assert.equal(g.gliding, true);
+  g.step(100);
+  assert.equal(g.gliding, false);
+  assert.equal(g.current(), 'w2');
 });
 
 test('a diagonal stroke always does something: it scrolls without saving, or straightens out into a save or skip', () => {
@@ -1642,4 +1573,245 @@ test('quick repeated flicks are capped so a glide never zips past in a blink', (
   const launch = (offsetOf(frames[0]) - offsetOf(frames[1])) / (glide.options.duration / (frames.length - 1));
   assert.ok(launch <= 4.05, `launch speed ${launch} px/ms`);
   assert.ok(glide.options.duration >= 340);
+});
+
+// Several fingers: every event lists all that are down, as in a browser.
+function fingers(h, card = h.cards[0]) {
+  const down = new Map(), target = {closest: selector => selector === '.card' ? card : null};
+  return (type, id, x, y) => {
+    const point = {clientX: x, clientY: y, identifier: id};
+    if (type === 'end' || type === 'cancel') down.delete(id); else down.set(id, point);
+    const event = {target, touches: [...down.values()], changedTouches: [point]};
+    return h.dispatch('document', 'touch' + type, h.dispatch('feed', 'touch' + type, event));
+  };
+}
+
+test('every angle does something, and slanted strokes do what they look like', () => {
+  // Degrees from straight up, clockwise. Quick flicks and slower swipes.
+  for (const [length, ms] of [[90, 110], [160, 170], [230, 300]]) for (let angle = 0; angle < 360; angle += 5) {
+    const h = harness(7, 700, [], false, true), card = h.cards[3], radians = angle * Math.PI / 180;
+    h.feed.scrollTop = 3 * 700;
+    const path = Array.from({length: Math.round(ms / 16)}, (_, i, list = Math.round(ms / 16)) =>
+      [16, Math.sin(radians) * length * (i + 1) / list, -Math.cos(radians) * length * (i + 1) / list]);
+    stroke(h, card, path);
+    const did = h.locked ? h.likes.length ? 'save' : 'skip' : {w5: 'next', w3: 'previous'}[h.current()];
+    const nearest = ['next', 'save', 'previous', 'skip'][Math.round(angle / 90) % 4];
+    const slant = Math.abs((angle + 45) % 90 - 45), label = `${length} px in ${ms} ms at ${angle} degrees`;
+    assert.ok(did, label + ' did nothing');
+    if (slant <= 35) assert.equal(did, nearest, label);
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), did === 'previous' ? 'w3' : 'w5', label);
+    assert.deepEqual(h.likes, did === 'save' ? ['w4'] : [], label);
+  }
+});
+
+test('a quick stroke counts even if the finger stops for a moment before it lifts; a slow one that stops does not', () => {
+  for (const [dx, dy, article] of [[0, -90, 'w3'], [0, 90, 'w1'], [90, 0, 'w3'], [-90, 0, 'w3']]) for (const quick of [true, false]) {
+    const h = harness(5, 800, [], false, true);
+    h.feed.scrollTop = 800;
+    stroke(h, h.cards[1], [.3, .7, 1].map(part => [quick ? 40 : 180, dx * part, dy * part]), {rest: quick ? 100 : 200});
+    h.step(1200); h.step(100);
+    assert.equal(h.current(), quick ? article : 'w2', `${dx},${dy}/${quick}`);
+    assert.deepEqual(h.likes, quick && dx > 0 ? ['w2'] : []);
+  }
+});
+
+test('one stroke moves one article, however long and fast it is', () => {
+  for (const sign of [1, -1]) for (const [length, ms] of [[60, 40], [300, 60], [640, 90], [690, 700]]) for (const lift of ['end', 'cancel']) {
+    const h = harness(9, 700, [], false, true);
+    h.feed.scrollTop = 4 * 700;
+    stroke(h, h.cards[4], Array.from({length: 8}, (_, i) => [ms / 8, 0, -sign * length * (i + 1) / 8]), {from: [200, sign > 0 ? 695 : 5], lift});
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), 'w' + (5 + (lift === 'cancel' && length === 60 ? 0 : sign)), `${sign * length} px in ${ms} ms, ${lift}`);
+  }
+});
+
+test('runs of quick flicks move one article each, at any pace and in any mix', () => {
+  const moves = {up: [0, -150, 1], down: [0, 150, -1], save: [150, 0, 1], skip: [-150, 0, 1]};
+  for (const run of ['up up up up up', 'down down down', 'skip skip skip skip', 'save save save', 'up save up skip up', 'save up down up skip', 'skip down skip up'])
+    for (const gap of [70, 150, 300, 700]) {
+      const h = harness(16, 700, [], false, true), likes = [];
+      h.feed.scrollTop = 6 * 700;
+      let place = 7;
+      for (const name of run.split(' ')) {
+        const [dx, dy, step] = moves[name];
+        stroke(h, h.cards[place - 1], [.3, .65, 1].map(part => [16, dx * part, dy * part]), {from: [200, 400 - Math.sign(dy) * 120]});
+        if (name === 'save') likes.push('w' + place);
+        place += step;
+        assert.equal(h.current(), 'w' + place, `${run}, ${gap} ms apart: ${name}`);
+        h.step(gap);
+      }
+      h.step(1300); h.step(100);
+      assert.equal(h.current(), 'w' + place, `${run}, ${gap} ms apart`);
+      assert.deepEqual(h.likes, likes);
+      assert.ok(h.cards.every(card => !card.style.zIndex && Math.abs(h.spot(card).y % 700) < 1e-9));
+    }
+});
+
+test('two thumbs taking turns move one article each, also when the second lands before the first lifts', () => {
+  for (const overlap of [true, false]) {
+    const h = harness(9, 700, [], false, true), touch = fingers(h), side = id => id % 2 ? 310 : 90;
+    h.feed.scrollTop = 2 * 700;
+    touch('start', 1, side(1), 600);
+    for (let id = 1; id <= 4; id++) {
+      for (const [i, y] of [560, 500, 450, 420].entries()) {
+        h.step(16); touch('move', id, side(id), y);
+        if (overlap && id > 1 && i === 1) touch('end', id - 1, side(id - 1), 420); // the last thumb lifts only now
+      }
+      if (!overlap || id === 4) touch('end', id, side(id), 420);
+      h.step(75);
+      if (id < 4) touch('start', id + 1, side(id + 1), 600);
+    }
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), 'w7', overlap ? 'overlapping' : 'in turn');
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('a finger resting on the screen neither stops another one nor lets the browser zoom', () => {
+  for (const rest of [[4, 500], [200, 650]]) for (const [dx, dy] of [[0, -150], [150, 0]]) {
+    const h = harness(5, 700, [], false, true), touch = fingers(h);
+    h.feed.classList.add('touch-pages');
+    touch('start', 1, ...rest); h.step(400);
+    touch('start', 2, 200, 400);
+    for (const part of [.3, .65, 1]) {
+      h.step(16);
+      const moved = touch('move', 2, 200 + dx * part, 400 + dy * part);
+      assert.equal(moved.prevented, true);
+    }
+    touch('end', 2, 200 + dx, 400 + dy);
+    assert.equal(h.current(), 'w2');
+    h.step(60); touch('end', 1, ...rest); h.step(1200);
+    assert.equal(h.current(), 'w2', 'lifting the resting finger changes nothing');
+    assert.deepEqual(h.likes, dx ? ['w1'] : []);
+  }
+});
+
+test('two fingers that move apart are a pinch, which belongs to the browser', () => {
+  const h = harness(5, 700, [], false, true), touch = fingers(h);
+  h.feed.classList.add('touch-pages');
+  touch('start', 1, 180, 420); touch('start', 2, 220, 380);
+  for (const step of [10, 30, 60, 100]) {
+    h.step(16);
+    assert.equal(touch('move', 1, 180 - step, 420 + step).prevented, false);
+    assert.equal(touch('move', 2, 220 + step, 380 - step).prevented, false);
+  }
+  touch('end', 1, 80, 520); touch('end', 2, 320, 280);
+  h.step(1200);
+  assert.equal(h.current(), 'w1');
+  assert.deepEqual(h.spot(h.cards[0]), {x: 0, y: 0});
+  assert.deepEqual(h.likes, []);
+});
+
+test('a swipe that loses contact for an instant is still one swipe', () => {
+  for (const [dx, dy] of [[0, -1], [0, 1], [1, 0], [-1, 0]]) {
+    const h = harness(7, 700, [], false, true), at = far => [200 + dx * far, 400 + dy * far];
+    h.feed.scrollTop = 3 * 700;
+    stroke(h, h.cards[3], [[16, dx * 30, dy * 30], [16, dx * 80, dy * 80]]);
+    h.step(25);
+    // It touches down again a little further on, and finishes the movement.
+    stroke(h, h.cards[3], [[16, dx * 30, dy * 30], [16, dx * 70, dy * 70]], {from: at(150), id: 2});
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), dy > 0 ? 'w3' : 'w5', `${dx},${dy}`);
+    assert.deepEqual(h.likes, dx > 0 ? ['w4'] : []);
+  }
+});
+
+test('a touch the system takes away never saves or skips, and a lost lift never holds the feed', () => {
+  for (const sign of [1, -1]) for (const how of ['cancel', 'lost']) {
+    const h = harness(5, 700, [], false, true), a = h.cards[0];
+    const touch = stroke(h, a, [[16, sign * 60, 0], [16, sign * 180, 0], [16, sign * 260, 0]], {lift: how === 'cancel' ? 'cancel' : 'move'});
+    if (how === 'lost') { h.step(300); stroke(h, a, [], {id: 2}); }
+    h.step(1200); h.step(100);
+    assert.deepEqual(h.spot(a), {x: 0, y: 0}, how);
+    assert.equal(h.current(), 'w1');
+    assert.deepEqual(h.likes, []);
+    assert.equal(h.pendingFrames, 0);
+    touch('start', 200, 400); touch('end', 200, 400);
+  }
+});
+
+test('pulling an article back takes the save, the skip or the scroll back', () => {
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const last of dx ? [70, 25, -12] : [70, 25]) for (const pace of [16, 60]) {
+    const h = harness(5, 800, [], false, true);
+    h.feed.scrollTop = 2 * 800;
+    stroke(h, h.cards[2], [40, 110, 170, 120, last].map(far => [pace, dx * far, dy * far]));
+    h.step(1200); h.step(100);
+    assert.equal(h.current(), 'w3', `${dx},${dy} back to ${last} px, ${pace} ms between samples`);
+    assert.deepEqual(h.likes, []);
+  }
+});
+
+test('a thumb that rolls sideways before it moves up scrolls, and one that bends sideways saves', () => {
+  const roll = harness(4, 700, [], false, true);
+  stroke(roll, roll.cards[0], [[16, 9, -3], [16, 20, -10], [16, 28, -48], [16, 30, -110], [16, 30, -170]]);
+  roll.step(1200); roll.step(100);
+  assert.equal(roll.current(), 'w2');
+  assert.deepEqual(roll.likes, []);
+  const bend = harness(4, 700, [], false, true);
+  stroke(bend, bend.cards[0], [[16, 2, -9], [16, 14, -20], [16, 50, -26], [16, 110, -28], [16, 170, -28]]);
+  bend.step(1200); bend.step(100);
+  assert.equal(bend.current(), 'w2');
+  assert.deepEqual(bend.likes, ['w1']);
+});
+
+test('a swipe can start on a button or a link', () => {
+  for (const control of ['button', '.acts', 'a']) for (const [dx, dy] of [[0, -150], [150, 0]]) {
+    const h = harness(4, 700, [], false, true), touch = finger(h, h.cards[0], control);
+    touch('start', 200, 400);
+    for (const part of [.3, .65, 1]) { h.step(16); touch('move', 200 + dx * part, 400 + dy * part); }
+    touch('end', 200 + dx, 400 + dy);
+    h.step(1200); h.step(100);
+    assert.equal(h.current(), 'w2', control);
+    assert.deepEqual(h.likes, dx ? ['w1'] : []);
+  }
+});
+
+test('a held arrow key pages at a pace the eye can follow', () => {
+  const h = harness(40, 700, [], false, true);
+  const press = repeat => h.dispatch('document', 'keydown', {key: 'ArrowDown', repeat});
+  press(false); h.step(500);
+  for (let i = 0; i < 60; i++) { press(true); h.step(33); }
+  const pages = Number(h.current().slice(1)) - 1;
+  assert.ok(pages >= 8 && pages <= 20, pages + ' articles in 2.5 seconds');
+  h.step(1300);
+  assert.equal(h.current(), 'w' + (pages + 1), 'and stops with the key');
+});
+
+test('the articles next to the current one wait on screen, so that a swipe repaints nothing', () => {
+  const h = harness(8, 800, [], false, true);
+  h.feed.classList.add('touch-pages');
+  h.feed.scrollTop = 2 * 800;
+  flick(h, h.cards[2], 1); h.step(1000); h.tick(300);
+  const ready = h.cards.map(card => [card.style.transform || '', card.style.contentVisibility || '', card.style.willChange || ''].join('|'));
+  const waiting = y => `translate3d(0,${y}px,0)|visible|transform`;
+  assert.deepEqual(ready, ['||', '||', waiting(1), waiting(0), waiting(-1), '|visible|transform', '||', '||']);
+  // A drag starts and ends with every article on the layer it already had.
+  const touch = finger(h, h.cards[3]);
+  touch('start', 200, 500);
+  for (const dy of [12, 40, 60]) { h.step(160); touch('move', 200, 500 - dy); }
+  assert.ok(h.spot(h.cards[4]).y < 780 && h.cards[4].style.willChange === 'transform');
+  h.step(200); touch('end', 200, 440); h.step(1000); h.tick(300);
+  assert.deepEqual(h.cards.map(card => [card.style.transform || '', card.style.contentVisibility || '', card.style.willChange || ''].join('|')), ready);
+});
+
+test('a swipe goes on when the element under the finger is taken out of the page', () => {
+  const h = harness(4, 700, [], false, true), touch = finger(h);
+  const listeners = {}, photo = {isConnected: true, closest: selector => selector === '.card' ? h.cards[0] : null,
+    addEventListener(type, listener) { listeners[type] = listener; }};
+  const event = (type, dy) => {
+    const point = {clientX: 200, clientY: 500 - dy, identifier: 5};
+    return {target: photo, touches: type === 'end' ? [] : [point], changedTouches: [point], cancelable: true, preventDefault() {}};
+  };
+  h.dispatch('feed', 'touchstart', event('start', 0));
+  h.step(16); h.dispatch('feed', 'touchmove', event('move', 40));
+  // The photo fails to load and is removed. Its events no longer pass the feed.
+  photo.isConnected = false;
+  h.step(16); listeners.touchmove(event('move', 100));
+  h.step(16); listeners.touchmove(event('move', 160));
+  listeners.touchend(event('end', 160));
+  h.step(1200);
+  assert.equal(h.current(), 'w2');
+  assert.equal(h.pendingFrames, 0);
+  touch('start'); touch('end');
 });

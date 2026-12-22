@@ -19,8 +19,8 @@ test('the clean static build contains public assets but no backend, templates or
  for(const f of files){assert.doesNotMatch(f,/(?:^|\/)(?:worker|src|private|node_modules|\.git|\.env|\.dev\.vars|HANDOFF\.md)(?:\/|$)/);assert.ok(!f.endsWith('.map'));}
  for(const f of walk('public/'))if(f!=='public/sw.js')assert.deepEqual(fs.readFileSync(new URL('dist/'+f.slice(7),root)),fs.readFileSync(new URL(f,root)),f+' changed during build');
  const sw=read('dist/sw.js'),raw=read('public/sw.js');
- assert.equal(sw.split('\n').slice(2).join('\n'),raw.split('\n').slice(2).join('\n'),'only the precache list and cache identity are compiled');
- assert.doesNotMatch(sw,/ASTRO_STYLES/);
+ assert.equal(sw.split('\n').slice(3).join('\n'),raw.split('\n').slice(3).join('\n'),'only the precache list, its digests and the cache identity are compiled');
+ assert.doesNotMatch(sw,/ASTRO_STYLES|SHELL_DIGESTS/);
  assert.match(sw,/wikiscroll-atlas-v\d+-[a-f0-9]{12}/);
  assert.ok(!fs.existsSync(new URL('public/index.html',root)),'one editable page source, not a second HTML implementation');
  assert.ok(!files.includes('dist/styles.css'),'the retired global stylesheet is not shipped alongside the bundle');

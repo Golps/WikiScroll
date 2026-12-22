@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 
 const code=readFileSync(new URL('../public/sw.js',import.meta.url),'utf8');
@@ -35,6 +36,65 @@ function harness({cache=cacheStore(),open,fetcher}={}){
   }
  };
 }
+// Node's Request refuses the relative addresses that a browser accepts.
+class ShellRequest{constructor(path,init){this.url=new URL(path,origin).href;Object.assign(this,init);}}
+// The built service worker, installed from the given server. Like a browser's,
+// addAll keeps nothing unless every answer is fine and matches its digest.
+function installer(fetcher){
+ const cache=cacheStore(),handlers=new Map(),state={cache,ready:false};
+ cache.addAll=async requests=>{
+  const answers=await Promise.all(requests.map(async request=>{
+   const response=await fetcher(request),body=Buffer.from(await response.clone().arrayBuffer());
+   if(!response.ok)throw TypeError(request.url+' answered '+response.status);
+   if(request.integrity&&request.integrity!=='sha256-'+createHash('sha256').update(body).digest('base64'))throw TypeError(request.url+' does not match its digest');
+   return [request,response];
+  }));
+  for(const [request,response] of answers)await cache.put(request,response);
+ };
+ vm.runInNewContext(readFileSync(new URL('../dist/sw.js',import.meta.url),'utf8'),{
+  URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async()=>cache,keys:async()=>[]},fetch:fetcher,
+  self:{location:new URL(origin),addEventListener:(name,handler)=>handlers.set(name,handler),skipWaiting:()=>{state.ready=true;}}
+ },{filename:'sw.js'});
+ state.install=()=>{let work;handlers.get('install')({waitUntil:promise=>{work=promise;}});return work;};
+ return state;
+}
+
+test('an install keeps one complete release: a single file or page from another one stops it',async()=>{
+ const built=path=>readFileSync(new URL('../dist'+path+(path.endsWith('/')?'index.html':''),import.meta.url));
+ const home=built('/').toString(),about=built('/about/').toString(),style=home.match(/\/_astro\/[^"]+\.css/)[0];
+ let replaced={};
+ const sw=installer(async(request,init=request)=>{
+  const path=new URL(keyOf(request)).pathname;
+  if(!path.startsWith('/data/'))assert.equal(init.cache,'no-cache','the browser’s own copy may be from the release before');
+  return path in replaced?replaced[path]():new Response(built(path));
+ });
+ const cases={
+  'the script of the release before':[{'/app.js':()=>new Response(built('/app.js')+'\n// earlier')},/app\.js\?v=\d+ does not match its digest/],
+  'a dictionary of the release before':[{'/translations/de.js':()=>new Response('earlier')},/de\.js\?v=\d+ does not match its digest/],
+  'a stylesheet standing in for this one':[{[style]:()=>new Response('.earlier{}',{headers:{'Cache-Control':'no-store'}})},/\.css does not match its digest/],
+  'a stylesheet that is not there yet':[{[style]:()=>new Response(null,{status:404})},/\.css answered 404/],
+  'a home page that fails to load':[{'/':()=>new Response('Temporarily unavailable',{status:503})},/^\/ answered 503/],
+  'the home page of the release before':[{'/':()=>new Response(home.replace(style,'/_astro/reader.earlier.css'))},/^\/ is from another release: \/_astro\/reader\.earlier\.css/],
+  'the About page of the release before':[{'/about/':()=>new Response(about.replace(/about-page\.js\?v=\d+/,'about-page.js?v=0'))},/^\/about\/ is from another release: \/about-page\.js\?v=0/]
+ };
+ for(const [name,[answers,message]] of Object.entries(cases)){
+  replaced=answers;await assert.rejects(sw.install(),error=>message.test(error.message),name);
+  assert.equal(sw.ready,false,name+': the earlier version stays in charge');assert.equal(sw.cache.entries.size,0,name+': nothing is stored');
+ }
+ // What the Worker and Cloudflare add to the page is no reason to refuse it.
+ replaced={'/':()=>new Response(home.replace('</body>','<script src="/cdn-cgi/scripts/a1/email.min.js"></script><script defer src="https://static.cloudflareinsights.com/beacon.min.js"></script></body>'))};
+ await sw.install();assert.equal(sw.ready,true,'the next visit tries again');
+ for(const file of [style,...home.match(/\/[a-z0-9-]+\.js\?v=\d+/g),'/','/about/','/translations/he.js?v='+home.match(/lang\.js\?v=(\d+)/)[1]])assert.ok(await sw.cache.match(file),file);
+});
+
+test('a stylesheet standing in for one from another release is used once and not kept',async()=>{
+ let answer=()=>new Response('earlier design',{headers:{'Cache-Control':'no-store'}});
+ const sw=harness({fetcher:async()=>answer()});
+ const ask=async()=>{const result=await sw.request('/_astro/reader.next.css',{navigate:false,destination:'style'});await result.done();return result.response.text();};
+ assert.equal(await ask(),'earlier design');assert.equal(sw.cache.entries.size,0);
+ answer=()=>new Response('its own design',{headers:{'Cache-Control':'public, max-age=31536000, immutable'}});
+ assert.equal(await ask(),'its own design');assert.equal(sw.cache.entries.size,1);
+});
 
 test('offline About and home documents stay separate, including article deep links',async()=>{
  let offline=false;
@@ -130,13 +190,13 @@ test('starter pool shards refresh from the network and fall back to any cached s
 });
 test('install keeps the starter index, and the page’s language sets each get one random shard',async()=>{
  const cache=cacheStore(),handlers=new Map(),fetched=[];
- const scope={URL,Response,setTimeout,clearTimeout,caches:{open:async()=>cache,keys:async()=>[]},
+ const scope={URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async()=>cache,keys:async()=>[]},
   self:{location:new URL(origin),addEventListener:(name,handler)=>handlers.set(name,handler),skipWaiting:()=>{}},
   fetch:async request=>{const path=new URL(typeof request==='string'?request:request.url,origin).pathname;fetched.push(path);return path==='/data/starter/index.json'?Response.json({v:1,sets:{'wiki-en-1':3,'wiki-de-1':2,'wiki-de-2':0,'how-de':2,'how-en':2}}):Response.json([]);}};
  cache.addAll=async()=>{};cache.add=async request=>{const r=await scope.fetch(request);await cache.put(request,r);};
  vm.runInNewContext(code,scope,{filename:'sw.js'});
  let work;handlers.get('install')({waitUntil:p=>{work=p;}});await work;
- assert.deepEqual(fetched,['/data/starter/index.json'],'install downloads no shards');
+ assert.deepEqual(fetched.filter(path=>path.startsWith('/data/')),['/data/starter/index.json'],'install downloads no shards');
  assert.ok(await cache.match('/data/starter/index.json'));
  const send=async sets=>{let done;handlers.get('message')({data:{type:'starter-sets',sets},waitUntil:p=>{done=p;}});await done;};
  await send(['wiki-de-1','wiki-de-2','how-de','../x','wiki-en-1x']);

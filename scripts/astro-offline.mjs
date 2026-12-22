@@ -1,7 +1,8 @@
 import {readdir,readFile,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 
-// Compile the generated stylesheet URLs into the existing offline shell.
+// Compile the generated stylesheet URLs into the existing offline shell, and a
+// digest of each file in it, so that the service worker keeps only this build.
 // This runs only at build time; it adds no client or Worker dependency.
 export default function offlineStyles() {
   return {name:'wikiscroll-offline-styles',hooks:{
@@ -24,7 +25,11 @@ export default function offlineStyles() {
       if(!source.includes('/* ASTRO_STYLES */'))throw Error('Offline stylesheet placeholder is missing');
       const compiled=source.replace('/* ASTRO_STYLES */',assets.map(asset=>JSON.stringify(asset)).join(','))
         .replace(/const CACHE='([^']+)';/,(_,name)=>`const CACHE='${name}-${hash.digest('hex').slice(0,12)}';`);
-      await writeFile(swPath,compiled);
+      const shell=JSON.parse(compiled.match(/^const SHELL=(\[.*\]);$/m)[1].replaceAll("'",'"')),digests={};
+      // The two pages have none, because the Worker adds to them. sw.js checks them itself.
+      for(const url of shell)if(!url.endsWith('/'))digests[url]='sha256-'+createHash('sha256').update(await readFile(new URL(url.slice(1).split('?')[0],dir))).digest('base64');
+      if(!compiled.includes('{/* SHELL_DIGESTS */}'))throw Error('Offline digest placeholder is missing');
+      await writeFile(swPath,compiled.replace('{/* SHELL_DIGESTS */}',()=>JSON.stringify(digests)));
     },
   }};
 }

@@ -108,12 +108,12 @@ The same reader adapts to a portrait screen, with full-page settings and cards t
 
 ### See the reader move
 
-These demos use the current app and a few real cards from the card library. Desktop uses the right arrow; mobile uses a touch swipe. Saving does not personalize subsequent discovery. The inline previews run at 50 fps; open the videos below for 60 fps playback.
+These demos use the current app and a few real cards. On desktop, the right arrow saves an article and the left arrow skips one; on a phone, a swipe to the right or left does the same. Saving does not personalize subsequent discovery. The inline previews run at 50 fps; open the videos below for 60 fps playback.
 
 <table>
 <tr>
-<td align="center" width="68%"><img src="docs/images/swipe-desktop.gif" alt="Desktop animation showing swipe-right Save and the next article" width="650"></td>
-<td align="center" width="32%"><img src="docs/images/swipe-mobile.gif" alt="Mobile touch animation showing swipe-right Save and the next article" width="240"></td>
+<td align="center" width="68%"><img src="docs/images/swipe-desktop.gif" alt="Desktop animation: the right arrow saves the Cheetah article under a blue Save label, then the left arrow skips Coffee under a gray Skip label. The next article glides in each time." width="650"></td>
+<td align="center" width="32%"><img src="docs/images/swipe-mobile.gif" alt="Mobile touch animation: a swipe to the right saves Arp 273 and a swipe to the left skips Lightning. The action appears beside the article as it moves, and the next article follows." width="240"></td>
 </tr>
 </table>
 

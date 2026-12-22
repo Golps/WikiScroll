@@ -35,6 +35,12 @@ import Icon from "./Icon.astro";
   </div>
 </div>
 
+<!-- SAVE OR SKIP: names what the arrow keys, a trackpad or the mouse just did, while the article leaves -->
+<div class="swipe-plate" id="swipePlate" aria-hidden="true">
+  <div class="plate-save"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg><span>Save</span></div>
+  <div class="plate-skip"><svg viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></svg><span>Skip</span></div>
+</div>
+
 <!-- GESTURE COACH: shown on launch until the reader has scrolled and swiped once -->
 <!-- An aside, so the hint sits in a landmark like the rest of the page. -->
 <aside class="coach" id="coach" aria-hidden="true">

@@ -3147,11 +3147,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     return at(0, card === aside?.next ? shift - riseAt(t) : shift, grid);
   }
   const flightOf = card => flights.find(f => f.card === card);
-  function flightAt(f, t) {
-    const x = t < f.x?.at ? f.from + (f.wound - f.from) * (1 - (1 - clamp((t - f.began) / (f.x.at - f.began), 0, 1)) ** 3)
-      : f.out + springAt(f.x, t);
-    return at(x, springAt(f.y, t) + f.dy + topOf(rest) - topOf(f.card));
-  }
+  const flightAt = (f, t) => at(f.out + springAt(f.x, t), springAt(f.y, t) + f.dy + topOf(rest) - topOf(f.card));
 
   // Every article on screen anywhere between two scroll positions. One that is
   // leaving on its own is not part of the feed for now.
@@ -3191,6 +3187,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // stays sharp, and no hairline shows between an article and its panel.
     for (const card of painted) card.style.transform = place(card, top - now, t, density);
     if (aside?.veil) aside.veil.style.opacity = dimAt(asideAt(t));
+    if (held?.axis === 'x') setIndicators(aside.card, asideAt(t), held);
   }
   // Keep the articles around the current one rendered and, on touch screens,
   // each on its own layer. Starting or ending a swipe then repaints nothing,
@@ -3228,22 +3225,64 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // A Save/Skip panel is fully shown where letting go completes the swipe
   // (SIDE_FAR), and never fades in over less than this.
   const SIDE_FAR = 90, BADGE_FADE_MIN = 60, PANEL_OUT_MS = 200;
-  function setIndicators(card, dx, fadeFrom) {
+  function setIndicators(card, dx, {fadeFrom, desk}) {
     // Start at zero where this drag claimed the horizontal axis, wherever the
     // finger already was, so the badge never pops in at a partial opacity.
     const fullAt = Math.max(SIDE_FAR, fadeFrom + BADGE_FADE_MIN);
     const t = clamp((Math.abs(dx) - fadeFrom) / (fullAt - fadeFrom), 0, 1);
-    const p = t * t * (3 - 2 * t);
+    const p = t * t * (3 - 2 * t), sure = Math.abs(dx) > SIDE_FAR;
     const li = badge(card, 'like-ind'), si = badge(card, 'skip-ind');
     const [on, off] = dx > 0 ? [li, si] : [si, li];
-    if (on) { on.style.opacity = p; on.classList.toggle('armed', Math.abs(dx) > SIDE_FAR); }
+    if (on) { on.style.opacity = p; on.classList.toggle('armed', sure); on.classList.toggle('plain', desk); }
     if (off) { off.style.opacity = 0; off.classList.remove('armed'); }
+    if (desk) showPlate(Math.sign(dx), p, sure);
   }
   function clearIndicators(card, transition = 'none') {
     for (const cls of ['like-ind', 'skip-ind']) {
       const panel = badge(card, cls);
       if (panel) { panel.style.transition = transition; panel.style.opacity = '0'; panel.classList.remove('armed'); }
     }
+  }
+  // On a computer the gap beside the article is at the edge of a wide window,
+  // and an arrow key opens none. So the keys, a trackpad and the mouse name the
+  // action in the middle of the window, where the eyes are. This plate stays
+  // put while the article leaves under it. It holds nothing up, so it can stay
+  // long enough to be read.
+  const plate = document.getElementById('swipePlate');
+  const PLATE_MS = 820, PLATE_IN_MS = 110, PLATE_OUT_MS = 200;
+  let stamped = null; // the save or skip it named last: {way, end, anim}
+  // How much of that one still shows, so that a quick run never makes it blink.
+  const plateLeft = way => stamped?.way === way ? clamp((stamped.end - performance.now()) / PLATE_OUT_MS, 0, 1) : 0;
+  function setPlate(way, opacity, sure, transition) {
+    stamped?.anim.cancel();
+    plate.dataset.way = way > 0 ? 'save' : 'skip';
+    plate.classList.toggle('sure', sure);
+    plate.style.transition = transition;
+    plate.style.opacity = opacity;
+  }
+  // While the article is dragged, the plate shows what letting go would do.
+  function showPlate(way, p, sure) {
+    if (plate) setPlate(way, Math.max(p, plateLeft(way)), sure, '');
+  }
+  function hidePlate() {
+    if (!plate) return;
+    plate.style.transition = 'opacity .25s';
+    plate.style.opacity = 0;
+  }
+  // Done: it pops up, or nudges if it is there already, and leaves in its time.
+  function stampPlate(way) {
+    if (typeof plate?.animate !== 'function') return;
+    const from = Math.max(parseFloat(plate.style.opacity) || 0, plateLeft(way)), there = from > 0;
+    setPlate(way, 0, true, 'none');
+    const look = (at, opacity, x, scale, easing = 'linear') => ({offset: at / PLATE_MS, opacity, easing,
+      ...(!reducedMotion?.matches && {transform: `translateX(${x * way}px) scale(${scale})`})});
+    stamped = {way, end: performance.now() + PLATE_MS, anim: plate.animate([
+      look(0, from, there ? 0 : -12, there ? 1 : .84, EASE_OUT),
+      look(PLATE_IN_MS, 1, 0, there ? 1.07 : 1.03, 'ease-in-out'),
+      look(PLATE_IN_MS * 2, 1, 0, 1),
+      look(PLATE_MS - PLATE_OUT_MS, 1, 0, 1, 'ease-in'),
+      look(PLATE_MS, 0, 16, .97),
+    ], {duration: PLATE_MS})};
   }
   // The next article is dim behind a sideways drag, so that its text doesn't
   // compete with the Save/Skip panel, and lights up once the swipe commits. A
@@ -3291,6 +3330,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     for (const anim of [f.anim, f.fade, f.light]) anim?.cancel();
     clearCard(f.card);
     f.card.style.zIndex = '';
+    f.card.classList.remove('leaving');
     if (f.x) { clearIndicators(f.card, ''); unclipCard(f.card, false); }
   }
 
@@ -3386,7 +3426,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   // Settle on `target`, from scroll position `now` moving at `speed` (px/ms).
   const MAX_SPEED = 4;
-  function glide(target, now, speed, t, wait = 0) {
+  function glide(target, now, speed, t) {
     const returning = flightOf(target);
     if (returning) endFlight(returning);
     for (const f of flights) if (f.end <= t) endFlight(f);
@@ -3397,7 +3437,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // A longer way (a flick that joins a glide) takes a little longer, so
     // articles never whip past in a blink.
     const rate = RATE / Math.max(1, Math.abs(off) / height) ** .8;
-    feedY = spring(off, -clamp(speed, -MAX_SPEED, MAX_SPEED), rate, t + wait);
+    feedY = spring(off, -clamp(speed, -MAX_SPEED, MAX_SPEED), rate, t);
     const animated = typeof target.animate === 'function' && !reducedMotion?.matches;
     swipeDebug?.(`glide ${Math.round(off)}px v${speed.toFixed(2)} ${feedY ? Math.round(feedY.ms) + 'ms' : 'at rest'}${animated ? '' : ' NOT ANIMATED'}`);
     if (!animated || motionEnd() <= t) return land();
@@ -3424,7 +3464,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     clearTimeout(landing);
     stopAnims();
     for (const f of flights) endFlight(f);
-    if (aside) { clearIndicators(aside.card, ''); dropAside(); }
+    if (aside) { clearIndicators(aside.card, ''); hidePlate(); dropAside(); }
     for (const card of painted) clearCard(card);
     painted = [];
     rest = feedY = held = null;
@@ -3524,6 +3564,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (aside) {
       aside.spring = spring(asideAt(t), speed, RATE, t);
       clearIndicators(aside.card, 'opacity .25s');
+      hidePlate();
       if (!aside.spring) dropAside();
     }
     held = null;
@@ -3531,9 +3572,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     play(t);
   }
   // Save (dir 1) or skip (dir -1) the article: it leaves to the side while the
-  // next one glides in. `wait` holds it a moment with its panel showing, for
-  // keys and wheels, where no drag has shown what is about to happen.
-  function fly(dir, speed = 0, wait = 0) {
+  // next one glides in. `desk` is for keys, a trackpad and the mouse, which
+  // name the action on the plate.
+  function fly(dir, speed = 0, desk = false) {
     if (!openMotion()) return;
     const card = rest, t = motionTime(nextFrame());
     if (!card.dataset?.id) return springBack(0, t);
@@ -3562,7 +3603,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         springBack(speed, t);
         saved.then(ok => {
           if (ok && generation === fillGeneration && card.dataset.id === id && !held && !strokes.size && card.isConnected &&
-              card === curCard() && !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, wait);
+              card === curCard() && !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, desk);
         });
         return;
       }
@@ -3571,6 +3612,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     window.WSDiscoveryHint?.learned('swipe');
     swipeDebug?.(dir > 0 ? 'save' : 'skip');
     if (dir > 0) tickSaveBadge();
+    if (desk) stampPlate(dir);
 
     const x = aside?.card === card ? asideAt(t) : 0, risen = aside?.next ? riseAt(t) : 0;
     const rising = risen && risen < aside.rise * .85 && speed * dir > 0 ? Math.abs(speed) / width * aside.rise : 0;
@@ -3580,10 +3622,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     for (const other of painted)
       if (other !== card && topOf(other) < topOf(card) && topOf(other) + height > now)
         flights.push({card: other, out: 0, x: null, y: feedY, dy: topOf(other) - topOf(card), end: springEnd(feedY)});
-    const wound = wait ? dir * Math.max(Math.abs(x), 28) : x;
-    const flight = {card, out, x: spring(wound - out, speed, RATE, t + wait), y: feedY, dy: 0, from: x, wound, began: t, end: 0};
+    // A wide window takes a little longer to cross, or the eye loses the article.
+    const flight = {card, out, x: spring(x - out, speed, desk ? RATE * .7 : RATE, t), y: feedY, dy: 0, end: t + PANEL_OUT_MS};
     // It is gone once it has crossed the edge and its panel has faded.
-    flight.end = t + wait + PANEL_OUT_MS;
     while (Math.abs(out + springAt(flight.x, flight.end)) < width + 8 && flight.end < springEnd(flight.x)) flight.end += FRAME_STEP;
     const animated = typeof card.animate === 'function' && !reducedMotion?.matches;
     if (aside?.veil) {
@@ -3593,30 +3634,28 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     aside = null;
     painted = painted.filter(other => !flightOf(other) && other !== card);
     flights.push(flight);
+    if (desk) card.classList.add('leaving');
     unclipCard(card, true);
     card.style.willChange = 'transform';
     card.style.transition = 'none';
     restack();
-    const stamp = badge(card, dir > 0 ? 'like-ind' : 'skip-ind'), other = badge(card, dir > 0 ? 'skip-ind' : 'like-ind');
+    const panel = badge(card, dir > 0 ? 'like-ind' : 'skip-ind'), other = badge(card, dir > 0 ? 'skip-ind' : 'like-ind');
     if (other) { other.style.opacity = '0'; other.classList.remove('armed'); }
-    if (stamp) {
-      // The panel trails the card across the screen, so it leaves quickly:
-      // a key press shows it during the wind-up, a swipe fades it from where
-      // the drag left it, before it can cover the arriving article.
-      const from = parseFloat(stamp.style.opacity) || 0, total = wait + PANEL_OUT_MS;
-      stamp.style.transition = 'none';
-      stamp.classList.add('armed');
-      stamp.style.opacity = '0';
-      if (animated) flight.fade = stamp.animate(wait
-        ? [{opacity: from, easing: EASE_OUT}, {opacity: 1, offset: wait / total, easing: EASE_OUT}, {opacity: 0}]
-        : [{opacity: from, easing: EASE_OUT}, {opacity: 0}], {duration: total, fill: 'forwards'});
+    if (panel) {
+      // The panel trails the card across the screen, so it fades quickly from
+      // where the drag left it, before it can cover the arriving article.
+      const from = parseFloat(panel.style.opacity) || 0;
+      panel.style.transition = 'none';
+      panel.classList.add('armed');
+      panel.style.opacity = '0';
+      if (animated && from) flight.fade = panel.animate([{opacity: from, easing: EASE_OUT}, {opacity: 0}], {duration: PANEL_OUT_MS, fill: 'forwards'});
     }
-    glide(next, now + risen, feedSpeed(t) + rising, t, wait);
+    glide(next, now + risen, feedSpeed(t) + rising, t);
   }
 
   // ── TAKING HOLD ──
   // A finger or the mouse takes over what is on screen, exactly where it is.
-  function hold(axis, back = false) {
+  function hold(axis, {back = false, desk = false} = {}) {
     if (!openMotion()) return false;
     const t = motionTime(nextFrame()), card = rest;
     if (axis === 'x') {
@@ -3625,7 +3664,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       const from = aside?.card === card ? asideAt(t) : 0;
       if (aside?.card !== card) pullAside(card);
       aside.spring = null;
-      held = {axis, by: 0, from, id: card.dataset.id, fadeFrom: 0};
+      held = {axis, by: 0, from, id: card.dataset.id, fadeFrom: 0, desk};
       if (!neighbor(card, 1)) ensureFeedAhead(RUNWAY);
     } else {
       // The glide under way carries on beneath the finger.
@@ -3755,8 +3794,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   function follow(point, t) {
     held.by = pulled(lead, point);
-    if (held.axis === 'x') setIndicators(aside.card, asideAt(t), held.fadeFrom);
-    else if (held.by + held.from > 0) recall();
+    if (held.axis === 'y' && held.by + held.from > 0) recall();
     paint(t);
   }
 
@@ -3902,7 +3940,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       strokes.set(before.id, before);
     }
     const again = s.echo && lifted && axis === lifted.axis && Math.sign(d) === lifted.dir;
-    if (again || !hold(axis, d > 0)) s.idle = true;
+    if (again || !hold(axis, {back: d > 0})) s.idle = true;
     else lead = s;
     swipeDebug?.(`${axis === 'y' ? 'scroll' : 'swipe'} ${Math.round(angleOf(latest(s).x - s.x, latest(s).y - s.y))}°${s.idle ? ' ignored' : ''}`);
   }
@@ -3988,7 +4026,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   function releaseAside(flick, speed, t) {
     const x = asideAt(t), dir = flick || (Math.abs(x) > SIDE_FAR && speed * x > -.3 * Math.abs(x) ? Math.sign(x) : 0);
     const go = dir && held.id === rest.dataset.id;
-    if (go) fly(dir, clamp(speed, -MAX_SPEED, MAX_SPEED)); else springBack(speed, t);
+    if (go) fly(dir, clamp(speed, -MAX_SPEED, MAX_SPEED), held.desk); else springBack(speed, t);
     return go;
   }
 
@@ -4078,8 +4116,6 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // Wheel events cover trackpads, including laptops with touchscreens.
   // One gesture, including its momentum tail, moves at most one article.
   const GESTURE_GAP = 240;
-  // A key press or wheel swipe shows the Save/Skip panel this long first.
-  const PANEL_MS = 220;
   let wheelLast = -Infinity, wheelX = 0, wheelY = 0, wheelAxis = '', wheelUsed = false;
   // A Mac trackpad keeps sending a flick's momentum for a second or two, and a
   // new swipe cuts in with no pause, so the gap alone can't tell them apart.
@@ -4092,6 +4128,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   function resetWheel() {
     wheelLast = -Infinity; wheelX = wheelY = 0; wheelAxis = ''; wheelUsed = false;
     wheelPeak = 0; wheelLow = Infinity; wheelRising = 0; wheelBack = 0;
+    clearTimeout(wheelStop);
+    if (wheelHeld && held === wheelHeld) springBack(0, motionTime(nextFrame()));
+    wheelHeld = null;
   }
   function useWheel(now) {
     if (!wheelUsed) wheelUsedAt = now;
@@ -4109,13 +4148,42 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     else wheelLow = Math.min(wheelLow, speed);
     return false;
   }
+  // Sideways, the article follows the fingers, and leaves once it has gone far
+  // enough. A page can't tell when fingers lift from a trackpad: an article
+  // that stops short of that goes back after WHEEL_STOP.
+  const WHEEL_STOP = 160, WHEEL_TELL = 8; // ms, and px before the direction shows
+  let wheelHeld = null, wheelMoves = [], wheelStop = null;
+  function followWheel(at) {
+    // Natural scrolling reports negative deltaX for a rightward finger swipe.
+    const way = -Math.sign(wheelX), far = Math.abs(wheelX);
+    if (!wheelHeld || held !== wheelHeld) {
+      // A wheel that tilts goes the whole way in one step, like a key.
+      if (far >= SIDE_FAR) { fly(way, 0, true); return true; }
+      if (!hold('x', {desk: true})) { springBack(0, motionTime(nextFrame())); return true; }
+      wheelHeld = held;
+      wheelMoves = [{x: 0, t: at - 16}];
+    }
+    held.by = way * Math.max(0, far - WHEEL_TELL) * SIDE_FAR / (SIDE_FAR - WHEEL_TELL);
+    wheelMoves.push({x: held.by, t: at});
+    if (wheelMoves.length > 5) wheelMoves.shift();
+    clearTimeout(wheelStop);
+    const t = motionTime(nextFrame());
+    if (far >= SIDE_FAR) {
+      wheelHeld = null;
+      releaseAside(way, speedOf(wheelMoves, at), t);
+      return true;
+    }
+    paint(t);
+    wheelStop = setTimeout(resetWheel, WHEEL_STOP);
+    return false;
+  }
   window.addEventListener('feed-reset', resetWheel);
   window.addEventListener('resize', resetWheel);
   feed.addEventListener('wheel', ev => {
     // Pinch zoom and modified scrolling retain their browser behavior.
     if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || feedInputBlocked() ||
         ev.target.closest('input,textarea,select,[contenteditable="true"]')) return resetWheel();
-    if (held) { if (ev.cancelable) ev.preventDefault(); return; }
+    if (held && held !== wheelHeld) { if (ev.cancelable) ev.preventDefault(); return; }
     const now = performance.now(), at = ev.timeStamp > 0 ? ev.timeStamp : now;
     if (now - wheelLast > GESTURE_GAP) resetWheel();
     const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? feed.clientHeight : 1;
@@ -4123,7 +4191,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     if (wheelUsed && newSwipeInTail(now, at - wheelAt, dx, dy)) resetWheel();
     wheelLast = now; wheelAt = at;
     wheelX += dx; wheelY += dy;
-    if (!wheelAxis && Math.max(Math.abs(wheelX), Math.abs(wheelY)) >= 8) {
+    if (!wheelAxis && Math.max(Math.abs(wheelX), Math.abs(wheelY)) >= WHEEL_TELL) {
       if (Math.abs(wheelX) > Math.abs(wheelY) * 1.4) wheelAxis = 'x';
       else if (Math.abs(wheelY) >= Math.abs(wheelX)) wheelAxis = 'y';
     }
@@ -4135,11 +4203,15 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       pagerStep(Math.sign(wheelY));
       return;
     }
-    if (Math.abs(wheelX) < 90) return;
-    useWheel(now);
-    // Natural scrolling reports negative deltaX for a rightward finger swipe.
-    fly(wheelX < 0 ? 1 : -1, 0, PANEL_MS);
+    if (followWheel(at)) useWheel(now);
   }, {passive:false});
+
+  // How fast a trackpad or the mouse is going, from its last few moves (px/ms).
+  // One that has stopped sends none.
+  function speedOf(moves, now) {
+    const first = moves[0], last = moves[moves.length - 1], ms = last.t - first.t;
+    return ms > 0 && now - last.t < 80 ? (last.x - first.x) / ms : 0;
+  }
 
   // ── DESKTOP: mouse dragging (non-touch devices) ──
   if (!HAS_TOUCH) {
@@ -4160,7 +4232,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (!mDragging) {
         if (Math.abs(dy) > Math.abs(dx) + 8) { mCard = null; return; }
         if (Math.abs(dx) <= 6) return;
-        if (!hold('x')) { mCard = null; return; }
+        if (!hold('x', {desk: true})) { mCard = null; return; }
         mDragging = true;
         held.fadeFrom = Math.abs(dx);
         // Pressing the button on a picture focused it. This is a swipe, not a
@@ -4172,9 +4244,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       moves.push({x: ev.clientX, t: performance.now()});
       if (moves.length > 5) moves.shift();
       held.by = dx;
-      const t = motionTime(nextFrame());
-      setIndicators(aside.card, asideAt(t), held.fadeFrom);
-      paint(t);
+      paint(motionTime(nextFrame()));
       ev.preventDefault();
     });
 
@@ -4188,7 +4258,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       const swallow = e => { e.stopPropagation(); e.preventDefault(); };
       document.addEventListener('click', swallow, {capture:true, once:true});
       setTimeout(() => document.removeEventListener('click', swallow, {capture:true}), 60);
-      const [first, last] = [moves[0], moves[moves.length - 1]], ms = last.t - first.t, speed = ms > 0 ? (last.x - first.x) / ms : 0;
+      const speed = speedOf(moves, performance.now());
       const flick = Math.abs(speed) > .55 && Math.abs(held.by) > 30 && speed * held.by > 0 ? Math.sign(speed) : 0;
       releaseAside(flick, speed, motionTime(nextFrame()));
     };
@@ -4210,12 +4280,13 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // ── DESKTOP: keyboard shortcuts ──
   // A key that repeats, or is pressed again before the next article can be
   // seen, must not save or skip it unread.
+  const KEYS_REST = 400;
   let keysUntil = 0;
   const keysWait = () => performance.now() < keysUntil;
   function flyByKey(dir) {
     const card = curCard();
-    fly(dir, 0, PANEL_MS);
-    if (curCard() !== card) keysUntil = performance.now() + PANEL_MS + 180;
+    fly(dir, 0, true);
+    if (curCard() !== card) keysUntil = performance.now() + KEYS_REST;
   }
   document.addEventListener('keydown', ev => {
     // Preserve browser shortcuts and native button/link activation, and never

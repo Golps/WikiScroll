@@ -1001,6 +1001,95 @@ body.light, body.light.how {
   color: var(--paper);
 }
 
+/* With a trackpad or the mouse the plate names the action instead, and the
+   panel only fills the gap. */
+.swipe-ind.plain > * {
+  visibility: hidden;
+}
+
+/* A hairline tells an article that leaves a wide window from the next one under
+   it. A soft shadow would cost Safari a frame just as it sets off. */
+.card.leaving {
+  box-shadow: 0 0 0 1px var(--rule);
+}
+
+/* Save or Skip on a computer, in the middle of the window (app.js shows it).
+   While the article is dragged it is outlined; it fills in where letting go
+   saves or skips. Both fills carry white text in either theme. */
+.swipe-plate {
+  --tone: var(--accent);
+  --fill: var(--accent-solid);
+  position: fixed;
+  z-index: 70;
+  left: 50%;
+  top: calc(50% + 50px); /* the middle of the article, below the header */
+  width: 0;
+  height: 0;
+  display: grid;
+  place-items: center;
+  place-content: center;
+  opacity: 0;
+  pointer-events: none;
+  font: 600 clamp(18px, 1.6vw, 23px)/1.2 var(--sans);
+}
+
+/* Nothing to show until there is something to name, which on phones is never. */
+.swipe-plate:not([data-way]) {
+  display: none;
+}
+
+.swipe-plate[data-way="skip"] {
+  --tone: var(--muted);
+  --fill: #54595d;
+}
+
+.swipe-plate > div {
+  box-sizing: border-box;
+  min-width: 7.6em;
+  height: 7.6em;
+  padding: .4em 1.1em 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .35em;
+  border: 2px solid var(--tone);
+  border-radius: 1.5em;
+  background: var(--paper);
+  box-shadow: 0 18px 60px #0007;
+  color: var(--tone);
+  white-space: nowrap;
+  transition: background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out;
+}
+
+.swipe-plate.sure > div {
+  border-color: var(--fill);
+  background: var(--fill);
+  color: #fff;
+}
+
+.swipe-plate > .plate-skip, .swipe-plate[data-way="skip"] > .plate-save {
+  display: none;
+}
+
+.swipe-plate[data-way="skip"] > .plate-skip {
+  display: flex;
+}
+
+.swipe-plate svg {
+  width: 2.6em;
+  height: 2.6em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.swipe-plate.sure .plate-save svg {
+  fill: currentColor;
+}
+
 .sp, .lp, .hp, .burger-menu, .topic-sheet, .lang-dd, .source-dialog, body.light .sp, body.light .lp, body.light .hp, body.light .burger-menu, body.light .topic-sheet, body.light .lang-dd, body.light .source-dialog {
   font: 400 16px/1.55 var(--sans);
   border-radius: 20px;

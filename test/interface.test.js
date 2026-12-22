@@ -100,6 +100,7 @@ test('screen readers skip the Save and Skip labels that only show mid-swipe', ()
   const labels = app.match(/<div class="swipe-ind[^>]*>/g);
   assert.equal(labels.length, 2);
   for (const label of labels) assert.match(label, /aria-hidden="true"/, label);
+  assert.match(html, /id="swipePlate" aria-hidden="true"/);
 });
 
 test('the card library connection opens while the scripts download', () => {

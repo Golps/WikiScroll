@@ -3712,9 +3712,14 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   function flickOf(s, now) {
     const axis = s.axis, last = latest(s), dir = Math.sign(last[axis] - s[axis]), far = Math.abs(last[axis] - s[axis]);
     if (far < s.peak * .7) return 0; // it was on its way back to where it started: that takes a swipe back
-    const speed = strokeSpeed(s, axis, FLICK_WINDOW, now) * dir, ms = last.t - s.began;
-    // Joining a glide takes a deliberate stroke, not a finger that bounces.
-    if (speed >= FLICK_SPEED[axis] && far >= (s.moving ? Math.max(22, FLICK_TRAVEL[axis]) : FLICK_TRAVEL[axis])) return dir;
+    // Its speed at the end, or on the way there if it slowed down.
+    const speed = Math.max(...[45, FLICK_WINDOW].map(span => strokeSpeed(s, axis, span, now) * dir)), ms = last.t - s.began;
+    // A very quick flick is seen just two or three times, short of its real
+    // length. Joining a glide takes a deliberate stroke, not a bouncing finger.
+    const least = s.moving ? 22 : ms < 50 ? Math.min(14, FLICK_TRAVEL[axis]) : FLICK_TRAVEL[axis];
+    if (speed >= FLICK_SPEED[axis] && far >= least) return dir;
+    // Sideways, the article can be well behind a finger that bent that way late.
+    if (axis === 'x' && far > SIDE_FAR && speed >= .2) return dir;
     // A quick stroke counts even if the finger stopped for a moment before it
     // lifted.
     const q = QUICK[axis];

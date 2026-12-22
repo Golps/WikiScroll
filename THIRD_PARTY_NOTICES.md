@@ -58,8 +58,16 @@ The README’s interface screenshots and swipe demonstrations show these real Wi
 
 | Photograph | Credit | License |
 |---|---|---|
-| [Blue dragon sea slug](https://commons.wikimedia.org/wiki/File:Blue_dragon-glaucus_atlanticus_(8599051974).jpg) | Sylke Rohrlach | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) |
-| [STEVE atmospheric light](https://commons.wikimedia.org/wiki/File:The_Aurora_Named_STEVE_(26938621338).jpg) | Krista Trinder, via NASA Goddard | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) as listed on Wikimedia Commons |
-| [Socotra dragon tree](https://commons.wikimedia.org/wiki/File:Socotra_dragon_tree.JPG) | Boris Khvostichenko | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| [Chocolate Hills, Bohol](https://commons.wikimedia.org/wiki/File:Chocolate_Hills_Bohol.JPG) | P199 | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| [Male cheetah, South Africa](https://commons.wikimedia.org/wiki/File:Male_cheetah_facing_left_in_South_Africa.jpg) | AfricanConservation | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| [Arp 273](https://commons.wikimedia.org/wiki/File:UGC_1810_and_UGC_1813_in_Arp_273_(captured_by_the_Hubble_Space_Telescope).jpg) | NASA, ESA and the Hubble Heritage Team (STScI/AURA) | Public domain |
+| [Long-eared owl, Kisújszállás](https://commons.wikimedia.org/wiki/File:Long-eared_Owl_-_Kisjuszallas_-_Hungary_S4E0920_(15671750198).jpg) | Francesco Veronesi | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) |
+| [Lightning over Port-la-Nouvelle](https://commons.wikimedia.org/wiki/File:Port_and_lighthouse_overnight_storm_with_lightning_in_Port-la-Nouvelle.jpg) | Maxime Raynal | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+| [Emu, Tidbinbilla](https://commons.wikimedia.org/wiki/File:Emu_1_-_Tidbinbilla.jpg) | JJ Harrison | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| [Latte and dark coffee](https://commons.wikimedia.org/wiki/File:Latte_and_dark_coffee.jpg) | Bex Walton | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+| [Positano](https://commons.wikimedia.org/wiki/File:Positano.jpg) | Mac9 | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| [Storm at Polignano a Mare](https://commons.wikimedia.org/wiki/File:Mareggiata_Polignano.png) | Abbrey82 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| [Piazza della Cisterna, San Gimignano](https://commons.wikimedia.org/wiki/File:San_Gimignano-204-Piazza_Cisterna-1986-gje.jpg) | Gerd Eichmann | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| [Zeynel Bey Mausoleum, Hasankeyf](https://commons.wikimedia.org/wiki/File:Zeynel_Bey_Mausoleum,_Hasankeyf.jpg) | Htkava | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 
 Photographs retain their stated licenses; adaptations of CC BY-SA photographs are shared under their respective licenses. See [screenshot attribution](docs/images/ATTRIBUTION.md) for the documentation capture context.

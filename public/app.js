@@ -3112,11 +3112,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // Positions are read once per gesture. Nothing above an article is added or
   // removed while one moves (see pruneOldCards), so they hold until it lands.
   const tops = new Map();
-  let height = 0, width = 0;
+  let height = 0, width = 0, density = 1;
   function measure() {
     tops.clear();
     height = feed.clientHeight;
     width = feed.clientWidth || window.innerWidth;
+    density = window.devicePixelRatio || 1;
   }
   function topOf(card) {
     let top = tops.get(card);
@@ -3140,10 +3141,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   const asideAt = t => springAt(aside?.spring, t) + (held?.axis === 'x' ? held.from + held.by : 0);
   const riseAt = t => Math.min(.85, Math.abs(asideAt(t)) / width) * aside.rise;
 
-  const at = (x, y) => `translate3d(${x ? Math.round(x * 100) / 100 + 'px' : 0},${Math.round(y * 100) / 100}px,0)`;
-  function place(card, shift, t) {
-    if (card === aside?.card) return at(asideAt(t), shift);
-    return at(0, card === aside?.next ? shift - riseAt(t) : shift);
+  const at = (x, y, grid = 100) => `translate3d(${x ? Math.round(x * grid) / grid + 'px' : 0},${Math.round(y * grid) / grid}px,0)`;
+  function place(card, shift, t, grid) {
+    if (card === aside?.card) return at(asideAt(t), shift, grid);
+    return at(0, card === aside?.next ? shift - riseAt(t) : shift, grid);
   }
   const flightOf = card => flights.find(f => f.card === card);
   function flightAt(f, t) {
@@ -3186,7 +3187,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   function paint(t) {
     const top = topOf(rest), now = feedAt(t);
     showOnly(cardsBetween(Math.min(now, top), Math.max(now, top)));
-    for (const card of painted) card.style.transform = place(card, top - now, t);
+    // On whole device pixels, as native scrolling is: text under the finger
+    // stays sharp, and no hairline shows between an article and its panel.
+    for (const card of painted) card.style.transform = place(card, top - now, t, density);
     if (aside?.veil) aside.veil.style.opacity = dimAt(asideAt(t));
   }
   // Keep the articles around the current one rendered and, on touch screens,

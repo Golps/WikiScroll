@@ -69,7 +69,7 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
   };
   const context = vm.createContext({
     console, document: doc, travelExhausted: false,
-    window: {innerWidth: 1000, innerHeight: 800, addEventListener: listen('window')},
+    window: {innerWidth: 1000, innerHeight: 800, devicePixelRatio: 3, addEventListener: listen('window')},
     navigator: {maxTouchPoints: 0},
     performance: {now: () => now}, Date: {now: () => now + 1000},
     requestAnimationFrame: callback => { const id = nextRaf++; raf.set(id, callback); return id; },
@@ -403,7 +403,8 @@ test('a sideways drag starts without a jump, catches up with the finger and does
       const {x, y} = h.spot(a), out = sign * x;
       assert.ok(out >= last && out <= dx && out - last <= 25, `${sign}/${drift}/${dx}: from ${last} to ${out}`);
       assert.equal(y, 0);
-      assert.ok(Math.abs(h.spot(b).y - (800 - 2 * out)) < .02, 'the next article rises along');
+      assert.ok(Math.abs(h.spot(b).y - (800 - 2 * out)) < .51, 'the next article rises along');
+      for (const n of [x, h.spot(b).y]) assert.ok(Math.abs(n * 3 - Math.round(n * 3)) < 1e-6, 'both on whole device pixels (3 to a CSS pixel here)');
       last = out;
     }
     assert.equal(last, 100, 'the article is under the finger');

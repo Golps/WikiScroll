@@ -908,8 +908,10 @@ function validReserveArticle(a) {
 function persistFeedReserve() {
   clearTimeout(reserveTimer);
   const key=feedContextKey(),gen=fillGeneration;
-  reserveTimer=setTimeout(()=>{
+  const store=()=>{
     if(gen!==fillGeneration)return;
+    // Writing it takes a moment. Never under a moving finger or article.
+    if(feedGliding||feedMotionLocked){reserveTimer=setTimeout(store,300);return;}
     const feed=document.getElementById('feed');
     const current=getCurrentFeedCard();
     const nodes=Array.from(feed.querySelectorAll('.card[data-id]'));
@@ -925,7 +927,8 @@ function persistFeedReserve() {
     stored[key]={at:Date.now(),items:remaining};
     const kept=Object.fromEntries(Object.entries(stored).sort((a,b)=>b[1].at-a[1].at).slice(0,4));
     lsSet('ws_feed_reserves',kept);
-  },200);
+  };
+  reserveTimer=setTimeout(store,200);
 }
 function restoreFeedReserve() {
   const saved=lsGet('ws_feed_reserves')?.[feedContextKey()];
@@ -1726,6 +1729,8 @@ document.getElementById('feed').addEventListener('scroll',()=>{
 let feedMotionLocked = false;
 // True while the vertical pager glides. Heavy feed work waits for the landing.
 let feedGliding = false;
+// Whether the feed is still visibly on its way. The pager fills this in.
+let feedAdrift = () => false;
 // The article the pager last sent the feed to. Resizes keep it in view even
 // before its scroll event arrives.
 let feedPagerCard = null;
@@ -1754,8 +1759,10 @@ function getCurrentFeedCard(selector = '.card[data-id]') {
   }
   return nearest;
 }
-function pruneOldCards() {
-  if (feedMotionLocked || feedGliding) return;
+// The pager also asks for this while the feed is moving (`moving`), in a run of
+// quick flicks. It fills the feed itself then.
+function pruneOldCards(moving = false) {
+  if (!moving && (feedMotionLocked || feedGliding)) return;
   const feed = document.getElementById('feed');
   const cards = Array.from(feed.querySelectorAll('.card[data-id]'));
   const anchor = getCurrentFeedCard();
@@ -1775,12 +1782,12 @@ function pruneOldCards() {
   feed.scrollTop = feedCardTop(anchor) - anchorOffset;
   feed.style.overflowAnchor = oldAnchor;
   feed.style.scrollSnapType = oldSnap;
-  attachSentinel();
+  if (!moving) attachSentinel();
 }
 let pruneTimer = null;
 document.getElementById('feed').addEventListener('scroll', () => {
   clearTimeout(pruneTimer);
-  pruneTimer = setTimeout(pruneOldCards, 400);
+  pruneTimer = setTimeout(() => pruneOldCards(), 400);
 }, {passive:true});
 
 // ── BOOT ───────────────────────────────────────────────────────────────────
@@ -1999,7 +2006,7 @@ function resetFeed() {
   feed.addEventListener('touchstart', ev => {
     // A delayed refresh must never replace a newer interaction or source.
     dismissPull();
-    if (feedMotionLocked || feed.scrollTop > 5 || ev.touches.length !== 1) return;
+    if (feedMotionLocked || feedAdrift() || feed.scrollTop > 5 || ev.touches.length !== 1) return;
     ptrStartX = ev.touches[0].clientX;
     ptrStartY = ev.touches[0].clientY;
     ptrActive = true;
@@ -2012,7 +2019,8 @@ function resetFeed() {
     const dx = Math.abs(ev.touches[0].clientX - ptrStartX);
     const dy = ev.touches[0].clientY - ptrStartY;
     // The feed sees this move before the document's horizontal swipe handler.
-    if (dx > 10 && Math.abs(dy) <= dx + 8) return dismissPull();
+    // It reads anything within 38° of level as sideways.
+    if (dx > 10 && Math.abs(dy) < dx * .8) return dismissPull();
     if (dy < 0) { ptrDist = 0; return; }
     ptrDist = Math.min(dy, 140);
     // Rubber-band: diminishing returns past threshold
@@ -3304,22 +3312,34 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     playedFrom = t;
     feedGliding = true;
     feedMotionLocked = flights.some(f => f.x);
-    wake();
+    awaitLanding();
   }
+  // Nothing runs on the page while a glide plays, so a new touch is dealt with
+  // at once and a slow phone has its hands free. The last frame looks the same
+  // as the feed at rest, so it doesn't matter if this comes a little late.
+  let landing = null;
+  function awaitLanding() {
+    clearTimeout(landing);
+    if (!rest || held) return;
+    if (!rest.isConnected) return cancelMotion();
+    const left = motionEnd() - motionTime(performance.now());
+    if (left <= 0) land();
+    else landing = setTimeout(awaitLanding, left + 1);
+  }
+  // One frame while a finger or the mouse is down.
   function wake() { if (!frame) frame = requestAnimationFrame(tick); }
   function tick(now) {
     frame = 0;
     const gap = now - frameAt;
     if (gap > 3 && gap < 40) frameGap += (gap - frameGap) * .25;
     frameAt = now;
-    if (!rest) { if (strokes.size) wake(); return; }
-    if (!rest.isConnected) return cancelMotion();
-    const t = motionTime(now);
     if (held) {
+      if (!rest.isConnected) return cancelMotion();
+      const t = motionTime(now);
       if (lead) followFinger(now, t);
       else paint(t);
-    } else if (t >= motionEnd()) return land();
-    wake();
+    }
+    if (held || strokes.size) wake();
   }
 
   // Move the feed's scroll offset to an article, once per swipe.
@@ -3378,6 +3398,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     afterLanding();
   }
   function clearMotion() {
+    clearTimeout(landing);
     stopAnims();
     for (const f of flights) endFlight(f);
     if (aside) { clearIndicators(aside.card, ''); dropAside(); }
@@ -3423,7 +3444,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       () => {
         if (typeof trackScrollView === 'function') { updateKbHints(); trackScrollView(); }
         clearTimeout(pruneTimer);
-        pruneTimer = setTimeout(pruneOldCards, 400);
+        pruneTimer = setTimeout(() => pruneOldCards(), 400);
       },
     ];
     startChores();
@@ -3451,12 +3472,18 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   function topUp() {
     if (topUpPending) return;
     topUpPending = true;
-    whenIdle(() => {
+    // Not in the first moments, when the articles move fastest.
+    setTimeout(() => whenIdle(() => {
       topUpPending = false;
-      if (!rest || held || strokes.size) return;
+      if (!rest) return;
+      // Leave a finger alone, unless the article it leads to isn't ready yet.
+      if ((held || strokes.size) && primed.includes(neighbor(rest, 1))) return;
       if (primedFor !== rest) prime(rest);
       if (runway(rest) < RUNWAY) ensureFeedAhead(RUNWAY);
-    }, 250);
+      // Nor does such a run ever trim the articles behind it. Taking them out
+      // moves the rest and the scroll offset alike, so nothing on screen does.
+      if (pageCards().indexOf(rest) > 40) { pruneOldCards(true); measure(); }
+    }, 250, 0), 100);
   }
 
   // ── MOVING ON ──
@@ -3606,13 +3633,14 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // nothing. A clear direction counts from the first few pixels. A diagonal
   // one waits a little longer (up to DECIDED), then takes the nearer axis,
   // with some preference for scrolling: a scroll is easy to undo, a save or a
-  // skip is not. Angles are degrees from level.
+  // skip is not. Sideways waits a little longer too, because a thumb often
+  // rolls to the side before it moves up. Angles are degrees from level.
   const DECIDED = 44, DIAGONAL = 38, SURE_UP = 62, SURE_LEVEL = 18;
   const angleOf = (dx, dy) => Math.atan2(Math.abs(dy), Math.abs(dx)) * 180 / Math.PI;
   function axisOf(dx, dy) {
     const far = Math.hypot(dx, dy), angle = angleOf(dx, dy), k = clamp((far - 10) / (DECIDED - 10), 0, 1);
     if (far >= 8 && angle >= SURE_UP + k * (DIAGONAL - SURE_UP)) return 'y';
-    if (far >= 10 && angle <= SURE_LEVEL + k * (DIAGONAL - SURE_LEVEL)) return 'x';
+    if (far >= (angle <= 12 ? 16 : 24) && angle <= SURE_LEVEL + k * (DIAGONAL - SURE_LEVEL)) return 'x';
     return '';
   }
   // A thumb moves in an arc, so the first few pixels can point the wrong way.
@@ -3723,6 +3751,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // Still visibly on the move: a touch now is about the motion, not about what
   // happens to slide under the finger.
   const adrift = t => !!rest && (Math.abs(springAt(feedY, t)) > 24 || Math.abs(asideAt(t)) > 8);
+  feedAdrift = () => adrift(motionTime(nextFrame()));
 
   onPan('touchstart', ev => {
     const now = eventTime(ev), down = listOf(ev.touches), t = motionTime(nextFrame());
@@ -3787,10 +3816,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         if (s === lead && !s.turned && bends(s, dx, dy, now)) turn(s, last);
       }
     }
-    // The browser never pans the feed, but it would still pinch-zoom with a
-    // resting thumb and a swiping finger.
+    // The browser must not pan the feed. Its style sees to that on touch
+    // screens (touch-pages); elsewhere every move does. It would also
+    // pinch-zoom with a resting thumb and a swiping finger.
     const others = touches.filter(p => { const s = strokes.get(p.identifier); return !s || settled(s, now); }).length;
-    if (ev.cancelable && (lead || touches.length > 1 && others)) ev.preventDefault();
+    if (ev.cancelable && (lead || (touches.length > 1 ? others : !feed.classList.contains('touch-pages')))) ev.preventDefault();
     if (!lead) return;
     const t = motionTime(nextFrame()), point = latest(lead);
     if (held.heading) {
@@ -3807,9 +3837,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const d = latest(s)[axis] - s[axis];
     s.axis = axis;
     s.origin = s[axis];
-    // A browser can hold back the first dozen pixels, and a diagonal stroke
-    // takes a while to decide. Neither should make the article jump.
-    s.slack = Math.min(Math.abs(d), Math.max(12, Math.abs(last[axis] - s[axis])));
+    // A browser can hold back the first dozen pixels, and a stroke can take a
+    // while to decide. Neither should make the article jump.
+    s.slack = Math.min(Math.abs(d), axis === 'x' ? 36 : Math.max(12, Math.abs(last.y - s.y)));
     clearTaps();
     clearTimeout(pressTimer);
     if (pinches(s, now)) {
@@ -3829,10 +3859,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     }
     const again = s.echo && lifted && axis === lifted.axis && Math.sign(d) === lifted.dir;
     if (again || !hold(axis, d > 0)) s.idle = true;
-    else {
-      lead = s;
-      if (axis === 'x') held.fadeFrom = s.slack;
-    }
+    else lead = s;
     swipeDebug?.(`${axis === 'y' ? 'scroll' : 'swipe'} ${Math.round(angleOf(latest(s).x - s.x, latest(s).y - s.y))}°${s.idle ? ' ignored' : ''}`);
   }
   // Change to the other axis. What the finger had moved so far springs back.
@@ -4518,14 +4545,17 @@ function flushViews() {
   for (const [key, a] of _pendingViews) recordView(key, a);
   _pendingViews.clear();
 }
-// Fetch and decode the next card's photos while the reader is on this one,
-// so the next swipe doesn't decode them as the card slides in.
+// Fetch and decode the photos of the next two cards while the reader is on this
+// one, so two quick swipes don't decode them as the cards slide in.
 function warmNextCard() {
-  const next = getCurrentFeedCard()?.nextElementSibling;
-  next?.querySelectorAll?.('img').forEach(img => {
-    if (img.loading === 'lazy') img.loading = 'eager';
-    img.decode?.().catch(() => {});
-  });
+  let card = getCurrentFeedCard();
+  for (let ahead = 0; ahead < 2 && card; ahead++) {
+    card = card.nextElementSibling;
+    card?.querySelectorAll?.('img').forEach(img => {
+      if (img.loading === 'lazy') img.loading = 'eager';
+      img.decode?.().catch(() => {});
+    });
+  }
 }
 // The end of a vertical glide, and a save or skip flight, run as transform
 // animations on the cards and fire no scroll events, so a quiet scroll

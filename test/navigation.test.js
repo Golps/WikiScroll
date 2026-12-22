@@ -7,7 +7,7 @@ const savedKeys = (src => src.slice(src.indexOf('// Page IDs repeat across editi
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const geometry = source.slice(source.indexOf('// ── FEED GEOMETRY'), source.indexOf('// ── BOOT'));
 const pull = source.slice(source.indexOf('// ── PULL TO REFRESH'), source.indexOf('// ── RENDER'));
-const navigationStart = source.indexOf('(function() {', source.indexOf('// rAF-driven swipe engine'));
+const navigationStart = source.indexOf('(function() {', source.indexOf('// ── SWIPE GESTURES'));
 const navigation = source.slice(navigationStart, source.indexOf('// ── MAP EXPLORER', navigationStart));
 
 function harness(count, height = 700, anims = null, reduced = false, touch = false) {
@@ -100,8 +100,13 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
     for (const handler of handlers[scope].get(type) || []) handler(ev);
     return ev;
   }
+  function runTimers() {
+    for (const [id, entry] of timers) if (entry.at <= now) { timers.delete(id); entry.fn(); }
+  }
+  // One frame, `time` ms after the last: timers that are due, then the frame.
   function step(time = 1000) {
     now += time;
+    runTimers();
     const pending = [...raf.values()]; raf.clear();
     for (const callback of pending) callback(now);
   }
@@ -110,7 +115,7 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
     indicator: namedElement('ptrIndicator'), get refreshes() { return refreshes; },
     tick(ms) {
       now += ms;
-      for (const [id, entry] of timers) if (entry.at <= now) { timers.delete(id); entry.fn(); }
+      runTimers();
     },
     get pendingFrames() { return raf.size; }, step, dispatch,
     overlay(id, open = true, dialog = false) {

@@ -3358,6 +3358,12 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (lead) followFinger(now, t);
       else paint(t);
     }
+    // A finger keeps reporting to the element it landed on. If that is taken
+    // out of the page meanwhile (a photo that failed to load), listen there.
+    for (const s of strokes.values()) if (s.el?.isConnected === false) {
+      for (const args of panListeners) s.el.addEventListener(...args);
+      s.el = null;
+    }
     if (held || strokes.size) wake();
   }
 
@@ -3704,14 +3710,15 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   }
   // The direction a stroke was flicked in when it lifted, or 0 for a slow one.
   function flickOf(s, now) {
-    const axis = s.axis, last = latest(s), travel = last[axis] - s[axis], far = Math.abs(travel);
-    const speed = strokeSpeed(s, axis, FLICK_WINDOW, now), ms = last.t - s.began;
+    const axis = s.axis, last = latest(s), dir = Math.sign(last[axis] - s[axis]), far = Math.abs(last[axis] - s[axis]);
+    if (far < s.peak * .7) return 0; // it was on its way back to where it started: that takes a swipe back
+    const speed = strokeSpeed(s, axis, FLICK_WINDOW, now) * dir, ms = last.t - s.began;
     // Joining a glide takes a deliberate stroke, not a finger that bounces.
-    if (Math.abs(speed) >= FLICK_SPEED[axis] && far >= (s.moving ? Math.max(22, FLICK_TRAVEL[axis]) : FLICK_TRAVEL[axis])) return Math.sign(speed);
+    if (speed >= FLICK_SPEED[axis] && far >= (s.moving ? Math.max(22, FLICK_TRAVEL[axis]) : FLICK_TRAVEL[axis])) return dir;
     // A quick stroke counts even if the finger stopped for a moment before it
-    // lifted, unless it was on its way back.
-    const q = QUICK[axis], quick = far >= q.far && ms <= q.ms && far >= ms * q.pace && now - last.t <= q.rest;
-    return quick && far >= s.peak * .7 ? Math.sign(travel) : 0;
+    // lifted.
+    const q = QUICK[axis];
+    return far >= q.far && ms <= q.ms && far >= ms * q.pace && now - last.t <= q.rest && speed > -.15 ? dir : 0;
   }
   // A fast swipe can lose contact for an instant and touch down again a little
   // further along. That is still the same swipe, not a second one.
@@ -3755,9 +3762,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // The first-use hint sits above the feed. Share the pan handlers so
   // a swipe through it works while a tap still dismisses just the hint.
   const coach = document.querySelector('#coach');
-  function onPan(type, listener, options) {
-    feed.addEventListener(type, listener, options);
-    coach?.addEventListener(type, listener, options);
+  const panListeners = [];
+  function onPan(...args) {
+    panListeners.push(args);
+    feed.addEventListener(...args);
+    coach?.addEventListener(...args);
   }
   const zoomed = () => window.visualViewport?.scale > 1.05;
 
@@ -3780,14 +3789,13 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   onPan('touchstart', ev => {
     const now = eventTime(ev), down = listOf(ev.touches), t = motionTime(nextFrame());
     clearTimeout(pressTimer);
-    for (const id of strokes.keys()) if (!down.some(p => p.identifier === id)) strokes.delete(id);
-    if (down.length > 1) clearTaps();
+    finishLost(down, now);
     if (feedInputBlocked() || zoomed()) return clearTaps();
     const card = ev.target.closest?.('.card');
     let s;
-    for (const point of listOf(ev.changedTouches || ev.touches)) {
+    for (const point of listOf(ev.changedTouches)) {
       const {clientX: x, clientY: y, identifier: id} = point;
-      strokes.set(id, s = {id, x, y, t: now, began: now, axis: '', card, peak: 0, idle: false,
+      strokes.set(id, s = {id, x, y, t: now, began: now, axis: '', card, el: ev.target, peak: 0, idle: false,
         samples: [{x, y, t: now}], moving: adrift(t), echo: echoes(point, now)});
     }
     wake();
@@ -3800,6 +3808,15 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (ambientEnabled && strokes.get(s.id) === s && !s.axis && !rest && card === curCard()) { dropStrokes(); openAmbient(card); }
     }, 620);
   }, {passive: true});
+
+  // A second finger anywhere on the page: neither a tap nor a long press.
+  document.addEventListener('touchstart', ev => {
+    if (ev.touches.length > 1) { clearTaps(); clearTimeout(pressTimer); }
+  }, {passive: true});
+  // End the strokes of fingers that are gone without having said so.
+  function finishLost(down, now) {
+    for (const s of [...strokes.values()]) if (!down.some(p => p.identifier === s.id)) finish(s, 'cancel', now);
+  }
 
   // How far a finger is from where it landed.
   const strayed = s => Math.hypot(latest(s).x - s.x, latest(s).y - s.y);
@@ -3822,9 +3839,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   onPan('touchmove', ev => {
     if (!strokes.size) return;
     const touches = listOf(ev.touches), now = eventTime(ev);
+    finishLost(touches, now);
     for (const s of [...strokes.values()]) {
       const point = touches.find(p => p.identifier === s.id);
-      if (!point) { finish(s, 'cancel', now); continue; } // its lift was lost
       const last = latest(s), next = {x: point.clientX, y: point.clientY, t: now};
       if (s.idle || next.x === last.x && next.y === last.y && s !== lead) continue;
       s.samples.push(next);
@@ -3921,7 +3938,8 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     const t = motionTime(nextFrame()), end = {...last, [axis]: last[axis] + speed * ahead};
     const gain = (pulled(s, {...end, [axis]: end[axis] + 1}) - pulled(s, {...end, [axis]: end[axis] - 1})) / 2;
     held.by = pulled(s, end);
-    const moved = axis === 'y' ? releaseFeed(flick, last.y - s.y, speed * gain, t) : releaseAside(flick, speed * gain, t);
+    const moved = axis === 'y' ? releaseFeed(flick, last.y - s.y, speed * gain, t)
+      : how === 'cancel' ? springBack(0, t) : releaseAside(flick, speed * gain, t);
     if (moved) lifted = {x: last.x, y: last.y, t: now, axis, dir: Math.sign(last[axis] - s[axis]), speed: Math.abs(speed)};
   }
   // Continuous position in article units.
@@ -3946,8 +3964,10 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       const lean = Math.abs(travel) > 10 ? -Math.sign(travel) * .3 : 0;
       target = Math.round(pageIndex(cards, topOf(rest) - held.from - held.by - speed * 250) + lean); // from where a glide still under way ends
     }
-    // One stroke, one article, however far it reached.
+    // One stroke, one article, however far it reached, and only the way the
+    // finger went: pulling back to where it started takes a swipe back.
     if (!held.heading) target = clamp(target, start - 1, start + 1);
+    target = clamp(target, travel > 0 ? 0 : start, travel < 0 ? Infinity : start);
     target = clamp(target, Math.floor(p) - 1, Math.ceil(p) + 1);
     if (target >= cards.length - 1) { ensureFeedAhead(RUNWAY); cards = pageCards(); }
     target = clamp(target, 0, cards.length - 1);
@@ -3955,11 +3975,11 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     glide(cards[target], now, atEdge ? 0 : pace - speed, t);
     return cards[target] !== from;
   }
-  // Let go of a sideways one: past SIDE_FAR or flicked outward it saves or
-  // skips, unless the finger was on its way back.
+  // Let go of a sideways one: flicked, or past SIDE_FAR and not on its way
+  // back, it saves or skips.
   function releaseAside(flick, speed, t) {
-    const x = asideAt(t), dir = Math.sign(Math.abs(x) > 1 ? x : flick);
-    const go = held.id === rest.dataset.id && dir && (flick === dir || !flick && Math.abs(x) > SIDE_FAR && speed * dir > -.3);
+    const x = asideAt(t), dir = flick || (Math.abs(x) > SIDE_FAR && speed * x > -.3 * Math.abs(x) ? Math.sign(x) : 0);
+    const go = dir && held.id === rest.dataset.id;
     if (go) fly(dir, clamp(speed, -MAX_SPEED, MAX_SPEED)); else springBack(speed, t);
     return go;
   }
@@ -3975,7 +3995,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (s.moving) { if (ev.cancelable) ev.preventDefault(); clearTaps(); }
       else if (tap) finishTap(ev, point);
     }
-    for (const s of [...strokes.values()]) if (!left.some(p => p.identifier === s.id)) finish(s, 'cancel', now); // its lift was lost
+    finishLost(left, now);
   }, {passive: false});
   onPan('touchcancel', ev => {
     for (const point of listOf(ev.changedTouches)) { const s = strokes.get(point.identifier); if (s) finish(s, 'cancel', eventTime(ev)); }
@@ -4158,7 +4178,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       document.addEventListener('click', swallow, {capture:true, once:true});
       setTimeout(() => document.removeEventListener('click', swallow, {capture:true}), 60);
       const [first, last] = [moves[0], moves[moves.length - 1]], ms = last.t - first.t, speed = ms > 0 ? (last.x - first.x) / ms : 0;
-      const flick = Math.abs(speed) > .55 && Math.abs(held.by) > 30 ? Math.sign(speed) : 0;
+      const flick = Math.abs(speed) > .55 && Math.abs(held.by) > 30 && speed * held.by > 0 ? Math.sign(speed) : 0;
       releaseAside(flick, speed, motionTime(nextFrame()));
     };
     const cancelMouseDrag = () => {

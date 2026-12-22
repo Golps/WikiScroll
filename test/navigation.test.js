@@ -18,9 +18,10 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
   };
   const classList = () => {
     const names = new Set();
-    return {add: (...args) => args.forEach(name => names.add(name)), remove: (...args) => args.forEach(name => names.delete(name)), contains: name => names.has(name)};
+    return {add: (...args) => args.forEach(name => names.add(name)), remove: (...args) => args.forEach(name => names.delete(name)),
+      toggle: (name, on = !names.has(name)) => { names[on ? 'add' : 'delete'](name); return on; }, contains: name => names.has(name)};
   };
-  const element = () => ({style: {}, classList: classList(), offsetWidth: 1,
+  const element = () => ({style: {}, dataset: {}, classList: classList(), offsetWidth: 1,
     ...(anims && {animate(frames, options) { const anim = {el: this, frames, options, began: now, playState: 'running', cancel() { this.playState = 'idle'; this.cancelled = true; }}; anims.push(anim); return anim; }})});
   let cards = [], now = 0, nextRaf = 1, ensureCalls = 0, supply = 0;
   const raf = new Map(), likes = [], timers = new Map();
@@ -128,7 +129,7 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
     context, feed, likes, spot, get cards() { return cards; }, get ensureCalls() { return ensureCalls; },
     get gliding() { return vm.runInContext('feedGliding', context); },
     get locked() { return vm.runInContext('feedMotionLocked', context); },
-    indicator: namedElement('ptrIndicator'), get refreshes() { return refreshes; },
+    indicator: namedElement('ptrIndicator'), plate: namedElement('swipePlate'), get refreshes() { return refreshes; },
     tick(ms) {
       now += ms;
       runTimers();
@@ -417,7 +418,7 @@ test('a sideways drag starts without a jump, catches up with the finger and does
   }
 });
 
-test('a sideways drag gives way to a vertical swipe, and a lift, reset or cancellation puts it back', () => {
+test('a small sideways drag stays one when the finger moves up, and a lift, reset or cancellation puts it back', () => {
   for (const sign of [-1, 1]) for (const end of ['up', 'end', 'cancel', 'reset']) {
     const h = harness(5, 800, []), [a, b] = h.cards, touch = finger(h, a);
     touch('start', 180, 400);
@@ -426,11 +427,12 @@ test('a sideways drag gives way to a vertical swipe, and a lift, reset or cancel
     if (end === 'up') {
       h.step(40); touch('move', 180 + sign * 27, 320);
       h.step(42); touch('move', 180 + sign * 27, 250);
+      assert.ok(sign * h.spot(a).x > 5 && h.spot(a).y === 0);
       touch('end', 180 + sign * 27, 250);
     } else if (end === 'reset') h.reset();
     else touch(end, 180 + sign * 26, 402);
     h.step(950);
-    assert.equal(h.current(), end === 'up' ? 'w2' : end === 'reset' ? 'w1000' : 'w1');
+    assert.equal(h.current(), end === 'reset' ? 'w1000' : 'w1');
     assert.ok(!a.style.transform && !b.style.transform && !a.style.zIndex);
     assert.deepEqual(h.likes, []);
     assert.equal(h.refreshes, 0);
@@ -734,19 +736,115 @@ test('a key press plays its whole swipe as compositor animations and lands in on
   const count = anims.length;
   assert.equal(h.feed.scrollTop, 700, 'the scroll offset moves once, as it starts');
   assert.equal(h.pendingFrames, 0, 'no script runs while it plays');
-  // The article leans out with its panel showing, then leaves straight to the side.
-  h.step(200);
-  assert.ok(h.spot(a).x < -20 && h.spot(a).x >= -28);
-  assert.deepEqual(h.spot(b), {x: 0, y: 700});
-  h.step(200);
+  // The article sets off at once, straight to the side, and the next one with it.
+  h.step(50);
+  assert.ok(h.spot(a).x < -50 && h.spot(b).y < 660, 'nothing waits for the label');
+  h.step(150);
   assert.ok(h.spot(a).x < -400 && h.spot(a).y === 0);
   assert.ok(h.spot(b).x === 0 && h.spot(b).y < 350);
   h.step(1000);
   assert.equal(anims.length, count);
-  assert.ok(anims.every(anim => anim.cancelled), 'nothing is left in place after landing');
+  assert.ok(anims.every(anim => anim.cancelled || anim.el === h.plate), 'nothing is left in place after landing');
   assert.ok(h.cards.every(card => !card.style.transform && !card.style.zIndex));
   assert.equal(h.current(), 'w2');
   assert.equal(h.locked, false);
+});
+
+// What the plate in the middle of the window says, once it has a name to show.
+const says = ({plate}) => plate.dataset.way && `${plate.dataset.way}${plate.classList.contains('sure') ? '!' : '?'}`;
+
+test('an arrow key names the save or skip in the middle of the window, long enough to read', () => {
+  for (const [key, name, likes] of [['ArrowRight', 'save!', ['w1']], ['ArrowLeft', 'skip!', []]]) for (const reduced of [false, true]) {
+    const anims = [], h = harness(6, 700, anims, reduced), shown = () => anims.filter(anim => anim.el === h.plate);
+    h.key(key);
+    assert.equal(says(h), name);
+    const [{frames, options: {duration}}] = shown(), full = frames.filter(frame => frame.opacity === 1);
+    assert.ok(full[0].offset * duration <= 120, 'it is there right away');
+    assert.ok((full.at(-1).offset - full[0].offset) * duration >= 450, 'and stays');
+    assert.ok(frames[0].opacity === 0 && frames.at(-1).opacity === 0 && duration <= 900, 'then it is gone');
+    assert.equal(frames.some(frame => frame.transform), !reduced, 'with reduced motion it only fades');
+    // The same again before it has gone: it stays where it is. The other one replaces it.
+    h.step(420); h.key(key);
+    assert.equal(shown()[1].frames[0].opacity, 1);
+    assert.ok(shown()[0].cancelled);
+    h.step(420); h.key(key === 'ArrowRight' ? 'ArrowLeft' : 'ArrowRight');
+    assert.equal(says(h), key === 'ArrowRight' ? 'skip!' : 'save!');
+    assert.equal(shown()[2].frames[0].opacity, 0);
+    assert.deepEqual(h.likes.slice(0, 1), likes.length ? likes : ['w3']);
+  }
+});
+
+test('the article follows a sideways trackpad swipe, and leaves only once it has gone far enough', () => {
+  for (const sign of [1, -1]) {
+    const h = harness(5, 700, []), [a] = h.cards, name = sign > 0 ? 'save' : 'skip';
+    // Fingers moving right scroll to the left.
+    const swipe = (...steps) => { for (const px of steps) { h.dispatch('feed', 'wheel', {deltaX: -sign * px, deltaY: 1}); h.step(16); } };
+    swipe(2, 3);
+    assert.equal(h.spot(a).x, 0, 'too little to tell');
+    let last = 0;
+    for (let i = 0; i < 7; i++) {
+      swipe(10);
+      const x = h.spot(a).x * sign;
+      assert.ok(x > last && x - last < 13, `it follows without a jump (${last} to ${x})`);
+      last = x;
+    }
+    assert.equal(says(h), name + '?', 'the plate says what will happen');
+    assert.ok(h.plate.style.opacity > .5 && h.plate.style.opacity < 1);
+    // The fingers lift: it goes back, and nothing is saved or skipped.
+    h.step(170); h.step(1000);
+    assert.deepEqual(h.spot(a), {x: 0, y: 0});
+    assert.equal(h.current(), 'w1');
+    assert.equal(+h.plate.style.opacity, 0);
+    assert.equal(h.locked, false);
+    // There and back is no swipe either, unless it goes on to the other side.
+    swipe(30, 40, -30, -35);
+    assert.ok(Math.abs(h.spot(a).x) < 5);
+    assert.equal(h.current(), 'w1');
+    swipe(-40, -45, -40);
+    assert.equal(h.current(), 'w2');
+    assert.equal(says(h), sign > 0 ? 'skip!' : 'save!');
+    assert.deepEqual(h.likes, sign > 0 ? [] : ['w1']);
+  }
+});
+
+test('a trackpad flick carries the article off at the speed of the fingers', () => {
+  const h = harness(4, 700, []), [a] = h.cards;
+  for (const px of [6, 20, 34, 40]) { h.dispatch('feed', 'wheel', {deltaX: -px}); h.step(16); }
+  const [x1] = [h.spot(a).x]; h.step(16);
+  assert.equal(h.current(), 'w2');
+  assert.ok(h.spot(a).x - x1 > 25, `no stop on the way (${h.spot(a).x - x1} px in a frame)`);
+  for (let i = 0; i < 40; i++) { h.dispatch('feed', 'wheel', {deltaX: -40 * Math.exp(-i / 9)}); h.step(16); }
+  h.step(1000);
+  assert.equal(h.current(), 'w2', 'the momentum after it moves nothing more');
+  assert.deepEqual(h.likes, ['w1']);
+});
+
+test('a wheel that tilts saves or skips in one step, and the article sets off from rest', () => {
+  for (const sign of [1, -1]) {
+    const h = harness(4, 700, []), [a] = h.cards;
+    h.dispatch('feed', 'wheel', {deltaX: -sign * 120}); h.step(16);
+    assert.ok(Math.abs(h.spot(a).x) < 40, `it does not jump (${h.spot(a).x} px)`);
+    assert.equal(says(h), sign > 0 ? 'save!' : 'skip!');
+    h.step(1200);
+    assert.equal(h.current(), 'w2');
+    assert.deepEqual(h.likes, sign > 0 ? ['w1'] : []);
+  }
+});
+
+test('the plate says what letting go of the mouse will do, and touches leave it alone', () => {
+  const h = harness(4, 700, []), card = h.cards[0], target = {closest: selector => selector === '.card' ? card : null};
+  const to = x => { h.step(16); h.dispatch('document', 'mousemove', {clientX: 400 + x, clientY: 300, target}); return says(h); };
+  h.dispatch('document', 'mousedown', {button: 0, clientX: 400, clientY: 300, target});
+  assert.deepEqual([12, 60, 95, 140, 70, -30, -95].map(to), ['save?', 'save?', 'save!', 'save!', 'save?', 'skip?', 'skip!']);
+  to(-50); h.step(300); h.dispatch('document', 'mouseup', {target}); h.step(1000);
+  assert.equal(h.current(), 'w1');
+  assert.equal(+h.plate.style.opacity, 0, 'it goes when the article goes back');
+  const anims = [], touch = harness(4, 700, anims, false, true);
+  stroke(touch, touch.cards[0], [[16, 40, 0], [16, 90, 0], [16, 150, 0]]);
+  touch.step(1200);
+  assert.deepEqual(touch.likes, ['w1']);
+  assert.equal(says(touch), undefined);
+  assert.ok(!anims.some(anim => anim.el === touch.plate));
 });
 
 test('wheel and key input cannot fight a swipe animation', () => {
@@ -999,7 +1097,7 @@ test('a diagonal stroke always does something: it scrolls without saving, or str
     const h = harness(4, 700, [], false, true), a = h.cards[0];
     stroke(h, a, level
       ? [[13,17],[15,19],[16,20],[17,21],[18,22],[19,23],[45,25],[72,27]].map(([dx, up]) => [20, sign * dx, -up])
-      : [[18,16],[37,34],[44,42],[48,46],[50,48],[55,52]].map(([dx, up]) => [16, sign * dx, -up]));
+      : [[14,18],[29,37],[35,45],[38,49],[40,51],[44,56]].map(([dx, up]) => [16, sign * dx, -up]));
     h.step(100);
     const {x, y} = h.spot(a);
     assert.ok(level ? sign * x > 100 && Math.abs(y) < 10 : x === 0 && y < -100, `${sign}/${level}: ${x}, ${y}`);
@@ -1776,6 +1874,66 @@ test('a thumb that rolls sideways before it moves up scrolls, and one that bends
   bend.step(1200); bend.step(100);
   assert.equal(bend.current(), 'w2');
   assert.deepEqual(bend.likes, ['w1']);
+});
+
+test('a swipe keeps the direction it set off in until the finger lifts', () => {
+  // First 110 px one way, then 200 px the other, at two speeds.
+  for (const along of [-1, 1]) for (const across of [-1, 1]) for (const sideways of [false, true]) for (const pace of [16, 72]) {
+    const h = harness(5, 700, [], false, true), b = h.cards[1], touch = finger(h, b);
+    h.feed.scrollTop = 700;
+    const label = `${along}/${across}/${sideways}/${pace}`, move = (type, first, then) => sideways
+      ? touch(type, 200 + along * first, 400 + across * then) : touch(type, 200 + across * then, 400 + along * first);
+    move('start', 0, 0);
+    for (const [first, then] of [[30, 0], [70, 2], [110, 5], [112, 60], [113, 130], [113, 200]]) {
+      h.step(pace); move('move', first, then);
+      const {x, y} = h.spot(b);
+      assert.ok(sideways ? y === 0 && along * x >= 0 : x === 0 && along * y >= 0, `${label}: ${x}, ${y}`);
+    }
+    assert.ok(Math.abs(sideways ? h.spot(b).x : h.spot(b).y) > 100, label);
+    assert.deepEqual(h.likes, []);
+    move('end', 113, 200);
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), sideways || along < 0 ? 'w3' : 'w1', label);
+    assert.deepEqual(h.likes, sideways && along > 0 ? ['w2'] : [], label);
+  }
+});
+
+test('a finger that brings the article back to where it started can go on the other way', () => {
+  for (const sideways of [false, true]) for (const sign of [-1, 1]) {
+    const h = harness(5, 700, [], false, true), b = h.cards[1], touch = finger(h, b);
+    h.feed.scrollTop = 700;
+    touch('start', 200, 400);
+    const go = (dx, dy) => { h.step(30); touch('move', 200 + dx, 400 + dy); return h.spot(b); };
+    if (sideways) {
+      for (const x of [40, 110, 60, 20, 3]) go(sign * x, 0);
+      assert.ok(Math.abs(h.spot(b).x) < 8);
+      for (const up of [30, 80, 150]) go(sign * 3, -up);
+      assert.ok(h.spot(b).y < -100 && Math.abs(h.spot(b).x) < 8);
+      touch('end', 200 + sign * 3, 250);
+    } else {
+      for (const up of [40, 110, 60, 20, 3]) go(0, -up);
+      assert.ok(Math.abs(h.spot(b).y) < 8);
+      for (const x of [30, 80, 150]) go(sign * x, -3);
+      assert.ok(sign * h.spot(b).x > 100 && Math.abs(h.spot(b).y) < 8);
+      touch('end', 200 + sign * 150, 397);
+    }
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), 'w3');
+    assert.deepEqual(h.likes, !sideways && sign > 0 ? ['w2'] : []);
+  }
+});
+
+test('a save or skip toward a top corner never starts out as a scroll', () => {
+  // The arc a thumb makes: steep at first, then flatter.
+  for (const sign of [-1, 1]) for (const pace of [16, 40]) {
+    const h = harness(4, 700, [], false, true), a = h.cards[0], touch = finger(h, a), arc = [[3, 4], [10, 12], [23, 25], [42, 42], [64, 58], [88, 71], [108, 80], [120, 84]];
+    touch('start', 200, 500);
+    for (const [dx, up] of arc) { h.step(pace); touch('move', 200 + sign * dx, 500 - up); assert.equal(h.spot(a).y, 0); }
+    touch('end', 200 + sign * 120, 416);
+    h.step(1300); h.step(100);
+    assert.equal(h.current(), 'w2');
+    assert.deepEqual(h.likes, sign > 0 ? ['w1'] : []);
+  }
 });
 
 test('a swipe can start on a button or a link', () => {

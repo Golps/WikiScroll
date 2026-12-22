@@ -262,6 +262,25 @@ function leadStore(lang,ctx,work){
   };
 }
 
+// Files under /_astro/ carry a hash of their content in their name. While an
+// update goes out, one server already sends the new page and the next still has
+// the old files, or the other way round, and an old page can stay open for days.
+// So a page can ask for a stylesheet that this release never had. It gets this
+// release's own one: the design may be one step off for a visit, but the page is
+// never bare. Nobody may keep such an answer. The long lifetime that _headers
+// gives these names would apply to a "not found" too, and leave a browser
+// without the stylesheet until the next update.
+async function fromAnotherRelease(request,url,env,missing){
+  let response=missing;
+  if(url.pathname.endsWith('.css')){
+    const page=await env.ASSETS.fetch(new Request(new URL('/',url.origin)));
+    const own=page.ok&&(await page.text()).match(/href="(\/_astro\/[^"]+\.css)"/)?.[1];
+    const styles=own&&await env.ASSETS.fetch(new Request(new URL(own,url.origin),{method:request.method}));
+    if(styles&&styles.ok)response=styles;
+  }
+  const headers=new Headers(response.headers);headers.set('Cache-Control','no-store');headers.delete('ETag');
+  return new Response(response.body,{status:response.status,headers});
+}
 async function handle(request,env,ctx,work) {
     const upstream=work.upstream;
     const url=new URL(request.url);
@@ -394,6 +413,7 @@ async function handle(request,env,ctx,work) {
       return new Response(response.body,{status:response.status,headers});
     }
     let response=await env.ASSETS.fetch(request);
+    if(response.status===404&&url.pathname.startsWith('/_astro/'))return fromAnotherRelease(request,url,env,response);
     if(response.headers.get('content-type')?.includes('text/html')){
       const headers=new Headers(response.headers);headers.set('Cache-Control','no-cache');headers.set('Vary','Accept, User-Agent');
       if(page==='home')headers.set('Link',HOME_LINKS);

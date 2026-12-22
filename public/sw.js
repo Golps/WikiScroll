@@ -1,5 +1,6 @@
-const CACHE='wikiscroll-atlas-v191';
+const CACHE='wikiscroll-atlas-v192';
 const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=55','/about/','/about-page.js?v=1','/about.css?v=53','/about.js?v=49','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=25','/translations/es.js?v=25','/translations/fr.js?v=25','/translations/de.js?v=25','/translations/it.js?v=25','/translations/pt.js?v=25','/translations/ru.js?v=25','/translations/ja.js?v=25','/translations/zh.js?v=25','/translations/ar.js?v=25','/translations/hi.js?v=25','/translations/ko.js?v=25','/translations/nl.js?v=25','/translations/pl.js?v=25','/translations/he.js?v=25','/i18n.js?v=59','/features.js?v=79','/webmcp.js?v=2','/','/app.js?v=169','/atlas.js?v=61','/manifest.json','/images/icon-192.png','/images/icon-512.png',/* ASTRO_STYLES */];
+const DIGESTS={/* SHELL_DIGESTS */};
 // Wikimedia serves article images from both hosts (thumb.wikimedia.org since 2026).
 const IMAGE_HOSTS=new Set(['upload.wikimedia.org','thumb.wikimedia.org']);
 // Offline openings need one shard of each starter set (scripts/build-starter.mjs)
@@ -26,8 +27,27 @@ async function cacheStarterSets(sets){
 self.addEventListener('message',event=>{
   if(event.data?.type==='starter-sets'&&Array.isArray(event.data.sets))event.waitUntil?.(cacheStarterSets(event.data.sets));
 });
+// An update reaches the servers one after another, so for some seconds a file can
+// still come from the release before, under its new address. Kept here, it would
+// stay until the next update. So every file is asked for past the browser's own
+// copies and has to match the digest from this build (scripts/astro-offline.mjs).
+// The Worker adds to the pages, so they are checked by the scripts and styles
+// they name. If anything is from another release, the install fails, the earlier
+// version stays in charge, and the browser tries again on a later visit. Nothing
+// is stored before that is settled: after a failed install that had stored files,
+// WebKitGTK also lost everything the next one stored under the same name.
+async function cacheShell(cache){
+  const pages=await Promise.all(SHELL.filter(url=>url.endsWith('/')).map(async url=>{
+    const response=await fetch(url,{cache:'no-cache'}),html=await response.clone().text();
+    const other=[...html.matchAll(/(?:src|href)="(\/(?:_astro\/[^"]+|[^"?]+\.(?:js|css)\?v=\d+))"/g)].find(([,file])=>!SHELL.includes(file));
+    if(!response.ok||other)throw Error(url+(other?' is from another release: '+other[1]:' answered '+response.status));
+    return [url,response];
+  }));
+  await cache.addAll(SHELL.filter(url=>!url.endsWith('/')).map(url=>new Request(url,{cache:'no-cache',integrity:DIGESTS[url]||''})));
+  for(const [url,response] of pages)await cache.put(url,response);
+}
 self.addEventListener('install',event=>{
-  event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(SHELL).then(()=>cacheStarterIndex(cache))).then(()=>self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(cache=>cacheShell(cache).then(()=>cacheStarterIndex(cache))).then(()=>self.skipWaiting()));
 });
 self.addEventListener('activate',event=>{
   event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('wikiscroll-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));
@@ -86,7 +106,9 @@ self.addEventListener('fetch',event=>{
       // real size; an opaque one is charged several megabytes of storage quota
       // each, which could crowd out the reader's saved library.
       const response=image?await fetch(req.url,{mode:'cors',credentials:'omit'}).catch(()=>fetch(req)):await fetch(req);
-      if(cache&&(response.ok||image&&response.type==='opaque')){
+      // no-store: a stylesheet standing in for one from another release (worker/index.js).
+      const stays=!/no-store/.test(response.headers.get('Cache-Control')||'');
+      if(cache&&stays&&(response.ok||image&&response.type==='opaque')){
         event.waitUntil((async()=>{
           await cache.put(req,response.clone());
           if(image){const keys=await cache.keys();const images=keys.filter(k=>IMAGE_HOSTS.has(new URL(k.url).hostname));for(const key of images.slice(0,Math.max(0,images.length-80)))await cache.delete(key);}

@@ -24,6 +24,29 @@ test('human deep links receive the app, not crawler HTML',async()=>{
   assert.match(await response.text(),/WikiScroll app/);
   assert.equal(response.headers.get('Vary'),'Accept, User-Agent');
 });
+test('a page from another release gets this release’s stylesheet, and no answer for a missing file may be kept',async()=>{
+  // As on Cloudflare: _headers gives everything under /_astro/ its long lifetime, a missing file too.
+  const lifetime='public, max-age=31536000, immutable';
+  let page='<link rel="stylesheet" href="/_astro/reader.own.css">';
+  const ASSETS={fetch:async request=>{
+    const {pathname}=new URL(request.url),file={'/':[page,'text/html'],'/_astro/reader.own.css':['.card{}','text/css']}[pathname];
+    const headers=pathname.startsWith('/_astro/')?{'Cache-Control':lifetime}:{};
+    return file?new Response(request.method==='HEAD'?null:file[0],{headers:{...headers,'Content-Type':file[1]}}):new Response(null,{status:404,headers});
+  }};
+  const get=(path,method='GET')=>worker.fetch(new Request('https://wikiscroll.com'+path,{method}),{...env,ASSETS},ctx);
+  for(const method of ['GET','HEAD']){
+    const other=await get('/_astro/reader.other.css',method);
+    assert.equal(other.status,200);assert.equal(other.headers.get('Content-Type'),'text/css');assert.equal(other.headers.get('Cache-Control'),'no-store');
+    assert.equal(await other.text(),method==='GET'?'.card{}':'');
+  }
+  const script=await get('/_astro/chunk.other.js');
+  assert.equal(script.status,404);assert.equal(script.headers.get('Cache-Control'),'no-store','only a stylesheet can stand in for another one');
+  assert.equal((await get('/_astro/reader.own.css')).headers.get('Cache-Control'),lifetime,'its own file keeps the long lifetime');
+  assert.equal((await get('/missing.css')).status,404,'other missing files stay missing');
+  page='<title>No stylesheet here</title>';
+  const none=await get('/_astro/reader.other.css');
+  assert.equal(none.status,404);assert.equal(none.headers.get('Cache-Control'),'no-store');
+});
 test('reject invalid article query parameters before upstream access',async()=>{
   for(const query of ['lang=evil.test','mode=bad','n=NaN','n=-1','n=200','n=1.5','batch=-1','batch=64','batch=1.5','depth=0','depth=6','draw=','draw=short','draw='+ 'z'.repeat(32),'draw='+ 'a'.repeat(33)]){
     const response=await worker.fetch(request(query),env,ctx);

@@ -3358,12 +3358,6 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
       if (lead) followFinger(now, t);
       else paint(t);
     }
-    // A finger keeps reporting to the element it landed on. If that is taken
-    // out of the page meanwhile (a photo that failed to load), listen there.
-    for (const s of strokes.values()) if (s.el?.isConnected === false) {
-      for (const args of panListeners) s.el.addEventListener(...args);
-      s.el = null;
-    }
     if (held || strokes.size) wake();
   }
 
@@ -3767,11 +3761,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
   // The first-use hint sits above the feed. Share the pan handlers so
   // a swipe through it works while a tap still dismisses just the hint.
   const coach = document.querySelector('#coach');
-  const panListeners = [];
-  function onPan(...args) {
-    panListeners.push(args);
-    feed.addEventListener(...args);
-    coach?.addEventListener(...args);
+  function onPan(type, listener, options) {
+    feed.addEventListener(type, listener, options);
+    coach?.addEventListener(type, listener, options);
   }
   const zoomed = () => window.visualViewport?.scale > 1.05;
 
@@ -3800,7 +3792,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     let s;
     for (const point of listOf(ev.changedTouches)) {
       const {clientX: x, clientY: y, identifier: id} = point;
-      strokes.set(id, s = {id, x, y, t: now, began: now, axis: '', card, el: ev.target, peak: 0, idle: false,
+      strokes.set(id, s = {id, x, y, t: now, began: now, axis: '', peak: 0, idle: false,
         samples: [{x, y, t: now}], moving: adrift(t), echo: echoes(point, now)});
     }
     wake();
@@ -4113,7 +4105,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // Pinch zoom and modified scrolling retain their browser behavior.
     if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || feedInputBlocked() ||
         ev.target.closest('input,textarea,select,[contenteditable="true"]')) return resetWheel();
-    if (held) return;
+    if (held) { if (ev.cancelable) ev.preventDefault(); return; }
     const now = performance.now(), at = ev.timeStamp > 0 ? ev.timeStamp : now;
     if (now - wheelLast > GESTURE_GAP) resetWheel();
     const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? feed.clientHeight : 1;
@@ -4161,6 +4153,9 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
         if (!hold('x')) { mCard = null; return; }
         mDragging = true;
         held.fadeFrom = Math.abs(dx);
+        // Pressing the button on a picture focused it. This is a swipe, not a
+        // click on it, so the arrow keys go on working.
+        feed.focus({preventScroll: true});
         document.body.classList.add('dragging');
       }
       if (held?.axis !== 'x') { mCard = null; mDragging = false; return; }
@@ -4581,7 +4576,8 @@ function revealToday(card) {
 const _viewedIds = new Set();
 // A swipe passes the halfway mark while the next card is still moving. The
 // history and stats writes (localStorage, heatmap rebuild) wait until the feed
-// has stopped scrolling and the browser is idle, so they never land mid-glide.
+// has been still for a moment and the browser is idle, so they never land
+// under a moving finger or article.
 const _pendingViews = new Map();
 let _viewFlushTimer = 0;
 function recordView(key, a) {
@@ -4607,22 +4603,11 @@ function warmNextCard() {
     });
   }
 }
-// The end of a vertical glide, and a save or skip flight, run as transform
-// animations on the cards and fire no scroll events, so a quiet scroll
-// doesn't mean the card has landed. Wait for those animations to finish too.
-function feedAnimations() {
-  return document.getAnimations?.().filter(anim => anim.playState === 'running' &&
-    anim.effect?.target?.closest?.('#feed')) || [];
-}
 function scheduleViewFlush() {
   clearTimeout(_viewFlushTimer);
   _viewFlushTimer = setTimeout(() => {
     _viewFlushTimer = 0;
-    const moving = feedAnimations();
-    if (moving.length) {
-      Promise.all(moving.map(anim => anim.finished.catch(() => {}))).then(scheduleViewFlush);
-      return;
-    }
+    if (feedGliding || feedMotionLocked) return scheduleViewFlush();
     const settled = () => { flushViews(); warmNextCard(); };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(settled, {timeout: 1000});
     else settled();

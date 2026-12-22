@@ -32,6 +32,7 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
     addEventListener: listen('feed'),
     contains: card => cards.includes(card),
     scrollTo({top}) { this.scrollTop = top; },
+    focus() { doc.activeElement = this; },
   };
   function addCard(id) {
     const card = {
@@ -1141,6 +1142,27 @@ test('Ambient off preserves desktop selection and native image dragging while wh
  h.dispatch('document','mouseup',{target});assert.equal(h.current(),'w1');assert.deepEqual(h.likes,[]);
  h.dispatch('feed','wheel',{deltaX:-120,deltaY:0});h.step();h.step();assert.equal(h.current(),'w2');assert.deepEqual(h.likes,['w1']);
 });
+test('a mouse swipe saves to the right and skips to the left, and leaves the arrow keys working', () => {
+  // How far the mouse moves in 16 ms, how often, and how long it stops before the button is released.
+  for (const [step, times, stop, saved, current] of [
+    [20, 10, 0, ['w1'], 'w2'], [-20, 10, 0, [], 'w2'], [30, 3, 0, ['w1'], 'w2'],
+    [4, 15, 200, [], 'w1'], [4, 30, 200, ['w1'], 'w2'],
+  ]) {
+    const h = harness(4, 700, []), card = h.cards[0], doc = h.context.document, picture = {};
+    const target = {closest: selector => selector === '.card' ? card : null}, name = `${times} moves of ${step} px`;
+    h.dispatch('document', 'mousedown', {button: 0, clientX: 400, clientY: 300, target});
+    doc.activeElement = picture; // as pressing the button on a picture does
+    for (let i = 1; i <= times; i++) { h.step(16); h.dispatch('document', 'mousemove', {clientX: 400 + step * i, clientY: 300 + i, target}); }
+    assert.equal(h.spot(card).x, step * times, `${name}: the article follows the mouse`);
+    h.tick(stop); h.dispatch('document', 'mouseup', {target});
+    h.step(1200);
+    assert.equal(h.current(), current, name);
+    assert.deepEqual(h.likes, saved, name);
+    assert.equal(doc.activeElement, h.feed, `${name}: the picture under the mouse does not keep the keyboard`);
+    assert.deepEqual(h.cards.map(el => h.spot(el).x), [0, 0, 0, 0], name);
+  }
+});
+
 test('lost mouse release and disabling Ambient cancel the drag without saving or pinning wheel input',()=>{
  for(const event of ['blur','ambient-preference-change']){
   const h=harness(4),card=h.cards[0],target={closest:selector=>selector==='.card'?card:null};
@@ -1793,25 +1815,4 @@ test('the articles next to the current one wait on screen, so that a swipe repai
   assert.ok(h.spot(h.cards[4]).y < 780 && h.cards[4].style.willChange === 'transform');
   h.step(200); touch('end', 200, 440); h.step(1000); h.tick(300);
   assert.deepEqual(h.cards.map(card => [card.style.transform || '', card.style.contentVisibility || '', card.style.willChange || ''].join('|')), ready);
-});
-
-test('a swipe goes on when the element under the finger is taken out of the page', () => {
-  const h = harness(4, 700, [], false, true), touch = finger(h);
-  const listeners = {}, photo = {isConnected: true, closest: selector => selector === '.card' ? h.cards[0] : null,
-    addEventListener(type, listener) { listeners[type] = listener; }};
-  const event = (type, dy) => {
-    const point = {clientX: 200, clientY: 500 - dy, identifier: 5};
-    return {target: photo, touches: type === 'end' ? [] : [point], changedTouches: [point], cancelable: true, preventDefault() {}};
-  };
-  h.dispatch('feed', 'touchstart', event('start', 0));
-  h.step(16); h.dispatch('feed', 'touchmove', event('move', 40));
-  // The photo fails to load and is removed. Its events no longer pass the feed.
-  photo.isConnected = false;
-  h.step(16); listeners.touchmove(event('move', 100));
-  h.step(16); listeners.touchmove(event('move', 160));
-  listeners.touchend(event('end', 160));
-  h.step(1200);
-  assert.equal(h.current(), 'w2');
-  assert.equal(h.pendingFrames, 0);
-  touch('start'); touch('end');
 });

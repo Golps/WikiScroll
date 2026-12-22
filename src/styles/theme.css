@@ -952,7 +952,7 @@ body.light, body.light.how {
 /* Everything a swipe moves or fades has its layer beforehand, and nothing
    changes how an article is clipped, so a swipe starts without repainting.
    The Save/Skip panels beside it are outside the feed until it moves. */
-.feed.touch-pages > .card {
+.feed.touch-pages > .card[data-id] {
   overflow: visible;
 }
 

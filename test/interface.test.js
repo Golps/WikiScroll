@@ -391,3 +391,32 @@ test('the gesture hint sits in a landmark', () => {
 test('hashed stylesheets are cached for a year', () => {
   assert.match(read('_headers'), /\/_astro\/\*\n  Cache-Control: public, max-age=31536000, immutable/);
 });
+
+test('the hold that opens Ambient Mode cannot select its text; the next hold can', () => {
+  const handlers = {}, timers = new Map(), classes = new Set();
+  let timer = 0, cleared = 0;
+  const overlay = {classList: {add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c)}};
+  const c = vm.createContext({
+    window: {getSelection: () => ({removeAllRanges() { cleared++; }})}, openAmbient: () => classes.add('open'),
+    document: {getElementById: () => overlay, addEventListener: (type, fn) => { handlers[type] = fn; }},
+    setTimeout: fn => { timers.set(++timer, fn); return timer; }, clearTimeout: id => timers.delete(id),
+  });
+  vm.runInContext(slice(app, 'let ambientPressTimer', '// ── SWIPE GESTURES'), c);
+  const lapse = () => { for (const [id, fn] of timers) { timers.delete(id); fn(); } };
+  const hold = () => vm.runInContext('openAmbientByPress({})', c);
+  hold();
+  assert.ok(classes.has('open') && classes.has('pressing'));
+  assert.equal(cleared, 1, 'whatever the phone had already selected is let go');
+  handlers.touchend({touches: [{}]}); lapse();
+  assert.ok(classes.has('pressing'), 'another finger lifting changes nothing');
+  handlers.touchend({touches: []});
+  assert.ok(classes.has('pressing'), 'the phone may still be finishing its long press');
+  lapse();
+  assert.ok(!classes.has('pressing'), 'selectable once the finger is up');
+  hold();
+  handlers.pointerdown({isPrimary: false});
+  assert.ok(classes.has('pressing'), 'a second finger is still the same hold');
+  handlers.pointerdown({isPrimary: true});
+  assert.ok(!classes.has('pressing'), 'a new touch counts even if the lift was never reported');
+  assert.match(css, /\.ambient-overlay\.pressing \{\s*-webkit-user-select: none;\s*user-select: none;/);
+});

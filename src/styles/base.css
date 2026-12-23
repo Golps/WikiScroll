@@ -65,6 +65,16 @@ body.light:after {
   }
 }
 
+/* A long press on a card opens Ambient Mode, so on touch screens it doesn't
+   select the card's text as well. With Ambient Mode off, tablets can select it. */
+@media (pointer: coarse) {
+  .feed.press-ambient .card {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
 body.dragging {
   -webkit-user-select: none;
   user-select: none;
@@ -1159,6 +1169,13 @@ body.light .ptr-indicator.ready svg, body.light .ptr-indicator.loading svg {
   visibility: visible;
   background: #000000e0;
   transition: background .35s, visibility;
+}
+
+/* The long press that opened Ambient Mode must not go on to select its text. */
+.ambient-overlay.pressing {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .ambient-bg {

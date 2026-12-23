@@ -2688,6 +2688,7 @@ function syncAllToggles() {
   setSw('swipeToggle', swipeEnabled);
   setSw('dkSwipeToggle', swipeEnabled);
   setSw('ambientToggle', ambientEnabled);
+  document.getElementById('feed')?.classList.toggle('press-ambient', ambientEnabled); // see base.css
   setSw('dkAmbientToggle', ambientEnabled);
   setSw('dimImagesToggle', dimImages);
   setSw('matureToggle', showMature);
@@ -2979,6 +2980,31 @@ document.getElementById('ambientOverlay').addEventListener('click', ev => {
   if (!ev.target.closest('a,button') && !window.getSelection()?.toString()) closeAmbient();
 });
 document.getElementById('ambientClose').addEventListener('click', closeAmbient);
+
+// A long press that opens Ambient Mode is still down when the text appears
+// under it, and the phone's own long press would start selecting that text.
+// Nothing in there can be selected until that finger has lifted. A new long
+// press then selects and copies as usual.
+let ambientPressTimer = null;
+function openAmbientByPress(card) {
+  clearTimeout(ambientPressTimer);
+  window.getSelection()?.removeAllRanges();
+  document.getElementById('ambientOverlay').classList.add('pressing');
+  openAmbient(card);
+}
+function endAmbientPress() {
+  clearTimeout(ambientPressTimer);
+  document.getElementById('ambientOverlay').classList.remove('pressing');
+}
+// The phone can finish its long press a moment after the lift.
+document.addEventListener('touchend', ev => {
+  if (ev.touches.length || !document.getElementById('ambientOverlay').classList.contains('pressing')) return;
+  clearTimeout(ambientPressTimer);
+  ambientPressTimer = setTimeout(endAmbientPress, 300);
+}, {passive: true});
+// A new touch or click also ends it: a touch the system took over, or whose
+// article has left the page, never reports its lift here.
+document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPress(); }, {passive: true});
 
 // ── SWIPE GESTURES + LONG PRESS ────────────────────────────────────────────
 // How a swipe works, up and down as well as sideways:
@@ -3842,7 +3868,7 @@ document.getElementById('ambientClose').addEventListener('click', closeAmbient);
     // A long press opens Ambient Mode for the article at rest under the finger,
     // never for one a glide is carrying away.
     if (ambientEnabled && down.length === 1) pressTimer = setTimeout(() => {
-      if (ambientEnabled && strokes.get(s.id) === s && !s.axis && !rest && card === curCard()) { dropStrokes(); openAmbient(card); }
+      if (ambientEnabled && strokes.get(s.id) === s && !s.axis && !rest && card === curCard()) { dropStrokes(); openAmbientByPress(card); }
     }, 620);
   }, {passive: true});
 

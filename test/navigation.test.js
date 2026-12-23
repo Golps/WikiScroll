@@ -88,7 +88,7 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
     },
     attachSentinel() {}, saveArticle(a) { return context.liked.has(a.id) || context.toggleLike(a.id); },
     toggleLike(id) { likes.push(id); },
-    openAmbient() { namedElement('ambientOverlay').classList.add('open'); },
+    openAmbientByPress() { namedElement('ambientOverlay').classList.add('open'); },
     closeAmbient() { namedElement('ambientOverlay').classList.remove('open'); },
     articles: cards.map(card => ({id: card.dataset.id, extract: 'An article payload'})),
     liked: new Map(), feedSeen: new Set(cards.map(card => card.dataset.id)),

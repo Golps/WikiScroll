@@ -3909,7 +3909,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
       if (s.idle || next.x === last.x && next.y === last.y && s !== lead) continue;
       s.samples.push(next);
       while (s.samples.length > 3 && now - s.samples[0].t > 140) s.samples.shift();
-      if (Math.hypot(last.x - s.x, last.y - s.y) < 6) s.began = last.t; // a finger can rest before it moves
+      if (Math.hypot(last.x - s.x, last.y - s.y) < 6) { s.began = last.t; s.left = now; } // a finger can rest before it moves
       const dx = next.x - s.x, dy = next.y - s.y;
       if (!s.axis) {
         if (Math.hypot(dx, dy) > 10) { clearTaps(); clearTimeout(pressTimer); }
@@ -3938,6 +3938,17 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     follow(point, t);
   }, {passive: false});
 
+  // With Ambient Mode off, a hold selects text. The finger then stretches the
+  // selection, or drags one of its handles later; neither is a swipe.
+  function picksText(s) {
+    const picked = window.getSelection?.();
+    if (!picked?.rangeCount || picked.isCollapsed) return false;
+    if (s.left - s.t > 450) return true;
+    const rects = picked.getRangeAt(0).getClientRects(), first = rects[0], end = rects[rects.length - 1];
+    const near = (x, r) => Math.abs(s.x - x) < 28 && s.y > r.top - 28 && s.y < r.bottom + 28;
+    return !!first && (near(first.left, first) || near(end.right, end));
+  }
+
   // The stroke has a direction from here on. `last` is the sample before that.
   function take(s, axis, last, now) {
     const d = latest(s)[axis] - s[axis];
@@ -3950,6 +3961,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     s.slack = Math.min(Math.abs(d), axis === 'x' ? 44 : Math.max(12, Math.abs(last.y - s.y)));
     clearTaps();
     clearTimeout(pressTimer);
+    if (picksText(s)) { s.idle = true; return; }
     if (pinches(s, now)) {
       for (const other of strokes.values()) other.idle = other.pinch = true;
       if (lead) finish(lead, 'cancel', now);

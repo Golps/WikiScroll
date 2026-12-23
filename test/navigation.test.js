@@ -1975,3 +1975,22 @@ test('the articles next to the current one wait on screen, so that a swipe repai
   h.step(200); touch('end', 200, 440); h.step(1000); h.tick(300);
   assert.deepEqual(h.cards.map(card => [card.style.transform || '', card.style.contentVisibility || '', card.style.willChange || ''].join('|')), ready);
 });
+
+test('stretching a text selection is not a swipe; swiping elsewhere still is', () => {
+  const run = (path, options, picked) => {
+    const h = harness(6, 800, [], false, true);
+    h.context.ambientEnabled = false;
+    h.context.window.getSelection = () => picked;
+    stroke(h, h.cards[0], path, options);
+    h.step(1200);
+    return [h.current(), h.likes.length];
+  };
+  const box = {left: 100, right: 180, top: 380, bottom: 400};
+  const some = {rangeCount: 1, isCollapsed: false, getRangeAt: () => ({getClientRects: () => [box]})};
+  const none = {rangeCount: 1, isCollapsed: true};
+  const up = [[16, 0, -30], [16, 0, -70], [16, 0, -120], [16, 0, -170]];
+  assert.deepEqual(run([[600, 0, -4], ...up], {from: [330, 600]}, some), ['w1', 0], 'the hold that selected goes on to stretch');
+  assert.deepEqual(run(up, {from: [185, 405]}, some), ['w1', 0], 'a handle of the selection');
+  assert.deepEqual(run(up, {from: [330, 600]}, some), ['w2', 0], 'a swipe away from it');
+  assert.deepEqual(run([[600, 0, -4], ...up], {}, none), ['w2', 0], 'a hold that selected nothing');
+});

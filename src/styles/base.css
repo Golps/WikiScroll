@@ -65,13 +65,28 @@ body.light:after {
   }
 }
 
-/* A long press on a card opens Ambient Mode, so on touch screens it doesn't
-   select the card's text as well. With Ambient Mode off, tablets can select it. */
+/* On touch screens a hold can select what is there to read, and nothing else.
+   A hold on a button, an icon or a bar used to highlight the whole page.
+   Card text can be selected while Ambient Mode is off. While it is on, a hold
+   on a card opens Ambient Mode, where the text can be selected once the finger
+   that opened it has lifted. */
 @media (pointer: coarse) {
-  .feed.press-ambient .card {
+  body, button, summary {
     -webkit-user-select: none;
     user-select: none;
+  }
+
+  button, .hdr, .feed.press-ambient .card {
     -webkit-touch-callout: none;
+  }
+
+  input, textarea,
+  .feed:not(.press-ambient) :is(.art-title, .art-body, .err-ttl, .err-msg),
+  .ambient-overlay:not(.pressing) :is(.ambient-title, .ambient-excerpt),
+  .li-ttl, .li-body, .map-title,
+  dialog:not(.trip-sheet, .collection-dialog) {
+    -webkit-user-select: text;
+    user-select: text;
   }
 }
 
@@ -3098,12 +3113,6 @@ body.light .offline-banner {
 
   .burger-btn {
     display: flex;
-  }
-
-  .card {
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-touch-callout: none;
   }
 
   .card img {

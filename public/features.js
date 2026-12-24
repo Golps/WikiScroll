@@ -86,7 +86,7 @@ function showTravelEnd(){
  let card=feed.querySelector('.travel-end');
  if(!card){card=document.createElement('div');card.className='card travel-end';feed.appendChild(card);}
  const place=travelFilters.place||'',style=travelFilters.style||'';
- card.innerHTML=`<div class="cbg"><div class="cveil"></div></div><div class="err"><div class="err-ico">${uiIcon("discovery")}</div><h2 class="err-ttl">${found?"No more matching guides":'No matching guides'}</h2><div class="err-msg">${found?"You've seen every guide that matches your travel filters.":'Nothing on Wikivoyage matches your travel filters.'}</div><p class="travel-end-filter"></p><div class="travel-end-actions"></div></div>`;
+ card.innerHTML=`<div class="err"><div class="err-ico">${uiIcon("discovery")}</div><h2 class="err-ttl">${found?"No more matching guides":'No matching guides'}</h2><div class="err-msg">${found?"You've seen every guide that matches your travel filters.":'Nothing on Wikivoyage matches your travel filters.'}</div><p class="travel-end-filter"></p><div class="travel-end-actions"></div></div>`;
  if(travelInvalid){
   card.querySelector('.err-ttl').textContent='Change filters';
   card.querySelector('.err-msg').textContent=travelInvalid.name
@@ -122,7 +122,7 @@ function continueTravel(filters){
  const card=document.querySelector('#feed .travel-end');
  if(!card||!document.querySelector('#feed .card[data-id]')){resetFeed();return;}
  travelContinuing=true;
- card.innerHTML=`<div class="cbg"><div class="cveil"></div></div><div class="spin-wrap"><div class="spin h"></div><div class="spin-lbl">Loading destinations…</div></div>`;
+ card.innerHTML=`<div class="spin-wrap"><div class="spin h"></div><div class="spin-lbl">Loading destinations…</div></div>`;
  fillQueue().then(ensureFeedAhead);
 }
 function openTravelFilters(){

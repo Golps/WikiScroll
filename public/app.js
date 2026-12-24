@@ -1395,7 +1395,7 @@ function showLibraryEnd(){
   const card=document.createElement('div');card.className='card library-end';
   // Every depth is drawn by now, so name the setting, not the depth.
   const what=curMode==='how'?'travel guide':helpOnly()&&curTopics.size?'article in these topics that needs this help':helpOnly()?'article that needs this help':curTopics.size?'article in these topics':'article';
-  card.innerHTML=`<div class="cbg"><div class="cveil"></div></div><div class="err"><div class="err-ico">${uiIcon('discovery')}</div><h2 class="err-ttl">You’re all caught up</h2><div class="err-msg">You’ve seen every ${what} in the current library.</div><div class="travel-end-actions"></div></div>`;
+  card.innerHTML=`<div class="err"><div class="err-ico">${uiIcon('discovery')}</div><h2 class="err-ttl">You’re all caught up</h2><div class="err-msg">You’ve seen every ${what} in the current library.</div><div class="travel-end-actions"></div></div>`;
   const actions=card.querySelector('.travel-end-actions'),add=(label,run)=>{const b=document.createElement('button');b.type='button';b.className='err-btn';b.textContent=label;b.onclick=run;actions.append(b);};
   add('Start over',()=>{libraryFor().drawn.clear();resetFeed();});
   if(curMode==='wiki')add('Change settings',()=>{const desktop=document.getElementById('settingsBtn')?.offsetParent!==null;if(desktop)openSettings();else openBurger();});
@@ -1836,7 +1836,7 @@ async function openSharedArticle(params, gen, card) {
     }
     card = document.createElement('div');
     card.className = 'card shared-error';
-    card.innerHTML = `<div class="cbg"><div class="cveil"></div></div><div class="err"><h2 class="err-ttl">Could not open the shared article</h2><div class="travel-end-actions"><button type="button" class="err-btn shared-retry">Try again</button><button type="button" class="err-btn shared-continue">Continue browsing</button></div></div>`;
+    card.innerHTML = `<div class="err"><h2 class="err-ttl">Could not open the shared article</h2><div class="travel-end-actions"><button type="button" class="err-btn shared-retry">Try again</button><button type="button" class="err-btn shared-continue">Continue browsing</button></div></div>`;
     const retry = card.querySelector('.shared-retry');
     retry.onclick = () => {
       retry.disabled = true;
@@ -2138,7 +2138,7 @@ function showError() {
   const title=offline?'Nothing loaded':isHow?'Waiting for Wikivoyage':'Waiting for Wikipedia';
   const msg=offline?"You're offline. Reconnect and try again. Your saved articles are still available.":'We’ll retry automatically.';
   const card = document.createElement('div'); card.className='card'+(offline?'':' feed-waiting');
-  card.innerHTML = `<div class="cbg"><div class="cveil"></div></div><div class="err"><div class="err-ico">${uiIcon(offline?'offline':(isHow?'map':'sources'))}</div><div class="err-ttl">${title}</div><div class="err-msg">${msg}</div><button class="err-btn">Try again</button>${offline?'':'<p class="feed-waiting-saved">Your saved articles are still available.</p>'}</div>`;
+  card.innerHTML = `<div class="err"><div class="err-ico">${uiIcon(offline?'offline':(isHow?'map':'sources'))}</div><div class="err-ttl">${title}</div><div class="err-msg">${msg}</div><button class="err-btn">Try again</button>${offline?'':'<p class="feed-waiting-saved">Your saved articles are still available.</p>'}</div>`;
   card.querySelector('.err-btn').addEventListener('click', resetFeed);
   document.getElementById('feed').appendChild(card);
 }
@@ -3809,7 +3809,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     }
     wake();
     if (!card || s.moving || ev.target.closest('button,.acts,a')) return clearTaps();
-    if (down.length > 1 || now < zoomUntil || ev.target.closest('[data-image-inspect]') || ev.target.closest('.cbg')) clearTaps();
+    if (down.length > 1 || now < zoomUntil || ev.target.closest('[data-image-inspect]')) clearTaps();
     else tap = {card, id: s.id, x: s.x, y: s.y, time: now};
     // A long press opens Ambient Mode for the article at rest under the finger,
     // never for one a glide is carrying away.

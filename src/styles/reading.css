@@ -8,7 +8,7 @@ body .ambient-excerpt { font-size: calc(var(--reading-ambient-base) * var(--read
 .reading-size-choices { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; padding: 4px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface-alt); }
 .reading-size-choices button { min-width: 0; min-height: 44px; padding: 9px 6px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: 600 13px/1.35 var(--sans); overflow-wrap: anywhere; }
 .reading-size-choices button.on { background: #36c; color: #fff; }
-body.dim-images:not(.light) :is(.art-img,.saved-image img,.cbg img) { filter: brightness(.72); }
+body.dim-images:not(.light) :is(.art-img,.saved-image img) { filter: brightness(.72); }
 body.dim-images:not(.light) .art-backdrop { filter: blur(18px) brightness(.72); }
 body.dim-images:not(.light) .ambient-bg { filter: brightness(.72); }
 .art-img[data-image-inspect] { cursor: zoom-in; pointer-events: auto; color: transparent; } /* alt text stays hidden while a photo retries */

@@ -49,3 +49,11 @@ test('Ambient preference closes active reading and persists its disabled state',
  c.setAmbient(false);assert.equal(c.ambientEnabled,false);assert.equal(closes,1);assert.equal(saves,1);assert.equal(syncs,1);
  c.setAmbient(true);assert.equal(c.ambientEnabled,true);assert.equal(closes,1);assert.equal(saves,2);
 });
+
+test('turning the keyboard hints off hides the bar at once',()=>{
+ const classes=new Set(['show']),bar={classList:{remove:name=>classes.delete(name)}};
+ const c=vm.createContext({kbBarEnabled:true,saveSettings(){},syncAllToggles(){},document:{getElementById:id=>id==='kbBar'?bar:null}});
+ vm.runInContext(source.match(/^function setKbBar\(.*$/m)[0],c);
+ c.setKbBar(true);assert.ok(classes.has('show'));
+ c.setKbBar(false);assert.ok(!classes.has('show'));
+});

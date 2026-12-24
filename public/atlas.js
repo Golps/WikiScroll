@@ -1,6 +1,5 @@
 /* Presentation-only enhancements. Feed data, persistence and gesture physics live in app.js. */
 (() => {
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const themeButton=document.getElementById('headerTheme');
   themeButton.addEventListener('click',()=>setTheme(!lightMode));
   // Keep mode labels accessible without changing the existing source-switch behavior.

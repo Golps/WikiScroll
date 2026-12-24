@@ -18,58 +18,18 @@ const LANGS = [
 ];
 
 const TOPICS = [
- {id:'space',label:'Space',cats:[],vCats:[],valid:/\b(astronomy|astronomer|galaxy|galaxies|asteroid|exoplanet|spacecraft|nebula|cosmology)\b/i},
- {id:'architecture',label:'Architecture',cats:[],vCats:[],valid:/\b(architect|architecture|architectural|cathedral|skyscraper|basilica)\b/i},
- {id:'music',label:'Music',cats:[],vCats:[],valid:/\b(composer|symphony|musician|musical|orchestra|concerto|sonata)\b/i},
-  {id:'biology',label:'Biology',cats:[],vCats:[],valid:/\b(species|genus|organism|bacterium|fungus|protein|genetics|botany|zoology)\b/i},
-  {
-    id:'food',label:'Food',
-    cats:['Category:Cheeses','Category:Cocktails','Category:Soups','Category:Breads','Category:Noodle dishes','Category:Rice dishes','Category:Chocolate','Category:Coffee','Category:Tea','Category:Sushi','Category:Stews','Category:Salads','Category:Cakes','Category:Cookies','Category:Pies','Category:Sauces','Category:Fermented foods','Category:Street food'],
-    valid:/\b(dish|food|cuisine|ingredient|flavor|flavour|taste|cooked|eaten|recipe|meal|snack|drink|beverage|served|baked|fried|grilled|brewed|fermented|cheese|bread|pasta|meat|vegetable|fruit|spice|herb|sauce|soup|dessert|sweet|savoury|savory)\b/i,
-    vCats:['Category:Food and drink','Category:Restaurants'],
-  },
-  {
-    id:'science',label:'Science',
-    cats:['Category:Chemical elements','Category:Constellations','Category:Exoplanets','Category:Minerals','Category:Mammals','Category:Birds','Category:Insects','Category:Fish','Category:Reptiles','Category:Amphibians','Category:Spiders','Category:Viruses','Category:Bacteria','Category:Fungi','Category:Mosses','Category:Orchids','Category:Subatomic particles','Category:Comets','Category:Asteroids'],
-    valid:/\b(species|genus|family|order|class|element|compound|molecule|atom|particle|planet|star|galaxy|nebula|cell|protein|dna|rna|organism|native to|found in|named after|discovered|described by|scientific name|biology|chemistry|physics|astronomy|ecology|habitat|distribution)\b/i,
-    vCats:['Category:Natural attractions','Category:National parks'],
-  },
-  {
-    id:'history',label:'History',
-    cats:['Category:Battles of World War II','Category:Battles of World War I','Category:Battles of the Napoleonic Wars','Category:Battles of the American Civil War','Category:Ancient Rome','Category:Ancient Egypt','Category:Ancient Greece','Category:Medieval castles','Category:Viking Age','Category:Crusades','Category:Byzantine Empire','Category:Ottoman Empire','Category:Mughal Empire','Category:Aztec','Category:Inca Empire','Category:Cold War'],
-    valid:/\b(battle|war|siege|empire|kingdom|dynasty|ruled|conquered|revolt|revolution|treaty|medieval|ancient|century|\bbc\b|\bad\b|reign|fought|defeated|founded|established|occupation|invasion|rebellion|republic|pharaoh|emperor|general|army|navy|troops)\b/i,
-    vCats:['Category:Historical sites','Category:Castles','Category:UNESCO World Heritage Sites'],
-  },
-  {
-    id:'geo',label:'Geography',
-    cats:['Category:Islands of the Pacific Ocean','Category:Islands of the Atlantic Ocean','Category:Islands of the Indian Ocean','Category:Active volcanoes','Category:Mountain ranges','Category:Waterfalls','Category:Glaciers','Category:Deserts','Category:Caves','Category:Canyons','Category:Lagoons','Category:Atolls','Category:Peninsulas','Category:Straits','Category:Bays','Category:Rivers of Africa','Category:Rivers of Asia','Category:Rivers of South America'],
-    valid:/\b(island|volcano|mountain|lake|river|ocean|sea|coast|peninsula|valley|glacier|desert|forest|national park|range|peak|summit|elevation|metres|meters|feet|kilometres|km|miles|located|situated|geography|terrain|climate|landscape|inlet|bay|strait|atoll|lagoon|cave|canyon|waterfall)\b/i,
-    vCats:['Category:Islands','Category:National parks','Category:Natural attractions','Category:Mountains'],
-  },
-  {
-    id:'arts',label:'Arts',
-    cats:['Category:Baroque paintings','Category:Renaissance paintings','Category:Impressionist paintings','Category:Operas','Category:Symphonies','Category:String quartets','Category:Gothic cathedrals','Category:Art Nouveau architecture','Category:Neoclassical architecture','Category:Modernist architecture','Category:Ancient Greek sculptures','Category:Ballet','Category:Silent films','Category:Jazz standards'],
-    valid:/\b(painting|sculpture|architecture|composer|symphony|opera|ballet|novel|poem|film|director|musician|artist|gallery|museum|style|movement|genre|performed|written|painted|composed|concerto|sonata|fresco|mosaic|cathedral|palace|artwork|canvas|oil paint|watercolour|watercolor)\b/i,
-    vCats:['Category:Museums','Category:Theatres','Category:Art galleries'],
-  },
-  {
-    id:'tech',label:'Technology',
-    cats:['Category:Inventions by country','Category:Computing','Category:Aviation','Category:Spacecraft','Category:Rockets','Category:Bridges','Category:Tunnels','Category:Locomotives','Category:Motorcycles','Category:Cameras','Category:Telescopes','Category:Particle accelerators','Category:Nuclear reactors','Category:Radio telescopes','Category:Submarines'],
-    valid:/\b(invented|invention|patent|engineer|machine|computer|software|hardware|technology|device|system|design|developed|processor|algorithm|network|digital|electric|mechanical|built|manufactured|aircraft|spacecraft|rocket|engine|motor|circuit|semiconductor|satellite|telescope|bridge|tunnel|locomotive)\b/i,
-    vCats:['Category:Airports','Category:Bridges'],
-  },
-  {
-    id:'people',label:'People',
-    cats:['Category:16th-century scientists','Category:17th-century scientists','Category:18th-century scientists','Category:19th-century scientists','Category:20th-century scientists','Category:Renaissance humanists','Category:Enlightenment philosophers','Category:Explorers of Africa','Category:Explorers of Asia','Category:Explorers of the Americas','Category:Women scientists','Category:Nobel laureates in Physics','Category:Nobel laureates in Chemistry','Category:Nobel laureates in Medicine'],
-    valid:/\b(born|died|nationality|known for|notable|scientist|artist|philosopher|explorer|writer|inventor|leader|served as|worked as|educated|studied|mathematician|physician|biologist|chemist|physicist|astronomer|naturalist|theologian|statesman|admiral|general|discoverer)\b/i,
-    vCats:[],
-  },
-  {
-    id:'sports',label:'Sports',
-    cats:['Category:Athletics (track and field)','Category:Swimming','Category:Gymnastics','Category:Cycling','Category:Rowing','Category:Fencing','Category:Archery','Category:Weightlifting','Category:Wrestling','Category:Judo','Category:Karate','Category:Equestrian sports','Category:Sailing','Category:Shooting sports','Category:Bobsleigh','Category:Skiing','Category:Ice skating'],
-    valid:/\b(sport|game|team|player|championship|tournament|league|match|athlete|olympic|medal|race|competition|played|competed|won|defeated|ranked|season|record|event|discipline|gold|silver|bronze|competing|coach|club|federation|world cup|grand prix)\b/i,
-    vCats:['Category:Sports venues','Category:Stadiums'],
-  },
+  {id:'space',label:'Space'},
+  {id:'architecture',label:'Architecture'},
+  {id:'music',label:'Music'},
+  {id:'biology',label:'Biology'},
+  {id:'food',label:'Food'},
+  {id:'science',label:'Science'},
+  {id:'history',label:'History'},
+  {id:'geo',label:'Geography'},
+  {id:'arts',label:'Arts'},
+  {id:'tech',label:'Technology'},
+  {id:'people',label:'People'},
+  {id:'sports',label:'Sports'},
 ];
 
 const TOPIC_MAP     = Object.fromEntries(TOPICS.map(t => [t.id, t]));
@@ -125,7 +85,7 @@ let history = [];
 let collections = []; // [{name:'Favorites', ids:['w123','w456']}, ...]
 let activeCollection = null; // null = show all
 let articles = [], liked = new Map(), queue = [];
-let filling = false, hinted = false, sentinel = null;
+let hinted = false;
 let fillGeneration = 0;
 
 // ── LOCALSTORAGE ───────────────────────────────────────────────────────────
@@ -795,11 +755,6 @@ function wikiPageToArticle(p, lang='en') {
 }
 
 // ── FETCH FUNCTIONS ────────────────────────────────────────────────────────
-async function fetchWiki() {
-  // Direct fallback only: the Worker normally supplies every depth.
-  return fetchWikiRandom();
-}
-
 async function fetchVoyage() {
   const requestGen=fillGeneration;
   if (travelFilters.place || travelFilters.style) {
@@ -1615,13 +1570,12 @@ function fillQueue() {
   const gen=fillGeneration;
   if(supplyTask?.gen===gen)return supplyTask.promise;
   if(queue.length>=QUEUE_TARGET)return Promise.resolve();
-  filling=true;
   const task={gen,promise:null};supplyTask=task;
   task.promise=(async()=>{
     const budget={remaining:5};fillBudget=budget;
     const topical=curMode==='wiki'&&(curTopics.size>0||helpOnly());
     const useWorker=curMode==='wiki'||!travelFilters.place&&!travelFilters.style;
-    const direct=curMode==='wiki'?fetchWiki:fetchVoyage;
+    const direct=curMode==='wiki'?fetchWikiRandom:fetchVoyage;
     let requests=0;
     try {
       while(gen===fillGeneration&&queue.length<QUEUE_TARGET&&requests++<5){
@@ -1652,7 +1606,7 @@ function fillQueue() {
       }
     } finally {
       if(fillBudget===budget)fillBudget=null;
-      if(supplyTask===task){supplyTask=null;filling=false;}
+      if(supplyTask===task){supplyTask=null;}
       if(gen===fillGeneration&&queue.length<QUEUE_MIN)scheduleRefill();
       if(gen===fillGeneration)syncTravelEnd();
     }
@@ -1715,7 +1669,6 @@ function syncTravelEnd() {
   if(travelContinuing&&end?.nextElementSibling?.matches('.card[data-id]')){end.remove();travelContinuing=false;return;}
   if(ended&&(!end||travelContinuing)){travelContinuing=false;showTravelEnd();}
 }
-function attachSentinel() { ensureFeedAhead(); }
 // Look ahead on every scroll, including trackpad flings that leap over observers.
 let supplyScrollFrame=0;
 document.getElementById('feed').addEventListener('scroll',()=>{
@@ -1782,7 +1735,7 @@ function pruneOldCards(moving = false) {
   feed.scrollTop = feedCardTop(anchor) - anchorOffset;
   feed.style.overflowAnchor = oldAnchor;
   feed.style.scrollSnapType = oldSnap;
-  if (!moving) attachSentinel();
+  if (!moving) ensureFeedAhead();
 }
 let pruneTimer = null;
 document.getElementById('feed').addEventListener('scroll', () => {
@@ -1972,10 +1925,10 @@ async function boot() {
 }
 function resetFeed() {
   window.dispatchEvent(new Event('feed-reset'));
-  travelOffset=0;travelExhausted=false;travelInvalid=false;travelSuggestion='';travelContinuing=false;travelRetries=0;libraryExhausted=false;libraryTravel.key='';sentinel?.disconnect();
+  travelOffset=0;travelExhausted=false;travelInvalid=false;travelSuggestion='';travelContinuing=false;travelRetries=0;libraryExhausted=false;libraryTravel.key='';
   fillGeneration++;pendingDeepGeneration=-1;
   supplyControllers.forEach(controller=>controller.abort());
-  articles=[];queue=[];feedSeen.clear();filling=false;supplyTask=null;
+  articles=[];queue=[];feedSeen.clear();supplyTask=null;
   pendingWorkerBatch=null;supplyUnreachable=false;lateSupplyTasks.clear();restoreWorkerCooldown();
   clearTimeout(refillTimer);refillTimer=null;refillAttempts=0;clearTimeout(reserveTimer);
   window.WSDiscoveryHint?.hide();
@@ -2047,15 +2000,12 @@ function resetFeed() {
   }, {passive:true});
 }
 
-
-
 // ── RENDER ─────────────────────────────────────────────────────────────────
 function backdropImage(src) {
   return src.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1250px-$2$3');
 }
 function renderCard(a) {
   const isHow   = a.src==='how', isLiked=liked.has(savedKey(a));
-  const pageid  = parseInt(a.id.slice(1));
   // The first card's photo is the page's largest paint: fetch it immediately.
   const lead    = !document.querySelector('#feed .card[data-id]');
   const load    = lead ? 'loading="eager"' : 'loading="lazy"';
@@ -2064,7 +2014,7 @@ function renderCard(a) {
   const backdrop = a.img ? backdropImage(a.img) : '';
   const artImg  = a.img ? `<figure class="art-media"><img class="art-backdrop" aria-hidden="true" src="${esc(backdrop)}"${backdrop !== a.img ? ` data-full="${esc(a.img)}"` : ''} alt="" decoding="async" ${load}><img src="${esc(a.img)}" alt="" decoding="async" ${lead ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} class="art-img" data-fallback="media"><span class="art-media-fallback" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1"><circle cx="32" cy="32" r="24"/><ellipse cx="32" cy="32" rx="12" ry="24"/><path d="M8 32h48M12 19h40M12 45h40"/></svg></span></figure>` : '';
   const cat     = isHow ? {label:'Travel',id:'geo'} : TOPIC_MAP[a.topic] || (/^https:\/\/en\./.test(a.url) ? detectCategory(a) : null) || {label:'Discovery',id:'discovery'};
-  const catHtml = cat ? `<span class="cat-tag">${uiIcon(cat.id)} <span>${esc(cat.label)}</span></span>` : '';
+  const catHtml = `<span class="cat-tag">${uiIcon(cat.id)} <span>${esc(cat.label)}</span></span>`;
   const need    = !isHow && Array.isArray(a.needs) ? a.needs.find(n => Object.hasOwn(NEED_LABELS, n) && (!helpOnly() || selectedHelpNeedKeys().includes(n))) : null;
   const needHtml = need ? `<a class="need-tag" href="${esc(a.url)}" target="_blank" rel="noopener" title="Open on Wikipedia to help improve it">${uiIcon(({sources:"sources",citations:"sources",unsourced:"sources",incomplete:"detail",stub:"detail"})[need]||need)} <span>${NEED_LABELS[need]}</span></a>` : '';
   const card    = document.createElement('div');
@@ -2752,7 +2702,7 @@ function setImageless(value) { showImageless = value === true; if (!showImageles
 function setAmbient(val) { ambientEnabled=val; if(!val)closeAmbient(); window.dispatchEvent(new Event('ambient-preference-change')); saveSettings(); syncAllToggles(); }
 function setSwipe(val) { swipeEnabled=val; saveSettings(); syncAllToggles(); }
 
-function setKbBar(val) { kbBarEnabled=val; saveSettings(); syncAllToggles(); }
+function setKbBar(val) { kbBarEnabled=val; if(!val)document.getElementById('kbBar')?.classList.remove('show'); saveSettings(); syncAllToggles(); }
 function setHelpMode(mode) {
   if (!HELP_MODES.includes(mode) || mode === helpMode) return;
   const feedChanges = (mode === 'only') !== (helpMode === 'only') && helpAvailable() && curMode === 'wiki';
@@ -2763,8 +2713,6 @@ function setHelpMode(mode) {
 }
 function setTheme(val) {
   lightMode=val; saveSettings();
-  // View Transitions API: the whole UI cross-fades between themes like a
-  // native mode switch (progressive enhancement — instant where unsupported)
   applyTheme();
   syncAllToggles();
 }
@@ -2827,8 +2775,6 @@ document.querySelectorAll('.help-seg').forEach(group => {
   });
 });
 
-
-// Haptic feedback
 
 // Depth sliders — sync both sliders + step indicators on drag
 document.getElementById('depthSlider').addEventListener('input', ev => {
@@ -4342,8 +4288,6 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     if (ev.key === ' ') {
       if(!ambientEnabled)return;
       ev.preventDefault();
-      const ov = document.getElementById('ambientOverlay');
-      if (ov.classList.contains('open')) { closeAmbient(); return; }
       const card = curCard();
       if (card) openAmbient(card);
       return;
@@ -4385,14 +4329,9 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   showBar();
   document.addEventListener('mousemove', showBar);
   document.addEventListener('keydown', showBar);
-  // Watch for setting changes
-  new MutationObserver(() => {
-    if (!kbBarEnabled) bar.classList.remove('show');
-  }).observe(bar, {attributes:true, attributeFilter:['class']});
 })();
 
 // ── MAP EXPLORER (Wikivoyage) ─────────────────────────────────────────────
-// Public browser key: restrict it to wikiscroll.com in the CARTO dashboard.
 // Browser-visible key; domain restrictions are managed by the owner in CARTO.
 const CARTO_BASEMAP_KEY = document.querySelector('meta[name="carto-basemap-key"]')?.content || '';
 function cartoTileURL(isDark,key=CARTO_BASEMAP_KEY) {
@@ -4572,7 +4511,6 @@ mapContainer.addEventListener('gesturechange', ev => ev.preventDefault(), { pass
 
 // ── DYNAMIC KB HINTS ─────────────────────────────────────────────────────
 function updateKbHints() {
-  const feed = document.getElementById('feed');
   const card = getCurrentFeedCard();
   const a = card ? articles.find(x => x.id === card.dataset.id) : null;
   const mEl = document.getElementById('kbMapHint');

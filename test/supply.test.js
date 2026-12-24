@@ -57,9 +57,9 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
     directRequest:async()=>{directCalls++;return [];},
   });
   vm.runInContext(`const TRIP_STYLES_VERSION=2;let curMode='wiki',curLang='en',depthLevel=3,curTopics=new Set(),travelFilters={place:'',style:''},helpMode='off',showMature=false,showImageless=false;
-    let queue=[],articles=[],filling=false,hinted=false,fillGeneration=0,fillBudget=null,apiCooldownUntil=0,supplyUnreachable=false,travelExhausted=false,travelContinuing=false,feedGliding=false,feedMotionLocked=false;
+    let queue=[],articles=[],hinted=false,fillGeneration=0,fillBudget=null,apiCooldownUntil=0,supplyUnreachable=false,travelExhausted=false,travelContinuing=false,feedGliding=false,feedMotionLocked=false;
     const helpTypeQuery=()=>'',matchesHelpTypes=a=>Array.isArray(a.needs)&&a.needs.some(n=>['sources','citations','unsourced','copyedit','clarify','images','outdated','incomplete','stub'].includes(n));
-    const fetchWiki=()=>directRequest(),fetchWikiByTopic=()=>directRequest(),fetchVoyage=()=>directRequest();
+    const fetchWikiRandom=()=>directRequest(),fetchWikiByTopic=()=>directRequest(),fetchVoyage=()=>directRequest();
     ${voyage}
     ${supply}
     // Card-library tests switch it on; these tests cover the Worker path.
@@ -72,7 +72,7 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
   return {
     context, nodes, requests, storage, run,
     shards,get directCalls(){return directCalls;}, get starterRequests(){return starterRequests;}, starterPaths,
-    state:()=>JSON.parse(run('JSON.stringify({queue:queue.map(a=>a.id),articles:articles.map(a=>a.id),filling,gen:fillGeneration})')),
+    state:()=>JSON.parse(run('JSON.stringify({queue:queue.map(a=>a.id),articles:articles.map(a=>a.id),filling:Boolean(supplyTask),gen:fillGeneration})')),
     add(items){context.incoming=items;return run('acceptSupply(incoming,fillGeneration)');},
     select(index){selectedIndex=index;},
     persist(){run('persistFeedReserve()');for(const [id,timer] of timers)if(timer.delay===200){timers.delete(id);timer.fn();}},

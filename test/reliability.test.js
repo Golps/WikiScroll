@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createWork,createNetwork,FETCH_LIMIT,SUBREQUEST_LIMIT} from '../worker/runtime.js';
 import {createSupply,createOpeningCache,validOpeningDraw,cachedWindow} from '../worker/supply.js';
-import {topicResponse} from '../worker/topics.js';
 import {verifyCollection} from '../worker/verified.js';
 import {createPlaceResolver,parsePlaces,placeMention,travelTerms,isDisambiguation} from '../worker/travel.js';
 import {VIEW_SCALE} from '../worker/pageviews.js';
@@ -222,7 +221,7 @@ test('abandoned active leases are reclaimed when their original work deadline pa
 // and continuation queue must belong to the originating request context.
 test('a slow invocation never occupies another invocation’s upstream slots',async()=>{
  const a=createWork(env),b=createWork(env);assert.notEqual(a.network,b.network);
- const waiting=Array.from({length:3},()=>a.network.schedule(()=>new Promise(()=>{}),{timeLeft:()=>1000,fail(){}}));
+ for(let i=0;i<3;i++)a.network.schedule(()=>new Promise(()=>{}),{timeLeft:()=>1000,fail(){}});
  assert.deepEqual(await b.network.schedule(async()=>({ready:true}),b),{ready:true});
 });
 
@@ -247,13 +246,4 @@ test('cooldown recovery reads eight cache slots, deduplicates, excludes expired/
   const result=await cachedWindow({match:async k=>{reads++;return store.match(k);}},base,60);
   assert.equal(reads,8);assert.equal(result.cached_only,true);assert.deepEqual(result.articles.map(a=>a.id),['w1','w2','w3','w6']);
  }finally{globalThis.fetch=original;}
-});
-
-test('image-policy rollout retains matching older reserves only when the new recovery cache is empty',async()=>{
- const store=cache(),key=new Request('https://wikiscroll.com/api/topics?v=8&topic=music&lang=en&depth=3&batch=5'),backup=new Request(key.url.replace('v=8','v=7'));let reads=0;
- await store.put(backup,Response.json({articles:[{id:'w1',topic:'music'}],cached_at:new Date().toISOString()}));
- const measured={match:async k=>{reads++;assert.match(k.url,/topic=music&lang=en&depth=3/);return store.match(k);}};
- assert.equal((await cachedWindow(measured,key,5,86400000,backup)).articles[0].id,'w1');assert.equal(reads,16);
- await store.put(key,Response.json({articles:[{id:'w2',topic:'music'}],cached_at:new Date().toISOString()}));reads=0;
- assert.equal((await cachedWindow(measured,key,5,86400000,backup)).articles[0].id,'w2');assert.equal(reads,8);
 });

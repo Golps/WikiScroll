@@ -66,7 +66,7 @@ test('help-type validation rejects malformed or unsupported choices before upstr
 test('cached recovery isolates subsets, canonicalizes order, and shares the default all-types cache',async()=>{
  const entries=new Map(),put=async(key,articles)=>entries.set(key,Response.json({articles,cached_at:new Date().toISOString()}));
  const base='https://wikiscroll.com/api/topics?v=8&topic=help&lang=en&depth=3&batch=0';
- await put(base,[{id:'w1',needs:['citations']}]);await put(base+'&needs=sources%2Coutdated',[{id:'w2',needs:['outdated']}]);await put(base.replace('v=8','v=7'),[{id:'w3',needs:['citations']}]);
+ await put(base,[{id:'w1',needs:['citations']}]);await put(base+'&needs=sources%2Coutdated',[{id:'w2',needs:['outdated']}]);
  const old=globalThis.caches;globalThis.caches={default:{match:async key=>entries.get(key.url)?.clone(),put:async()=>{}}};
  try{const api=await import('../worker/topics.js?type-cache');for(const [types,expected] of [['images',[]],['outdated,sources',['w2']],[Object.keys(HELP_TYPES).reverse().join(','),['w1']]]){
   const ctx=background(),r=await api.topicResponse(new URL('https://wikiscroll.com/api/topics?topic=help&batch=0&cached=1&needs='+types),env,ctx,options(()=>{throw Error('cache-only recovery must never request upstream');}));

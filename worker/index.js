@@ -235,18 +235,17 @@ export function renderUnfurl(meta,url,lang) {
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${title}</title><meta name="robots" content="noindex,follow"><meta name="description" content="${description}"><link rel="canonical" href="${canonical}"><meta property="og:type" content="article"><meta property="og:url" content="${canonical}"><meta property="og:title" content="${title}"><meta property="og:description" content="${description}"><meta property="og:image" content="${img}"><meta property="og:site_name" content="WikiScroll"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${img}"></head><body><h1>${title}</h1><p>${description}</p><a href="${canonical}">Open in WikiScroll</a></body></html>`;
 }
 
-// Opening texts already read for guides without an introduction (extracts.js
-// completeLeadFallback): kept in this isolate and in the edge cache for a day,
-// so a retried travel page makes progress. Subrequest budget per travel answer
-// within the 50-subrequest limit (Cache API calls included): page cache 2,
-// All fetches and cache operations share runtime.js's 48-operation ceiling.
-// Stored texts are checked in a small window so geographic ancestry and
-// opening-text retries also have room in the invocation budget.
 // Agent discovery (RFC 8288): the homepage points to its machine-readable
 // description and its Markdown version. There is deliberately no api-catalog
 // or service-desc: /api/ is the reader's own rate-limited backend, not a
 // public API (robots.txt disallows it).
 const HOME_LINKS='</llms.txt>; rel="describedby"; type="text/markdown", </about/>; rel="service-doc"; type="text/html", </>; rel="alternate"; type="text/markdown"';
+
+// Opening texts already read for guides without an introduction (extracts.js
+// completeLeadFallback): kept in this isolate and in the edge cache for a day,
+// so a retried travel page makes progress. All fetches and cache operations
+// share runtime.js's 48-operation ceiling, so stored texts are checked in a
+// small window that leaves room for geographic ancestry and opening-text retries.
 const LEAD_LOOKUPS=12,leads=new Map();
 function leadStore(lang,ctx,work){
   const cache=work.cache,key=id=>new Request(`https://wikiscroll.com/__lead/v1/${lang}/${id}`);
@@ -372,6 +371,8 @@ async function handle(request,env,ctx,work) {
         try{return replay(await job);}finally{if(travelPending.get(key.url)===job)travelPending.delete(key.url);}
       }
       if(url.pathname==='/api/today'){
+        // Wikipedia builds each edition's daily list on first request, which can take
+        // 3-8 s (es, pt, zh). Nothing waits on this answer, so allow it more time.
         const response=await todayResponse(url,ctx,{langs:LANGS,permit,limited,env,work,feed:address=>work.upstream(address,{timeoutMs:15000})});
         return request.method==='HEAD'?new Response(null,response):response;
       }

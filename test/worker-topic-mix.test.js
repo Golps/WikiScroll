@@ -29,13 +29,13 @@ function harness({topics = ['arts', 'history', 'food'], empty = [], size = 40} =
   vm.runInContext(`
     let curMode = 'wiki', curLang = 'es', curTopics = new Set(${JSON.stringify(topics)}), depthLevel = 3, travelFilters = {};
     let workerBatch = 7, workerCooldownUntil = 0, apiCooldownUntil = 0, pendingWorkerBatch = null, fillGeneration = 1;
-    let articles = [], queue = [], refillAttempts = 0, supplyTask = null, filling = false, fillBudget = null, libraryExhausted = false;
+    let articles = [], queue = [], refillAttempts = 0, supplyTask = null, fillBudget = null, libraryExhausted = false;
     const feedSeen = new Set(), supplyControllers = new Set(), lateSupplyTasks = new Set(), QUEUE_MIN = 60, QUEUE_TARGET = 100;
     const helpTypeQuery = () => '', helpOnly = () => false, feedContextKey = () => 'es|3', voyageLang = () => curLang;
     const libraryFamilies = () => null, libraryFamilyGroups = () => null, libraryFor = () => ({failedUntil: 0});
     const validReserveArticle = a => Boolean(a?.id), hiddenMature = () => false, hiddenImageless = () => false, matchesHelpTypes = () => true;
     const shuffled = xs => [...xs], preloadQueueImages = () => {}, persistFeedReserve = () => {}, scheduleRefill = () => {};
-    const syncTravelEnd = () => {}, ensureFeedAhead = () => {}, startStartupFallback = () => {}, fetchWiki = async () => [], fetchVoyage = async () => [];
+    const syncTravelEnd = () => {}, ensureFeedAhead = () => {}, startStartupFallback = () => {}, fetchWikiRandom = async () => [], fetchVoyage = async () => [];
     ${section('function acceptSupply(', '// The Worker answers one topic per request')}
     ${section('// The Worker answers one topic per request', '// The starter pool')}
     ${section('function retryAfterMillis(', 'function fillQueue(')}

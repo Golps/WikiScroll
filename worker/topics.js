@@ -159,7 +159,7 @@ export async function topicResponse(url,env,ctx,{langs,permit,limited,upstream,w
  }
  const typeKey=helpTypes?'&needs='+encodeURIComponent(helpTypes.join(',')):'';
  const key=new Request(`${url.origin}/api/topics?v=8&topic=${topic}&lang=${lang}&depth=${depth}&batch=${batch}${help&&topic!=='help'?'&help=1':''}${typeKey}${draw?'&draw='+draw:''}`),cache=draw?openingCache:work.cache;
- if(cached)return Response.json(await cachedWindow(work.cache,key,batch,86400000,helpTypes?null:new Request(key.url.replace('/api/topics?v=8','/api/topics?v=7'))),{headers:{'Cache-Control':'no-store','X-Cache':'RECOVERY'}});
+ if(cached)return Response.json(await cachedWindow(work.cache,key,batch),{headers:{'Cache-Control':'no-store','X-Cache':'RECOVERY'}});
  expireJobs(pending);
  const respond=(payload,cacheState)=>{
   const paused=payload.partial&&['upstream_rate_limited','work_rate_limited'].includes(work.reason);

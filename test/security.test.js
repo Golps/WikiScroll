@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import worker from '../worker/index.js';
-import {collectionResponse,decodeCollection,encodeCollection} from '../worker/collections.js';
+import {decodeCollection,encodeCollection} from '../worker/collections.js';
 const allow={limit:async()=>({success:true})},deny={limit:async()=>({success:false})};
 const env={REQUEST_LIMIT:allow,WORK_LIMIT:allow,RENDER_LIMIT:allow,ASSETS:{fetch:async()=>new Response('app')}};
 const payload={v:1,name:'A list',items:[{id:'w123',lang:'en',title:'FORGED TITLE',body:'FORGED EXCERPT'}]};

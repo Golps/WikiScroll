@@ -6,9 +6,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {spawnSync} from 'node:child_process';
 import crypto from 'node:crypto';
-import {readLocalFiles,trustedUploads,thumbURL,sqlRows,readTable,readPageProps,readLinkTargets,readCategoryLinks,readPages,topicCategories,cirrusReader,libraryCard,voyageCard,guideBanner,guidePhotoGaps,fillGuidePhoto,cardNeeds,cardSets,dailyViews,vitalLevels,buildLibrary,packSet,averageDailyViews,emptyProps,shorten,SETS,TOPICS,HELP,SHARD_SIZE,MINIMUM,MAX_FILES,MAX_BYTES,SLICE_CAP,BODY_CHARS,translateTitles,localRoots,placeIndex,placeHash,PLACE_CAP,PLACE_STYLE_CAP,voyageItems,GUIDE_RULES} from '../scripts/build-library.mjs';
+import {readLocalFiles,trustedUploads,thumbURL,sqlRows,readTable,readPageProps,readLinkTargets,readCategoryLinks,readPages,topicCategories,cirrusReader,libraryCard,voyageCard,guideBanner,guidePhotoGaps,fillGuidePhoto,cardNeeds,cardSets,vitalLevels,buildLibrary,packSet,averageDailyViews,emptyProps,shorten,SETS,TOPICS,HELP,SHARD_SIZE,MINIMUM,MAX_FILES,MAX_BYTES,SLICE_CAP,BODY_CHARS,translateTitles,localRoots,placeIndex,placeHash,PLACE_CAP,PLACE_STYLE_CAP,voyageItems,GUIDE_RULES} from '../scripts/build-library.mjs';
 import {LIMITS} from '../scripts/r2-guards.mjs';
-import {roots,bands} from '../worker/topics.js';
+import {roots} from '../worker/topics.js';
 import {availableHelpTypes} from '../worker/needs.js';
 import {TRAVEL_STYLES} from '../worker/travel.js';
 

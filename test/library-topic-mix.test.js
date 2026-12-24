@@ -20,9 +20,8 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
   const ctx={
     Math:math, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, requests, rendered, workers,
     curMode:mode, curLang:lang, curTopics:new Set(topics), travelFilters:{}, depthLevel:3,
-    fillGeneration:1, fillBudget:null, supplyTask:null, filling:false, QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
+    fillGeneration:1, fillBudget:null, supplyTask:null, QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
     queue:q, articles:rendered, feedSeen:new Set(), refillAttempts:0,
-    _viewedIds:new Set(),savedKey:a=>lang==='en'?a.id:lang+':'+a.id,
     _viewedIds:new Set(),savedKey:a=>lang==='en'?a.id:lang+':'+a.id,
     workerCooldownUntil:0, apiCooldownUntil:0, pendingWorkerBatch:null,
     window:{}, voyageLang:()=>lang, helpOnly:()=>Boolean(types.length),activeHelpTypes:()=>types,
@@ -32,7 +31,7 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
     getCurrentFeedCard:()=>null,toast:message=>toasts.push(message),feedGliding:false,
     TOPIC_MAP:{arts:{label:'Arts'},history:{label:'History'},food:{label:'Food'},science:{label:'Science'}},
     ensureFeedAhead(){if(rendered.length<16)rendered.push(...q.splice(0,16-rendered.length));},
-    fetchWorkerBatch:async()=>{workers.push(1);return [];},fetchWiki:async()=>[],fetchVoyage:async()=>[],
+    fetchWorkerBatch:async()=>{workers.push(1);return [];},fetchWikiRandom:async()=>[],fetchVoyage:async()=>[],
     async fetch(url, options){
       requests.push({url,cache:options.cache});
       const key=url.split('/').slice(6,-1).join('/');

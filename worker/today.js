@@ -6,17 +6,6 @@ import {expireJobs,WORK_TIMEOUT_MS} from './runtime.js';
 // city merely mentioned in an event is never labelled.
 const KINDS = {selected: 'event', events: 'event', births: 'born', deaths: 'died', holidays: 'holiday'};
 const FEED_TTL = 6 * 3600, RETRY_TTL = 120;
-// Wikipedia builds each edition's daily list on first request, which can take
-// 3-8 s (es, pt, zh). Nothing waits on this answer, so allow it more time
-// than the feed's 6 s upstream limit.
-const FEED_TIMEOUT_MS = 15_000;
-async function fetchFeed(url) {
-  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), FEED_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {headers: {'User-Agent': 'WikiScroll/4.0 (https://wikiscroll.com; contact@wikiscroll.com)'}, signal: controller.signal});
-    return response.ok ? await response.json() : null;
-  } catch { return null; } finally { clearTimeout(timer); }
-}
 const BAD_TITLE = /^(list of|index of|wikipedia:|template:|category:|portal:|file:|help:|special:)/i;
 const strip = s => String(s ?? '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 const pending = new Map();
@@ -75,7 +64,7 @@ export function parseToday(feed, lang, random = Math.random) {
   return {lang, matches, seeds};
 }
 
-export async function todayResponse(url, ctx, {langs, permit, limited, env, feed = fetchFeed,work}) {
+export async function todayResponse(url, ctx, {langs, permit, limited, env, feed, work}) {
   const lang = url.searchParams.get('lang') || 'en', md = url.searchParams.get('md') || '';
   if (!langs.has(lang) || !MONTH_DAY.test(md)) return Response.json({error: 'Invalid date or language'}, {status: 400, headers: {'Cache-Control': 'no-store'}});
   const headers = ttl => ({'Cache-Control': `public, max-age=${Math.min(ttl, 3600)}`});

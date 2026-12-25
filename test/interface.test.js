@@ -112,7 +112,7 @@ test('the card library connection opens while the scripts download', () => {
 test('light theme secondary text and destructive actions meet 4.5:1 contrast', () => {
   const luminance = hex => { const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i + 1, i + 3), 16) / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const ratio = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-  const light = css.match(/body\.light, body\.light\.how \{([^}]+)\}/)[1];
+  const light = css.match(/body\.light, body\.light\.how \{([^}]*--muted:[^}]+)\}/)[1];
   const token = name => light.match(new RegExp(`--${name}: (#[0-9a-f]{6})`))[1];
   assert.ok(ratio(token('muted'), token('surface-alt')) >= 4.5);
   assert.ok(ratio(token('muted'), '#ffffff') >= 4.5);

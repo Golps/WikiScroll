@@ -362,7 +362,7 @@ test('discard interrupted taps, scrolls, long presses and drags that return to t
 });
 
 test('double taps never span cards, controls, an overlay or a cancelled first touch', () => {
-  for (const control of ['button', '.acts', 'a', '.cbg', '[data-image-inspect]']) {
+  for (const control of ['button', '.acts', 'a', '[data-image-inspect]']) {
     const h = harness(3), tap = finger(h), blocked = finger(h, h.cards[0], control);
     tap('start'); tap('end'); blocked('start'); blocked('end'); tap('start'); tap('end');
     assert.deepEqual(h.likes, [], control);

@@ -86,7 +86,7 @@ test('each reader downloads only their own language, and every language works of
  const langs=fs.readdirSync(new URL('../public/translations/',import.meta.url)).map(f=>f.replace('.js',''));
  assert.equal(langs.length,14);
  for(const lang of langs){
-  assert.ok(sw.includes(`'/translations/${lang}.js?v=${version}'`),'offline shell: '+lang);
+  assert.ok(sw.includes(`'/translations/${lang}.js?v=${version}'`),'offline: '+lang);
   assert.match(read(`translations/${lang}.js`),new RegExp(`^\\(window\\.WS_TRANSLATIONS \\|\\|= \\{\\}\\)\\["${lang}"\\] = \\{`,'m'));
  }
 });

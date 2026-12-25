@@ -58,32 +58,32 @@ test('anniversary explanations come only from the first matching entry, never fr
   }
 });
 
-test('all 121 eligible pages can be the one omitted by the 120-page cap', () => {
-  const events = Array.from({length: 120}, (_, i) => ({pages: [page(i + 1)]}));
+test('any of 41 eligible pages can be the one omitted by the 40-page cap', () => {
+  const events = Array.from({length: 40}, (_, i) => ({pages: [page(i + 1)]}));
   const omitted = new Set();
   // Exercise every equally likely interval of the final draw without relying on chance.
-  for (let i = 0; i <= 120; i++) {
-    const {matches, seeds} = parseToday({events, holidays: [{pages: [page(121)]}]}, 'en', () => (i + 0.5) / 121);
+  for (let i = 0; i <= 40; i++) {
+    const {matches, seeds} = parseToday({events, holidays: [{pages: [page(41)]}]}, 'en', () => (i + 0.5) / 41);
     const ids = new Set(seeds.map(s => s.id));
-    assert.equal(seeds.length, 120);
-    assert.equal(ids.size, 120);
-    assert.equal(Object.keys(matches).length, 121);
+    assert.equal(seeds.length, 40);
+    assert.equal(ids.size, 40);
+    assert.equal(Object.keys(matches).length, 41);
     omitted.add(Object.keys(matches).find(id => !ids.has(id)));
   }
-  assert.equal(omitted.size, 121);
+  assert.equal(omitted.size, 41);
 });
 
 test('only unique eligible candidates count toward the sample, even after the cap', () => {
-  const events = Array.from({length: 120}, (_, i) => ({pages: [page(i + 1)]}));
+  const events = Array.from({length: 40}, (_, i) => ({pages: [page(i + 1)]}));
   const draws = [0, 0.5];
   const {matches, seeds} = parseToday({
     events, births: [{pages: [page(1)]}, {pages: [page(121, {thumbnail: null})]}, {pages: [page(122)]}],
     deaths: [{pages: [page(123)]}], holidays: [{pages: [page(124)]}],
   }, 'en', () => draws.shift());
   assert.equal(draws.length, 0);
-  assert.equal(seeds.length, 120);
+  assert.equal(seeds.length, 40);
   assert.equal(seeds[0].id, 'w122');
-  assert.equal(seeds[61].id, 'w124');
+  assert.equal(seeds[21].id, 'w124');
   assert.equal(matches.w1.k, 'event');
   assert.equal(matches.w123.k, 'died');
   assert.ok(!seeds.some(s => ['w121', 'w123'].includes(s.id)));

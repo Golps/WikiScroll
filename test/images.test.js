@@ -85,3 +85,11 @@ test('failed pictures keep their touch targets until the last lift or cancellati
  touch('touchend',good);assert.ok(good.isConnected);
  h.handlers.get('error')({target:good});assert.equal(good.isConnected,false);
 });
+test('an opening loads the next ten photos, and each move on adds five up to thirty',()=>{
+ const h=harness();h.run('preloadQueueImages();preloadQueueImages()');
+ assert.equal(h.run('imageTargets.length'),10,'refills at the first card do not count as moving');
+ h.run('queue=Array.from({length:40},(_,i)=>({img:"https://image/more"+i}))');
+ const ahead=['a','a','b','c','d','e','f'].map(id=>h.run(`getCurrentFeedCard().dataset={id:"${id}"};preloadQueueImages();imageTargets.length`));
+ assert.deepEqual(ahead,[10,10,15,20,25,30,30]);
+ assert.equal(h.run('imageTargets[0]'),'https://image/current','nearest first');
+});

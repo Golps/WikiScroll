@@ -1,5 +1,6 @@
-const CACHE='wikiscroll-atlas-v196';
-const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=55','/about/','/about-page.js?v=1','/about.css?v=53','/about.js?v=49','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=25','/translations/es.js?v=25','/translations/fr.js?v=25','/translations/de.js?v=25','/translations/it.js?v=25','/translations/pt.js?v=25','/translations/ru.js?v=25','/translations/ja.js?v=25','/translations/zh.js?v=25','/translations/ar.js?v=25','/translations/hi.js?v=25','/translations/ko.js?v=25','/translations/nl.js?v=25','/translations/pl.js?v=25','/translations/he.js?v=25','/i18n.js?v=59','/features.js?v=80','/webmcp.js?v=2','/','/app.js?v=173','/atlas.js?v=62','/manifest.json','/images/icon-192.png','/images/icon-512.png',/* ASTRO_STYLES */];
+const CACHE='wikiscroll-atlas-v197';
+const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=26','/i18n.js?v=60','/features.js?v=81','/webmcp.js?v=3','/','/app.js?v=174','/atlas.js?v=63','/manifest.json',/* ASTRO_STYLES */];
+const DICTIONARIES=['/translations/es.js?v=25','/translations/fr.js?v=25','/translations/de.js?v=25','/translations/it.js?v=25','/translations/pt.js?v=25','/translations/ru.js?v=25','/translations/ja.js?v=25','/translations/zh.js?v=25','/translations/ar.js?v=25','/translations/hi.js?v=25','/translations/ko.js?v=25','/translations/nl.js?v=25','/translations/pl.js?v=25','/translations/he.js?v=25'];
 const DIGESTS={/* SHELL_DIGESTS */};
 // Wikimedia serves article images from both hosts (thumb.wikimedia.org since 2026).
 const IMAGE_HOSTS=new Set(['upload.wikimedia.org','thumb.wikimedia.org']);
@@ -24,8 +25,29 @@ async function cacheStarterSets(sets){
     await Promise.all(wanted.map(set=>cache.add(`/data/starter/${set}-${String(Math.floor(Math.random()*index.sets[set])).padStart(3,'0')}.json`).catch(()=>{})));
   }catch{}
 }
+// Offline, a reader needs only the interface languages they use. The page's
+// starter sets name the current one, and the shards that earlier versions kept
+// name those used before, so an update carries them over.
+const dictionaryFor=lang=>DICTIONARIES.find(url=>url.startsWith(`/translations/${lang}.js`));
+const shellRequest=url=>new Request(url,{cache:'no-cache',integrity:DIGESTS[url]||''});
+async function cacheDictionaries(sets){
+  try{
+    const cache=await caches.open(CACHE),langs=new Set(sets.map(set=>/^wiki-([a-z]{2,3})-/.exec(set)?.[1]).filter(Boolean));
+    for(const url of [...langs].map(dictionaryFor).filter(Boolean))if(!await cache.match(url))await cache.add(shellRequest(url));
+  }catch{}
+}
+async function usedDictionaries(){
+  const used=new Set();
+  try{
+    for(const name of await caches.keys())if(name.startsWith('wikiscroll-'))for(const key of await (await caches.open(name)).keys()){
+      const url=dictionaryFor(new URL(key.url).pathname.match(/^\/data\/starter\/wiki-([a-z]{2,3})-/)?.[1]);
+      if(url)used.add(url);
+    }
+  }catch{}
+  return [...used];
+}
 self.addEventListener('message',event=>{
-  if(event.data?.type==='starter-sets'&&Array.isArray(event.data.sets))event.waitUntil?.(cacheStarterSets(event.data.sets));
+  if(event.data?.type==='starter-sets'&&Array.isArray(event.data.sets))event.waitUntil?.(Promise.all([cacheStarterSets(event.data.sets),cacheDictionaries(event.data.sets)]));
 });
 // An update reaches the servers one after another, so for some seconds a file can
 // still come from the release before, under its new address. Kept here, it would
@@ -43,7 +65,7 @@ async function cacheShell(cache){
     if(!response.ok||other)throw Error(url+(other?' is from another release: '+other[1]:' answered '+response.status));
     return [url,response];
   }));
-  await cache.addAll(SHELL.filter(url=>!url.endsWith('/')).map(url=>new Request(url,{cache:'no-cache',integrity:DIGESTS[url]||''})));
+  await cache.addAll([...SHELL.filter(url=>!url.endsWith('/')),...await usedDictionaries()].map(shellRequest));
   for(const [url,response] of pages)await cache.put(url,response);
 }
 self.addEventListener('install',event=>{
@@ -107,7 +129,8 @@ self.addEventListener('fetch',event=>{
       // each, which could crowd out the reader's saved library.
       const response=image?await fetch(req.url,{mode:'cors',credentials:'omit'}).catch(()=>fetch(req)):await fetch(req);
       // no-store: a stylesheet standing in for one from another release (worker/index.js).
-      const stays=!/no-store/.test(response.headers.get('Cache-Control')||'');
+      // Dictionaries are kept only once they match their digest (cacheDictionaries).
+      const stays=!/no-store/.test(response.headers.get('Cache-Control')||'')&&!(local&&url.pathname.startsWith('/translations/'));
       if(cache&&stays&&(response.ok||image&&response.type==='opaque')){
         event.waitUntil((async()=>{
           await cache.put(req,response.clone());

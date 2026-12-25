@@ -841,13 +841,23 @@ function pumpImageLoads() {
     img.src=url;
   }
 }
+const IMAGES_AT_OPENING=10,IMAGES_AHEAD=30;
+let imageCardId='',imageMoves=0;
 function preloadQueueImages() {
-  // Rendered upcoming cards are nearer than the tail of the data queue.
+  // In reading order: the rendered cards from the current one on, then the queue.
   const cards=Array.from(document.querySelectorAll('#feed .card[data-id]'));
-  const current=getCurrentFeedCard();
+  const current=getCurrentFeedCard(),id=current?.dataset?.id;
   const start=Math.max(0,cards.indexOf(current));
-  const nearby=cards.slice(start,start+6).map(c=>c.querySelector('.art-img')?.getAttribute('src'));
-  imageTargets=[...new Set([...nearby,...queue.slice(0,24).map(a=>a.img)].filter(Boolean))];
+  // A quick run can pass several cards between two calls.
+  if(id&&id!==imageCardId){
+    if(imageCardId)imageMoves+=Math.max(1,start-cards.findIndex(c=>c.dataset?.id===imageCardId));
+    imageCardId=id;
+  }
+  // Many visits end within a few cards, and each photo is about 130 KB. So an
+  // opening loads the first few only, and every move to a new card adds more.
+  const ahead=Math.min(IMAGES_AHEAD,IMAGES_AT_OPENING+5*imageMoves);
+  const photos=[...cards.slice(start).map(c=>c.querySelector('.art-img')?.getAttribute('src')),...queue.map(a=>a.img)];
+  imageTargets=[...new Set(photos.filter(Boolean))].slice(0,ahead);
   for(const [url,item] of _imgCache)if(item.state==='queued'&&!imageTargets.includes(url))_imgCache.delete(url);
   imageTargets.forEach(preloadImg);
   pumpImageLoads();
@@ -3515,6 +3525,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
       if ((held || strokes.size) && primed.includes(neighbor(rest, 1))) return;
       if (primedFor !== rest) prime(rest);
       if (runway(rest) < RUNWAY) ensureFeedAhead(RUNWAY);
+      else preloadQueueImages();
       // Nor does such a run ever trim the articles behind it. Taking them out
       // moves the rest and the scroll offset alike, so nothing on screen does.
       if (pageCards().indexOf(rest) > 40) { pruneOldCards(true); measure(); }

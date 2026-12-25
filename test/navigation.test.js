@@ -77,7 +77,7 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
     cancelAnimationFrame: id => raf.delete(id),
     setTimeout(fn, ms) { timers.set(++timer, {fn, at:now + ms}); return timer; },
     clearTimeout(id) { timers.delete(id); },
-    resetFeed() { refreshes++; dispatch('window', 'feed-reset'); }, toast() {},
+    resetFeed() { refreshes++; dispatch('window', 'feed-reset'); }, toast() {}, preloadQueueImages() {},
     ensureFeedAhead() {
       ensureCalls++;
       while (supply > 0) {
@@ -986,6 +986,16 @@ test('a thumb resting on a glide is not a long press; at rest it opens Ambient M
   press('start', 200, 300);
   h.tick(700);
   assert.equal(ambient(), true, 'a long press on the article at rest opens it');
+});
+
+test('photos keep loading ahead through a run of flicks that never lands', () => {
+  const h = harness(12, 800, [], false, true), at = [];
+  h.context.preloadQueueImages = () => at.push(h.current());
+  for (let i = 0; i < 5; i++) {
+    flick(h, h.cards.find(card => card.dataset.id === h.current()), 1);
+    h.tick(80); h.step(200);
+  }
+  assert.ok(new Set(at).size >= 4, `asked again as the run moves on (${at})`);
 });
 
 test('a run of re-flicks builds a few articles at a time instead of running out', () => {

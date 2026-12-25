@@ -40,7 +40,7 @@ function harness({cache=cacheStore(),open,fetcher}={}){
 class ShellRequest{constructor(path,init){this.url=new URL(path,origin).href;Object.assign(this,init);}}
 // The built service worker, installed from the given server. Like a browser's,
 // addAll keeps nothing unless every answer is fine and matches its digest.
-function installer(fetcher){
+function installer(fetcher,earlier){
  const cache=cacheStore(),handlers=new Map(),state={cache,ready:false};
  cache.addAll=async requests=>{
   const answers=await Promise.all(requests.map(async request=>{
@@ -52,9 +52,11 @@ function installer(fetcher){
   for(const [request,response] of answers)await cache.put(request,response);
  };
  vm.runInNewContext(readFileSync(new URL('../dist/sw.js',import.meta.url),'utf8'),{
-  URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async()=>cache,keys:async()=>[]},fetch:fetcher,
+  URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async name=>name==='wikiscroll-earlier'?earlier:cache,keys:async()=>earlier?['wikiscroll-earlier']:[]},fetch:fetcher,
   self:{location:new URL(origin),addEventListener:(name,handler)=>handlers.set(name,handler),skipWaiting:()=>{state.ready=true;}}
  },{filename:'sw.js'});
+ cache.add=request=>cache.addAll([request]);
+ state.message=async data=>{let work;handlers.get('message')({data,waitUntil:promise=>{work=promise;}});await work;};
  state.install=()=>{let work;handlers.get('install')({waitUntil:promise=>{work=promise;}});return work;};
  return state;
 }
@@ -70,7 +72,6 @@ test('an install keeps one complete release: a single file or page from another 
  });
  const cases={
   'the script of the release before':[{'/app.js':()=>new Response(built('/app.js')+'\n// earlier')},/app\.js\?v=\d+ does not match its digest/],
-  'a dictionary of the release before':[{'/translations/de.js':()=>new Response('earlier')},/de\.js\?v=\d+ does not match its digest/],
   'a stylesheet standing in for this one':[{[style]:()=>new Response('.earlier{}',{headers:{'Cache-Control':'no-store'}})},/\.css does not match its digest/],
   'a stylesheet that is not there yet':[{[style]:()=>new Response(null,{status:404})},/\.css answered 404/],
   'a home page that fails to load':[{'/':()=>new Response('Temporarily unavailable',{status:503})},/^\/ answered 503/],
@@ -84,7 +85,24 @@ test('an install keeps one complete release: a single file or page from another 
  // What the Worker and Cloudflare add to the page is no reason to refuse it.
  replaced={'/':()=>new Response(home.replace('</body>','<script src="/cdn-cgi/scripts/a1/email.min.js"></script><script defer src="https://static.cloudflareinsights.com/beacon.min.js"></script></body>'))};
  await sw.install();assert.equal(sw.ready,true,'the next visit tries again');
- for(const file of [style,...home.match(/\/[a-z0-9-]+\.js\?v=\d+/g),'/','/about/','/translations/he.js?v='+home.match(/lang\.js\?v=(\d+)/)[1]])assert.ok(await sw.cache.match(file),file);
+ for(const file of [style,...home.match(/\/[a-z0-9-]+\.js\?v=\d+/g),'/','/about/'])assert.ok(await sw.cache.match(file),file);
+});
+
+test('a device keeps the dictionaries of the languages its reader uses, also through an update',async()=>{
+ const built=path=>new Response(readFileSync(new URL('../dist'+path+(path.endsWith('/')?'index.html':''),import.meta.url)));
+ let stale=false;
+ const server=async request=>{const path=new URL(keyOf(request)).pathname;return stale&&path==='/translations/de.js'?new Response('earlier'):built(path);};
+ const held=sw=>[...sw.cache.entries.keys()].map(url=>url.match(/translations\/(\w+)\.js/)?.[1]).filter(Boolean);
+ const first=installer(server);await first.install();
+ assert.deepEqual(held(first),[],'an install downloads no dictionary');
+ stale=true;await first.message({type:'starter-sets',sets:['wiki-de-1']});
+ assert.deepEqual(held(first),[],'one from another release is not kept');
+ stale=false;await first.message({type:'starter-sets',sets:['wiki-de-1','wiki-de-2','how-de']});
+ assert.deepEqual(held(first),['de']);
+ await first.message({type:'starter-sets',sets:['wiki-en-1','../x']});assert.deepEqual(held(first),['de']);
+ const earlier=cacheStore();for(const lang of ['en','he'])await earlier.put(`/data/starter/wiki-${lang}-3-001.json`,Response.json([]));
+ const next=installer(server,earlier);await next.install();
+ assert.deepEqual(held(next),['he'],'an update brings the language used before, so it works offline at once');
 });
 
 test('a stylesheet standing in for one from another release is used once and not kept',async()=>{

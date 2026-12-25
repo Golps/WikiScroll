@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {minifyScript} from '../scripts/astro-offline.mjs';
 const root=new URL('../',import.meta.url),read=p=>fs.readFileSync(new URL(p,root),'utf8');
 
 test('Astro keeps the reader scripts classic and in their required execution order',()=>{
@@ -12,14 +13,17 @@ test('Astro keeps the reader scripts classic and in their required execution ord
  assert.ok(html.indexOf('/lang.js')<html.indexOf('<body'));
 });
 
-test('the clean static build contains public assets but no backend, templates or private material',()=>{
+test('the clean static build contains public assets but no backend, templates or private material',async()=>{
  const walk=dir=>fs.readdirSync(new URL(dir,root),{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(dir+e.name+'/'):[dir+e.name]);
  const files=walk('dist/');
  assert.ok(files.includes('dist/index.html'));assert.ok(files.includes('dist/about/index.html'));
  for(const f of files){assert.doesNotMatch(f,/(?:^|\/)(?:worker|src|private|node_modules|\.git|\.env|\.dev\.vars|HANDOFF\.md)(?:\/|$)/);assert.ok(!f.endsWith('.map'));}
- for(const f of walk('public/'))if(f!=='public/sw.js')assert.deepEqual(fs.readFileSync(new URL('dist/'+f.slice(7),root)),fs.readFileSync(new URL(f,root)),f+' changed during build');
+ for(const f of walk('public/'))if(f!=='public/sw.js'){
+  const script=/^public\/[^/]+\.js$/.test(f),built=fs.readFileSync(new URL('dist/'+f.slice(7),root));
+  assert.deepEqual(built,script?Buffer.from(await minifyScript(read(f))):fs.readFileSync(new URL(f,root)),f+(script?' is not the minified source':' changed during build'));
+ }
  const sw=read('dist/sw.js'),raw=read('public/sw.js');
- assert.equal(sw.split('\n').slice(3).join('\n'),raw.split('\n').slice(3).join('\n'),'only the precache list, its digests and the cache identity are compiled');
+ assert.equal(sw.split('\n').slice(4).join('\n'),raw.split('\n').slice(4).join('\n'),'only the precache list, its digests and the cache identity are compiled');
  assert.doesNotMatch(sw,/ASTRO_STYLES|SHELL_DIGESTS/);
  assert.match(sw,/wikiscroll-atlas-v\d+-[a-f0-9]{12}/);
  assert.ok(!fs.existsSync(new URL('public/index.html',root)),'one editable page source, not a second HTML implementation');

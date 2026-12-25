@@ -2,7 +2,7 @@
    so each reader downloads only the language they use. It runs in <head> to start
    the reader's saved language while the page is still parsing; i18n.js applies the
    dictionary as soon as it arrives. Bump VERSION when any dictionary changes, and
-   update the matching entries in the service worker's SHELL. */
+   update the matching entries in the service worker's DICTIONARIES. */
 (() => {
   const VERSION = 25;
   const pending = {};

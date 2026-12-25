@@ -23,8 +23,7 @@ export function cardImage(p) {
   return thumb.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1960px-$2$3');
 }
 
-// A surprise comes about once in 40 cards, so this lasts far beyond a day's reading.
-const SEED_LIMIT = 40;
+const SEED_LIMIT = 120;
 // Keep Wikimedia's explanation separate from the article introduction. A
 // missing explanation leaves the original kind/year badge intact.
 function explanation(value) {

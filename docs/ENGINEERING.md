@@ -58,7 +58,7 @@ Topic feeds sample 6 random branches of a topic's category tree, go down 2 or 3 
 
 Live sampling never uses likes, saves or history. Apart from the ephemeral opening draw and batch slot, the browser sends only the settings it displays; `test/randomness.test.js` checks that reader actions do not personalize live discovery or its requests. The offline startup fallback orders cached cards on the device to avoid reopening a recently read card when an unread one is available; that history is never sent to the server. Filtered travel retains its destination-aware pagination rather than skipping guides to manufacture uniqueness.
 
-**On this day.** The Worker samples up to 40 distinct eligible pages across the full daily list. Each candidate has the same chance of inclusion. Deaths can still receive a badge but never become surprise cards. A badge matches the page ID and edition. When present, its explanation comes from the same Wikimedia entry and is limited to 240 Unicode code points. Opening it makes no request. Older responses without text still produce a label.
+**On this day.** The Worker samples up to 120 distinct eligible pages across the full daily list. Each candidate has the same chance of inclusion. Deaths can still receive a badge but never become surprise cards. A badge matches the page ID and edition. When present, its explanation comes from the same Wikimedia entry and is limited to 240 Unicode code points. Opening it makes no request. Older responses without text still produce a label.
 
 ## 3. Depth from real readership
 

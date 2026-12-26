@@ -40,7 +40,7 @@ function harness({cache=cacheStore(),open,fetcher}={}){
 class ShellRequest{constructor(path,init){this.url=new URL(path,origin).href;Object.assign(this,init);}}
 // The built service worker, installed from the given server. Like a browser's,
 // addAll keeps nothing unless every answer is fine and matches its digest.
-function installer(fetcher,earlier){
+function installer(fetcher,earlier={}){
  const cache=cacheStore(),handlers=new Map(),state={cache,ready:false};
  cache.addAll=async requests=>{
   const answers=await Promise.all(requests.map(async request=>{
@@ -52,7 +52,7 @@ function installer(fetcher,earlier){
   for(const [request,response] of answers)await cache.put(request,response);
  };
  vm.runInNewContext(readFileSync(new URL('../dist/sw.js',import.meta.url),'utf8'),{
-  URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async name=>name==='wikiscroll-earlier'?earlier:cache,keys:async()=>earlier?['wikiscroll-earlier']:[]},fetch:fetcher,
+  URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async name=>earlier[name]||cache,keys:async()=>Object.keys(earlier)},fetch:fetcher,
   self:{location:new URL(origin),addEventListener:(name,handler)=>handlers.set(name,handler),skipWaiting:()=>{state.ready=true;}}
  },{filename:'sw.js'});
  cache.add=request=>cache.addAll([request]);
@@ -61,8 +61,8 @@ function installer(fetcher,earlier){
  return state;
 }
 
+const built=path=>readFileSync(new URL('../dist'+path+(path.endsWith('/')?'index.html':''),import.meta.url));
 test('an install keeps one complete release: a single file or page from another one stops it',async()=>{
- const built=path=>readFileSync(new URL('../dist'+path+(path.endsWith('/')?'index.html':''),import.meta.url));
  const home=built('/').toString(),about=built('/about/').toString(),style=home.match(/\/_astro\/[^"]+\.css/)[0];
  let replaced={};
  const sw=installer(async(request,init=request)=>{
@@ -88,11 +88,12 @@ test('an install keeps one complete release: a single file or page from another 
  for(const file of [style,...home.match(/\/[a-z0-9-]+\.js\?v=\d+/g),'/','/about/'])assert.ok(await sw.cache.match(file),file);
 });
 
-test('a device keeps the dictionaries of the languages its reader uses, also through an update',async()=>{
- const built=path=>new Response(readFileSync(new URL('../dist'+path+(path.endsWith('/')?'index.html':''),import.meta.url)));
+const held=sw=>[...sw.cache.entries.keys()].map(url=>url.match(/translations\/(\w+)\.js/)?.[1]).filter(Boolean).sort();
+const dictionaries=code.match(/\/translations\/\w+\.js\?v=\d+/g);
+
+test('a device keeps only the dictionaries its reader uses',async()=>{
  let stale=false;
- const server=async request=>{const path=new URL(keyOf(request)).pathname;return stale&&path==='/translations/de.js'?new Response('earlier'):built(path);};
- const held=sw=>[...sw.cache.entries.keys()].map(url=>url.match(/translations\/(\w+)\.js/)?.[1]).filter(Boolean);
+ const server=async request=>{const path=new URL(keyOf(request)).pathname;return new Response(stale&&path==='/translations/de.js'?'earlier':built(path));};
  const first=installer(server);await first.install();
  assert.deepEqual(held(first),[],'an install downloads no dictionary');
  stale=true;await first.message({type:'starter-sets',sets:['wiki-de-1']});
@@ -100,9 +101,49 @@ test('a device keeps the dictionaries of the languages its reader uses, also thr
  stale=false;await first.message({type:'starter-sets',sets:['wiki-de-1','wiki-de-2','how-de']});
  assert.deepEqual(held(first),['de']);
  await first.message({type:'starter-sets',sets:['wiki-en-1','../x']});assert.deepEqual(held(first),['de']);
- const earlier=cacheStore();for(const lang of ['en','he'])await earlier.put(`/data/starter/wiki-${lang}-3-001.json`,Response.json([]));
- const next=installer(server,earlier);await next.install();
- assert.deepEqual(held(next),['he'],'an update brings the language used before, so it works offline at once');
+});
+
+test('a dictionary survives missing starter shards and two updates without a page visit',async()=>{
+ const server=async request=>{
+  const path=new URL(keyOf(request)).pathname;
+  return path.startsWith('/data/starter/')?new Response(null,{status:503}):new Response(built(path));
+ };
+ const first=installer(server);await first.install();
+ await first.message({type:'starter-sets',sets:['wiki-he-3']});
+ assert.deepEqual(held(first),['he']);
+ const next=installer(server,{'wikiscroll-atlas-v197-0123456789ab':first.cache});await next.install();
+ assert.deepEqual(held(next),['he']);
+ const last=installer(server,{'wikiscroll-atlas-v198-abcdef012345':next.cache});await last.install();
+ assert.deepEqual(held(last),['he']);
+ const offline=harness({cache:last.cache,fetcher:async()=>{throw Error('offline');}});
+ const url=dictionaries.find(path=>path.startsWith('/translations/he.js?'));
+ const {response}=await offline.request(url,{navigate:false,destination:'script'});
+ assert.equal(await response.text(),built('/translations/he.js').toString());
+});
+
+test('updates use legacy shards and check each selected dictionary against the new release',async()=>{
+ const legacy=cacheStore(),recent=cacheStore();
+ const unreadable={async keys(){throw Error('cache unavailable');}};
+ for(const path of dictionaries)await legacy.put(path,new Response('preinstalled'));
+ for(const lang of ['en','de'])await legacy.put(`/data/starter/wiki-${lang}-3-001.json`,Response.json([]));
+ for(const path of ['/translations/he.js?v=1','/translations/he.js?v=2','/translations/xx.js?v=1','https://other.test/translations/fr.js']){
+  await recent.put(path,new Response('old'));
+ }
+ let stale=true;
+ const requested=[];
+ const sw=installer(async request=>{
+  const url=new URL(keyOf(request));
+  if(url.pathname.startsWith('/translations/')){
+   assert.equal(request.cache,'no-cache');
+   requested.push(url.pathname+url.search);
+  }
+  return new Response(stale&&url.pathname==='/translations/he.js'?'stale':built(url.pathname));
+ },{'wikiscroll-atlas-v196-abcdef012345':legacy,'wikiscroll-atlas-v197-0123456789ab':unreadable,'wikiscroll-atlas-v197':recent});
+ await assert.rejects(sw.install(),/he\.js\?v=\d+ does not match its digest/);
+ assert.equal(sw.ready,false);assert.equal(sw.cache.entries.size,0);
+ stale=false;requested.length=0;await sw.install();
+ assert.deepEqual(requested.sort(),dictionaries.filter(path=>/\/(de|he)\.js/.test(path)).sort());
+ assert.deepEqual(held(sw),['de','he']);
 });
 
 test('a stylesheet standing in for one from another release is used once and not kept',async()=>{

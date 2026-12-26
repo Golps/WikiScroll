@@ -1,4 +1,4 @@
-const CACHE='wikiscroll-atlas-v197';
+const CACHE='wikiscroll-atlas-v198';
 const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=26','/i18n.js?v=60','/features.js?v=81','/webmcp.js?v=3','/','/app.js?v=174','/atlas.js?v=63','/manifest.json',/* ASTRO_STYLES */];
 const DICTIONARIES=['/translations/es.js?v=25','/translations/fr.js?v=25','/translations/de.js?v=25','/translations/it.js?v=25','/translations/pt.js?v=25','/translations/ru.js?v=25','/translations/ja.js?v=25','/translations/zh.js?v=25','/translations/ar.js?v=25','/translations/hi.js?v=25','/translations/ko.js?v=25','/translations/nl.js?v=25','/translations/pl.js?v=25','/translations/he.js?v=25'];
 const DIGESTS={/* SHELL_DIGESTS */};
@@ -25,9 +25,8 @@ async function cacheStarterSets(sets){
     await Promise.all(wanted.map(set=>cache.add(`/data/starter/${set}-${String(Math.floor(Math.random()*index.sets[set])).padStart(3,'0')}.json`).catch(()=>{})));
   }catch{}
 }
-// Offline, a reader needs only the interface languages they use. The page's
-// starter sets name the current one, and the shards that earlier versions kept
-// name those used before, so an update carries them over.
+// The page's starter sets name the current interface language. Its dictionary
+// can be saved even if the starter pool is unavailable.
 const dictionaryFor=lang=>DICTIONARIES.find(url=>url.startsWith(`/translations/${lang}.js`));
 const shellRequest=url=>new Request(url,{cache:'no-cache',integrity:DIGESTS[url]||''});
 async function cacheDictionaries(sets){
@@ -38,13 +37,22 @@ async function cacheDictionaries(sets){
 }
 async function usedDictionaries(){
   const used=new Set();
-  try{
-    for(const name of await caches.keys())if(name.startsWith('wikiscroll-'))for(const key of await (await caches.open(name)).keys()){
-      const url=dictionaryFor(new URL(key.url).pathname.match(/^\/data\/starter\/wiki-([a-z]{2,3})-/)?.[1]);
-      if(url)used.add(url);
+  for(const name of await caches.keys().catch(()=>[])){
+    if(name===CACHE||!name.startsWith('wikiscroll-'))continue;
+    // Before v197 every shell included all dictionaries. Only its wiki
+    // shards tell us which languages the reader used. Later shells can
+    // carry a dictionary through several updates without a single shard.
+    const selective=Number(name.match(/^wikiscroll-atlas-v(\d+)(?:-|$)/)?.[1])>=197;
+    const keys=await caches.open(name).then(cache=>cache.keys()).catch(()=>[]);
+    for(const key of keys){
+      const {origin,pathname}=new URL(key.url);
+      if(origin!==self.location.origin)continue;
+      const lang=pathname.match(/^\/data\/starter\/wiki-([a-z]{2,3})-[1-5]-\d{3}\.json$/)?.[1]
+        ||(selective&&pathname.match(/^\/translations\/([a-z]{2,3})\.js$/)?.[1]);
+      if(lang)used.add(lang);
     }
-  }catch{}
-  return [...used];
+  }
+  return [...used].map(dictionaryFor).filter(Boolean);
 }
 self.addEventListener('message',event=>{
   if(event.data?.type==='starter-sets'&&Array.isArray(event.data.sets))event.waitUntil?.(Promise.all([cacheStarterSets(event.data.sets),cacheDictionaries(event.data.sets)]));

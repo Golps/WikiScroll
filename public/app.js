@@ -1641,10 +1641,10 @@ function fillQueue() {
           if(!added&&lastWorkerTopic&&mixingWorkerTopics())continue;
         }
         if(gen!==fillGeneration)return;
-        // Filtered travel is served by WikiScroll's own /api/travel, so a pause
-        // after Wikimedia rate-limited the browser's direct calls doesn't apply.
+        // Filtered travel can still use indexed guides during a cooldown.
+        // travelPage checks the Worker's deadline before any live request.
         const ownServer=curMode==='how'&&!useWorker;
-        if(!added&&!topical&&!pendingWorkerBatch&&Date.now()>=workerCooldownUntil&&(ownServer||budget.remaining>0&&Date.now()>=apiCooldownUntil))added=acceptSupply(await direct(),gen,!topical&&!(ownServer&&travelFilters.place));
+        if(!added&&!topical&&!pendingWorkerBatch&&(ownServer||budget.remaining>0&&Date.now()>=workerCooldownUntil&&Date.now()>=apiCooldownUntil))added=acceptSupply(await direct(),gen,!topical&&!(ownServer&&travelFilters.place));
         if(gen!==fillGeneration)return;
         // Render each successful batch immediately, not after a chain of API calls.
         ensureFeedAhead();
@@ -1709,8 +1709,15 @@ function ensureFeedAhead(limit=Infinity) {
 // the reader chooses to continue, the card goes away when new guides arrive.
 function syncTravelEnd() {
   if(libraryExhausted&&!queue.length&&articles.length)showLibraryEnd();
-  const ended=curMode==='how'&&(travelFilters.place||travelFilters.style)&&travelExhausted&&!queue.length&&!supplyTask&&articles.length;
+  const ended=curMode==='how'&&(travelFilters.place||travelFilters.style)&&travelExhausted&&!queue.length&&!supplyTask;
   if(!ended&&!travelContinuing)return;
+  if(ended&&!articles.length){
+    // Boot handles the initial empty result. A later retry must replace only
+    // the waiting card, never a shared article's separate recovery actions.
+    const waiting=document.querySelector('#feed .feed-error');
+    if(!waiting)return;
+    waiting.remove();
+  }
   const end=document.querySelector('#feed .travel-end');
   if(travelContinuing&&end?.nextElementSibling?.matches('.card[data-id]')){end.remove();travelContinuing=false;return;}
   if(ended&&(!end||travelContinuing)){travelContinuing=false;showTravelEnd();}
@@ -1843,12 +1850,14 @@ async function resolveDeepLink(params, gen) {
     if (gen !== fillGeneration) return null;
     if (typeof p?.title === 'string' && p.title.trim() && (!p.fullurl || matches(p.fullurl))) {
       let body = stripHtml(p.extract || '').trim();
-      if (guide && body.length < 30) {
+      // Short CJK guide introductions are also valid in the travel feed.
+      const readable = text => text.length >= (guide && LEAD_CJK.test(text) ? 20 : 30);
+      if (guide && !readable(body)) {
         const full = await sharedPage(domain, pageid, 'prop=extracts&explaintext=1&exsectionformat=wiki&exchars=1200', 6000);
         if (gen !== fillGeneration) return null;
         body = leadFromText(full?.extract);
       }
-      if (body.length >= 30) {
+      if (readable(body)) {
         const desc = typeof p.description === 'string' ? stripHtml(p.description).slice(0,160) : '';
         const url = p.fullurl || `https://${domain}/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`;
         return {article:{id:aid, src, title:p.title, body, img:p.thumbnail?.source || '', url, ...(desc ? {desc} : {})}};
@@ -2187,7 +2196,7 @@ function showError() {
   if (!offline && isHow && travelExhausted && (travelFilters.place || travelFilters.style)) { showTravelEnd(); return; }
   const title=offline?'Nothing loaded':isHow?'Waiting for Wikivoyage':'Waiting for Wikipedia';
   const msg=offline?"You're offline. Reconnect and try again. Your saved articles are still available.":'We’ll retry automatically.';
-  const card = document.createElement('div'); card.className='card'+(offline?'':' feed-waiting');
+  const card = document.createElement('div'); card.className='card feed-error'+(offline?'':' feed-waiting');
   card.innerHTML = `<div class="err"><div class="err-ico">${uiIcon(offline?'offline':(isHow?'map':'sources'))}</div><div class="err-ttl">${title}</div><div class="err-msg">${msg}</div><button class="err-btn">Try again</button>${offline?'':'<p class="feed-waiting-saved">Your saved articles are still available.</p>'}</div>`;
   card.querySelector('.err-btn').addEventListener('click', resetFeed);
   document.getElementById('feed').appendChild(card);

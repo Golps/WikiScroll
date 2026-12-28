@@ -31,16 +31,21 @@ const travelFromLibrary=async generation=>(await fetchLibraryTravel(generation))
 async function fetchFilteredTravel(){
  const generation=fillGeneration,lang=voyageLang();
  if(travelExhausted)return [];
- if(libraryTravel.key)return travelFromLibrary(generation);
- if(travelFilters.style){const cards=await fetchLibraryTravel(generation);if(cards||generation!==fillGeneration)return cards||[];}
  const place=String(travelFilters.place||'').trim().slice(0,80),style=travelFilters.style||'';
+ // Indexed places have independent cursors. A style shard can fail after
+ // setting the key, so keep following any live page or retry it handed off to.
+ if(place&&libraryTravel.key)return travelFromLibrary(generation);
+ if(style&&(place||!travelOffset&&!travelRetries)){
+  const cards=await fetchLibraryTravel(generation);
+  if(cards||generation!==fillGeneration)return cards||[];
+ }
  // A page of results can hold no guides about the place while later pages do,
  // so look a little further before leaving it to the next refill.
  for(let page=0;page<3&&!travelExhausted&&generation===fillGeneration;page++){
   const {data,invalid,fallback}=await travelPage(generation,lang,place,style,travelOffset);
   if(generation!==fillGeneration)return [];
   if(invalid){travelInvalid=true;travelExhausted=true;return [];}
-  if(!data)return fallback?travelFromLibrary(generation):[];
+  if(!data)return fallback&&place?travelFromLibrary(generation):[];
   if(data.ambiguous)return ambiguousTravel(data.ambiguous);
   // An incomplete page (some guides' text was late, or more guides need their
   // opening text than one answer may read: 8, worker/extracts.js) is asked for

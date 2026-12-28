@@ -102,7 +102,9 @@ const IMAGE = /\.(jpe?g|png|gif|svg|webp)$/i;
 const BAD_TITLE = /^(list of|lists of|index of|outline of|timeline of|glossary of|comparison of)\b/i;
 const strip = s => String(s ?? '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 const shuffle = (values, random) => { const a = [...values]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const fromTitle = title => String(title).replace(/_/g, ' ');
+// Joining the parts keeps multiword titles flat in V8. The category tree
+// holds millions of these strings until the topic walk finishes.
+const fromTitle = title => String(title).split('_').join(' ');
 const inBand = (views, [low, high]) => views !== null && views >= low && views <= high;
 
 // Trims at a sentence end where possible, like the live introductions.
@@ -248,13 +250,16 @@ export function trustedUploads(uploads, filePages) {
 // Category page titles for the edges' children, article titles for the photo
 // requests, and the files uploaded to this wiki itself rather than Commons.
 export async function readPages(lines, {edges, photoTalk}) {
-  const wanted = new Set();
-  for (let i = 0; i < edges.length; i += 2) wanted.add(edges[i]);
+  // A category can have many parents. Resolve and normalize its title once
+  // per page ID, leaving missing pages undefined so their edges are skipped.
   const categories = new Map(), photoTitles = new Set(), localFiles = new Set();
+  for (let i = 0; i < edges.length; i += 2) categories.set(edges[i], undefined);
   const columns = await readTable(lines, (row, c) => {
     const id = row[c.page_id], ns = row[c.page_namespace];
-    if (ns === 14 && wanted.has(id)) categories.set(id, row[c.page_title]);
-    else if (ns === 1 && photoTalk.has(id)) photoTitles.add(fromTitle(row[c.page_title]));
+    if (ns === 14 && categories.has(id)) {
+      const title = row[c.page_title];
+      categories.set(id, title === undefined ? undefined : fromTitle(title));
+    } else if (ns === 1 && photoTalk.has(id)) photoTitles.add(fromTitle(row[c.page_title]));
     else if (ns === 6) localFiles.add(row[c.page_title]);
   });
   need(columns, 'page_id', 'page_namespace', 'page_title');
@@ -263,7 +268,7 @@ export async function readPages(lines, {edges, photoTalk}) {
     const child = categories.get(edges[i]);
     if (child === undefined) continue;
     const parent = fromTitle(edges[i + 1]), list = children.get(parent);
-    if (list) list.push(fromTitle(child)); else children.set(parent, [fromTitle(child)]);
+    if (list) list.push(child); else children.set(parent, [child]);
   }
   return {children, photoTitles, localFiles};
 }

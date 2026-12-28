@@ -60,6 +60,22 @@ test('the category tree and photo requests are read on both categorylinks schema
  assert.deepEqual(emptied.edges,[100,'Lakes',101,'Landforms'],'an emptied cl_to next to cl_target_id reads the targets');assert.deepEqual([...emptied.photoTalk],[200]);
 });
 
+test('shared categories keep every parent and edge order while missing pages are skipped',async()=>{
+ const pages=table('page',['page_id','page_namespace','page_title'],[
+  [10,14,'ערים_בישראל'],[11,14,'São__Paulo'],[12,14,'Unused'],[13,0,'Article'],[14,1,'Talk_page'],[15,6,'Local_File.jpg'],
+ ]);
+ const edges=[11,'Cities_by_country',99,'Missing',10,'Cities_by_country',13,'Articles',
+  10,'World_regions',14,'Talk',15,'Files',11,'Cities by country'];
+ const {children,photoTitles,localFiles}=await readPages(pages,{edges,photoTalk:new Set([14])});
+ assert.deepEqual([...children],[
+  ['Cities by country',['São  Paulo','ערים בישראל','São  Paulo']],
+  ['World regions',['ערים בישראל']],
+ ]);
+ assert.deepEqual([...photoTitles],['Talk page']);
+ assert.deepEqual([...localFiles],['Local_File.jpg']);
+ assert.deepEqual(topicCategories(children,{geo:['Cities by country'],history:['World regions']}).get('ערים בישראל'),[['geo',1],['history',1]]);
+});
+
 test('topics reach categories up to three levels below their roots, at the shortest distance',()=>{
  const children=new Map([['Islands',['Islands by country']],['Islands by country',['Islands of Greece','Islands']],['Islands of Greece',['Cyclades']],['Cyclades',['Too deep']]]);
  const reach=topicCategories(children,{geo:['Islands'],history:['Cyclades']});

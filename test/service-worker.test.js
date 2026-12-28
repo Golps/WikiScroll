@@ -284,7 +284,7 @@ test('article images are cached as CORS copies, not opaque responses that inflat
 test('starter pool shards refresh from the network and fall back to any cached shard of the same set offline',async()=>{
  let offline=false;const cache=cacheStore();
  await cache.put('/data/starter/wiki-en-4-002.json',Response.json([{id:'w42'}]));
- const sw=harness({cache,fetcher:async request=>{if(offline)throw TypeError('offline');return Response.json([{id:'w1',url:keyOf(request)}]);}});
+ const sw=harness({cache,fetcher:async request=>{if(offline)throw TypeError('offline');return Response.json([{id:'w1',src:'wiki',url:keyOf(request)}]);}});
  let result=await sw.request('/data/starter/wiki-en-4-000.json',{navigate:false});await result.done();
  assert.equal((await result.response.json())[0].id,'w1','online reads the current pool');
  offline=true;
@@ -299,7 +299,7 @@ test('install keeps the starter index, and the page’s language sets each get o
  const cache=cacheStore(),handlers=new Map(),fetched=[];
  const scope={URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async()=>cache,keys:async()=>[]},
   self:{location:new URL(origin),addEventListener:(name,handler)=>handlers.set(name,handler),skipWaiting:()=>{}},
-  fetch:async request=>{const path=new URL(typeof request==='string'?request:request.url,origin).pathname;fetched.push(path);return path==='/data/starter/index.json'?Response.json({v:1,sets:{'wiki-en-1':3,'wiki-de-1':2,'wiki-de-2':0,'how-de':2,'how-en':2}}):Response.json([]);}};
+  fetch:async request=>{const path=new URL(typeof request==='string'?request:request.url,origin).pathname;fetched.push(path);return path==='/data/starter/index.json'?Response.json({v:1,sets:{'wiki-en-1':3,'wiki-de-1':2,'wiki-de-2':0,'how-de':2,'how-en':2}}):Response.json(path.includes('/how-')?[{id:'v7',src:'how'}]:[{id:'w4',src:'wiki'}]);}};
  cache.addAll=async()=>{};cache.add=async request=>{const r=await scope.fetch(request);await cache.put(request,r);};
  vm.runInNewContext(code,scope,{filename:'sw.js'});
  let work;handlers.get('install')({waitUntil:p=>{work=p;}});await work;
@@ -326,4 +326,62 @@ test('a server failure on a page opens the saved copy; without one the server an
  const cache=cacheStore();await cache.put('/',new Response('Saved reader'));
  const sw=harness({cache,fetcher:async()=>new Response('Not found',{status:404})});
  const missing=await sw.request('/');assert.equal(missing.response.status,404,'other answers pass through');await missing.done();
+});
+
+test('a cached starter still opens offline after consecutive shell updates without a reader visit',async()=>{
+ const index='/data/starter/index.json',shard='/data/starter/wiki-de-3-000.json';
+ const cards=[{id:'w71',src:'wiki',title:'Beispiel',body:'Eine kurze Einführung in dieses Thema.',url:'https://de.wikipedia.org/wiki/Beispiel'}];
+ let unavailable=false;
+ const server=async request=>{
+  const path=new URL(keyOf(request)).pathname;
+  if(!path.startsWith('/data/starter/'))return new Response(built(path));
+  if(unavailable)return new Response(null,{status:503});
+  if(path===index)return Response.json({v:1,sets:{'wiki-de-3':1}});
+  return path===shard?Response.json(cards):new Response(null,{status:404});
+ };
+ const first=installer(server);await first.install();
+ await first.message({type:'starter-sets',sets:['wiki-de-3']});
+ assert.ok(await first.cache.match(shard));
+ // Only About is open. No reader sends starter-sets to the new workers.
+ const next=installer(server,{'wikiscroll-atlas-v197-0123456789ab':first.cache});await next.install();
+ unavailable=true;
+ const last=installer(server,{'wikiscroll-atlas-v198-abcdef012345':next.cache});await last.install();
+ for(const worker of [next,last]){
+  assert.ok(worker.ready);
+  const offline=harness({cache:worker.cache,fetcher:async()=>{throw TypeError('offline');}});
+  const read=async path=>(await offline.request(path,{navigate:false})).response;
+  assert.equal((await (await read(index)).json()).sets['wiki-de-3'],1);
+  const copy=await read(shard);assert.equal(copy.status,200);
+  assert.deepEqual(await copy.json(),cards);
+  assert.equal((await read('/data/starter/wiki-de-4-000.json')).status,503);
+ }
+});
+
+test('a shell update keeps one usable starter per current set and ignores bad or retired entries',async()=>{
+ const old=cacheStore(),prefix='/data/starter/',cards=[{id:'v7',src:'how'}];
+ for(const path of ['how-de-000.json','how-de-001.json','how-de-002.json','how-fr-000.json']){
+  await old.put(prefix+path,path==='how-de-002.json'?new Response('<html>'):Response.json(cards));
+ }
+ await old.put('https://other.test'+prefix+'how-he-000.json',Response.json(cards));
+ await old.put(prefix+'index.json',Response.json({v:1,sets:{'how-de':3,'how-fr':1}}));
+ const sw=installer(async request=>{
+  const path=new URL(keyOf(request)).pathname;
+  return path===prefix+'index.json'?Response.json({v:1,sets:{'how-de':2,'how-he':1}}):new Response(built(path));
+ },{'wikiscroll-atlas-v207-deadbeef':old});
+ await sw.install();
+ const kept=[...sw.cache.entries.keys()].filter(url=>url.includes(prefix)&&!url.endsWith('index.json'));
+ assert.equal(kept.length,1);
+ assert.match(kept[0],/\/how-de-00[01]\.json$/);
+ assert.deepEqual(await (await sw.cache.match(kept[0])).json(),cards);
+});
+
+test('a 200 HTML response cannot replace the offline starter index or cards',async()=>{
+ const cache=cacheStore(),index='/data/starter/index.json',shard='/data/starter/wiki-de-3-000.json';
+ const sw=harness({cache,fetcher:async()=>new Response('<html>Unavailable</html>')});
+ for(const [path,data] of [[index,{v:1,sets:{'wiki-de-3':1}}],[shard,[{id:'w1',src:'wiki'}]]]){
+  await cache.put(path,Response.json(data));
+  const result=await sw.request(path,{navigate:false});await result.done();
+  assert.deepEqual(await result.response.json(),data);
+  assert.deepEqual(await (await cache.match(path)).json(),data);
+ }
 });

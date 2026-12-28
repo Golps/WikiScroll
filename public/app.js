@@ -206,9 +206,10 @@ function loadPersistedState() {
   const wantLang = urlLang || settings.lang;
   if (wantLang && LANGS.some(l => l.c === wantLang)) curLang = wantLang;
   applyLangUI();
-  // As read, with defaults for anything not stored yet. The language is the
-  // stored one: a shared link's language is this visit's until a save.
-  settingsBase = {...settingsSnapshot(), lang: settings.lang};
+  // Defaults are unchanged preferences even before the first save. A shared
+  // link can override the stored language for this visit until the next save.
+  settingsBase = settingsSnapshot();
+  if (urlLang) settingsBase.lang = settings.lang;
   history = lsGet('ws_history') || [];
   // Popular and Known no longer use the daily chart; drop its old caches.
   try { Object.keys(localStorage).filter(k => k.startsWith('ws_topchart_')).forEach(k => localStorage.removeItem(k)); } catch {}
@@ -294,12 +295,14 @@ function saveTopics() {
   }
   if (lsSet('ws_topics', next)) topicsBase = mine;
 }
-function saveSettings() {
+// A deliberate selection can match this tab's display while another tab
+// has changed the stored value. Preserve other tabs' unrelated choices.
+function saveSettings(selectedKey) {
   const mine = settingsSnapshot();
   const stored = lsGet('ws_settings'), theirs = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
   const base = settingsBase || {}, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const next = {};
-  for (const key of Object.keys(mine)) next[key] = !same(mine[key], base[key]) || !Object.hasOwn(theirs, key) ? mine[key] : theirs[key];
+  for (const key of Object.keys(mine)) next[key] = key === selectedKey || !same(mine[key], base[key]) || !Object.hasOwn(theirs, key) ? mine[key] : theirs[key];
   if (lsSet('ws_settings', next)) settingsBase = mine;
 }
 function settingsSnapshot() {
@@ -2683,7 +2686,7 @@ function setLang(c) {
   loadToday();
   applyLangUI();
   syncActivityDisplay();
-  saveSettings();
+  saveSettings('lang');
   const url = new URL(location.href);
   if (url.searchParams.has('lang')) { url.searchParams.set('lang', c); window.history.replaceState(null, '', url); }
   if (changed) resetFeed();
@@ -2888,7 +2891,7 @@ function setTheme(val) {
 }
 function setDepth(val) {
   const level = parseInt(val) || 3, changed = level !== depthLevel;
-  depthLevel = level; saveSettings(); syncAllToggles(); toast(`Depth: ${DEPTH_LABELS[depthLevel]}`);
+  depthLevel = level; saveSettings('depth'); syncAllToggles(); toast(`Depth: ${DEPTH_LABELS[depthLevel]}`);
   if (changed) resetFeed();
 }
 

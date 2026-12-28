@@ -256,7 +256,7 @@ test('filtered travel sends the place as typed, skips empty pages and keeps the 
   const pages = [{articles: [], next: 30}, {articles: [], next: 60}, {articles: [{id: 'v1'}, {id: 'v2'}], next: null, suggestion: 'Japan'}];
   const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],
     workerCooldownUntil:0,fillBudget:null,supplyUnreachable:false,libraryTravel:{key:''},fetchLibraryTravel:async()=>null,feedSeen:new Set(),supplyControllers:new Set(),AbortController,Date,setTimeout:(fn,ms)=>ms===800?fn():1,clearTimeout(){},retryAfterMillis:()=>5000,
-    fillGeneration: 1, travelFilters: {place: 'Japan, Tuscany', style: 'coast'}, travelOffset: 0, travelExhausted: false, travelSuggestion: '',
+    fillGeneration: 1, travelFilters: {place: 'Japan, Tuscany', style: 'coast'}, travelOffset: 0, travelRetries: 0, travelExhausted: false, travelSuggestion: '',
     articles: [{id: 'v2'}], queue: [], voyageLang: () => 'en', URLSearchParams, AbortSignal: {timeout: () => undefined},
     fetch: async url => { requests.push(new URL(url, 'https://wikiscroll.com').searchParams); return {ok: true, json: async () => pages.shift()}; },
   });

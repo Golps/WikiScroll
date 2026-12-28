@@ -28,3 +28,26 @@ test('large guide sets use at most 50 candidate files in one request',async()=>{
  const ps=Array.from({length:100},(_,i)=>page('Guide'+i,[`File:Image-bounded-${i} banner.jpg`,`File:Image-bounded-${i}.jpg`]));let requests=0;
  await completeVoyageImages(ps,async url=>{requests++;assert.equal(new URL(url).searchParams.get('titles').split('|').length,50);return null;});assert.equal(requests,1);assert.ok(ps.every(p=>!p.voyageImagePending));
 });
+test('file namespace records from localized guides use the canonical Commons title and cache',async()=>{
+ const names=['Datei','Fichier','קובץ','ファイル','Файл','文件'];
+ const guide=ns=>({images:[
+  {ns:6,title:ns+':Flag of Dresden.png'}, {ns:6,title:ns+':Europe shared banner.jpg'},
+  {ns:6,title:ns+':Dresden skyline.jpg'}, {ns:6,title:ns+':Dresden banner.jpg'},
+  {ns:6,title:ns+':Dresden banner.jpg'},
+ ]});
+ const pages=names.map(guide),calls=[];
+ for(const p of pages)assert.deepEqual(voyageImageCandidates(p),['File:Dresden banner.jpg','File:Dresden skyline.jpg']);
+ const lookup=async url=>{const titles=new URL(url).searchParams.get('titles').split('|');calls.push(titles);return answer(titles);};
+ await completeVoyageImages(pages,lookup);
+ const repeat=guide('File');
+ await completeVoyageImages([repeat],lookup);
+ assert.deepEqual(calls,[['File:Dresden banner.jpg','File:Dresden skyline.jpg']]);
+ assert.ok([...pages,repeat].every(p=>p.thumbnail?.source===photo));
+});
+test('a noncanonical image title needs an explicit file namespace',()=>{
+ assert.deepEqual(voyageImageCandidates({images:[
+  {title:'Datei:Unverified.jpg'}, {ns:0,title:'Guide:Unrelated.jpg'},
+  {ns:6,title:'https://external.test/image.jpg'}, {ns:6,title:'No prefix.jpg'},
+  {ns:6,title:'Datei:Map of Dresden.png'},
+ ]}),[]);
+});

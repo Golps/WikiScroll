@@ -8,7 +8,10 @@ const genericBanner=/^File:(?:Africa|Asia|Europe|Oceania|North America|South Ame
 // A photo worth showing: not a flag, map, logo or default/continent banner.
 export const voyagePhoto=n=>typeof n==='string'&&n.length<=240&&/^File:/i.test(n)&&/\.(?:jpe?g|png|webp)$/i.test(n)&&!excluded.test(n.replaceAll('_',' '))&&!genericBanner.test(n.replaceAll('_',' '));
 export function voyageImageCandidates(page){
- const names=(page.images||[]).map(x=>x.title).filter(voyagePhoto);
+ // File namespace 6 has localized names on Wikivoyage (Datei, Fichier…).
+ // Use the canonical Commons prefix before filtering, deduplication and lookup.
+ const names=(page.images||[]).map(({ns,title})=>ns===6&&typeof title==='string'
+  ?title.replace(/^[\p{L}\p{M} _-]+:(?!\/)/u,'File:'):title).filter(voyagePhoto);
  return [...new Set(names)].sort((a,b)=>Number(/banner/i.test(b))-Number(/banner/i.test(a))).slice(0,2);
 }
 export async function completeVoyageImages(pages,fetchURL){

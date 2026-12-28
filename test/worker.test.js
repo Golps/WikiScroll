@@ -880,3 +880,41 @@ test('during a Wikimedia outage an uncached opening is answered from retained co
     assert.equal(body.code,'upstream_unavailable');
   },cache);
 });
+
+test('a long travel page keeps opening texts across retries on different Worker isolates',async()=>{
+  const cache=edgeCache(),asked=[],sizes=[];
+  let operations=0;
+  const edge={
+    async match(key){operations++;return cache.match(key);},
+    async put(key,response){operations++;return cache.put(key,response);},
+  };
+  const guides=Array.from({length:30},(_,i)=>page(i+1,{title:'Kyoto '+(i+1),extract:''}));
+  for(let visit=0;visit<4;visit++){
+    operations=0;
+    // Each retry gets a fresh module and the same edge cache. Reverse relevance
+    // to check that progress follows page IDs, not positions in the search.
+    await mocked(async url=>{
+      operations++;
+      const p=new URL(url).searchParams;
+      if(p.has('titles'))return data([]);
+      if(p.get('generator')==='search')return data(guides.map(g=>({...g,index:visit%2?31-g.pageid:g.pageid})));
+      const id=Number(p.get('pageids'));
+      asked.push(id);
+      return data([page(id,{extract:id===1?'== List ==':('Kyoto '+id+' is a historic town known for its gardens, shrines and traditional wooden buildings.')})]);
+    },async api=>{
+      const result=await api.fetch(new Request('https://wikiscroll.com/api/travel?place=Kyoto&lang=ja'),env,ctx);
+      assert.equal(result.status,200);
+      const body=await result.json();
+      sizes.push(body.articles.length);
+      if(visit<3)assert.equal(body.retry,0);
+      else {
+        assert.equal(body.retry,undefined);
+        assert.deepEqual(new Set(body.articles.map(a=>a.id)),new Set(guides.slice(1).map(g=>'v'+g.pageid)));
+      }
+    },edge);
+    assert.ok(operations<=48);
+  }
+  assert.deepEqual(sizes,[7,15,23,29]);
+  assert.equal(asked.length,30);
+  assert.equal(new Set(asked).size,30);
+});

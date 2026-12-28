@@ -244,20 +244,38 @@ const HOME_LINKS='</llms.txt>; rel="describedby"; type="text/markdown", </about/
 // Opening texts already read for guides without an introduction (extracts.js
 // completeLeadFallback): kept in this isolate and in the edge cache for a day,
 // so a retried travel page makes progress. All fetches and cache operations
-// share runtime.js's 48-operation ceiling, so stored texts are checked in a
-// small window that leaves room for geographic ancestry and opening-text retries.
+// share runtime.js's 48-operation ceiling. Read short lists by guide and
+// longer lists as one record, leaving room for ancestry and text retries.
 const LEAD_LOOKUPS=12,leads=new Map();
 function leadStore(lang,ctx,work){
   const cache=work.cache,key=id=>new Request(`https://wikiscroll.com/__lead/v1/${lang}/${id}`);
+  let group,changed=false;
   const remember=(id,text)=>{if(leads.size>=4000)leads.delete(leads.keys().next().value);leads.set(lang+'|'+id,text);};
   return {
     async lookup(ids){
       const found=new Map(),rest=[];
       for(const id of ids){const k=lang+'|'+id;if(leads.has(k))found.set(id,leads.get(k));else rest.push(id);}
-      await Promise.all(rest.slice(0,LEAD_LOOKUPS).map(async id=>{try{const hit=await cache?.match(key(id));if(hit){const text=await hit.text();found.set(id,text);remember(id,text);}}catch{}}));
+      // Long pages can outgrow the lookup window plus eight new texts.
+      // Share their progress in one record, even when the retry reaches
+      // another isolate. Keep empty answers, but never cache a failed read.
+      if(!rest.length)return found;
+      if(cache&&ids.length>LEAD_LOOKUPS){
+        group={key:key('page/'+[...ids].sort((a,b)=>a-b).join(',')),texts:found};
+        try{
+          const hit=await cache.match(group.key);
+          if(hit)for(const [id,text] of await hit.json())if(rest.includes(id)&&typeof text==='string'){found.set(id,text);remember(id,text);}
+        }catch{}
+        return found;
+      }
+      await Promise.all(rest.map(async id=>{try{const hit=await cache?.match(key(id));if(hit){const text=await hit.text();found.set(id,text);remember(id,text);}}catch{}}));
       return found;
     },
-    save(id,text){remember(id,text);if(cache)ctx.waitUntil(cache.put(key(id),new Response(text,{headers:{'Content-Type':'text/plain;charset=utf-8','Cache-Control':'public, max-age=86400'}})).catch(()=>{}));},
+    save(id,text){
+      remember(id,text);
+      if(group){group.texts.set(id,text);changed=true;return;}
+      if(cache)ctx.waitUntil(cache.put(key(id),new Response(text,{headers:{'Content-Type':'text/plain;charset=utf-8','Cache-Control':'public, max-age=86400'}})).catch(()=>{}));
+    },
+    flush(){if(changed)ctx.waitUntil(cache.put(group.key,Response.json([...group.texts],{headers:{'Cache-Control':'public, max-age=86400'}})).catch(()=>{}));},
   };
 }
 
@@ -329,7 +347,8 @@ async function handle(request,env,ctx,work) {
         // before come from leadStore, at most FALLBACK_MAX more are read now, and
         // the rest leave the page unfinished, so the browser's retry reads them.
         supply.hydrate(found,lang,'how');
-        const texts=completeExtracts(found,ids=>upstream(apiURL(lang,'how',extractParams(ids)))).then(()=>completeLeadFallback(found,id=>upstream(apiURL(lang,'how',fullTextParams(id))),FALLBACK_MAX,leadStore(lang,ctx,work))).then(()=>supply.remember(found,lang,'how'));
+        const openings=leadStore(lang,ctx,work);
+        const texts=completeExtracts(found,ids=>upstream(apiURL(lang,'how',extractParams(ids)))).then(()=>completeLeadFallback(found,id=>upstream(apiURL(lang,'how',fullTextParams(id))),FALLBACK_MAX,openings)).then(()=>{openings.flush();supply.remember(found,lang,'how');});
         work.keep(texts);
         const pictures=completeVoyageImages(found,upstream);work.keep(pictures);
         const preparation=Promise.all([texts,identityTask,pictures]);work.keep(preparation);

@@ -40,6 +40,7 @@ import {vitalTitles} from '../worker/vital.js';
 import {isDisambiguation, isPhrasebook, isTravelTopic, PHRASEBOOK_CATEGORY, fold, TRAVEL_STYLES} from '../worker/travel.js';
 import {tripStyles, placeFacts} from './trip-styles.mjs';
 import {articleText} from './article-text.mjs';
+import {libraryMetrics, reportMetrics} from './library-metrics.mjs';
 import {imageURL} from '../worker/supply.js';
 import {voyagePhoto} from '../worker/voyage-images.js';
 import {guideReadable, CJK} from '../worker/extracts.js';
@@ -714,10 +715,13 @@ const sqlLines = file => readline.createInterface({input: fs.createReadStream(fi
 const textLines = file => readline.createInterface({input: fs.createReadStream(file), crlfDelay: Infinity});
 const log = message => console.error(new Date().toISOString().slice(11, 19) + ' ' + message);
 if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file:').href) {
+  const outDir = option('out') || 'library', build = option('build');
+  const validBuild = /^\d{8}(-\d+)?$/.test(build || '');
+  const metrics = libraryMetrics(LANG, validBuild ? build : 'invalid');
+  let completed;
   try {
-    const outDir = option('out') || 'library', build = option('build');
     for (const name of ['page-props', 'page', 'categorylinks']) if (!option(name)) throw Error(`Missing --${name}.`);
-    if (!/^\d{8}(-\d+)?$/.test(build || '')) throw Error('Use --build YYYYMMDD, or YYYYMMDD-N for a rebuild.');
+    if (!validBuild) throw Error('Use --build YYYYMMDD, or YYYYMMDD-N for a rebuild.');
     const dailyTotal = await averageDailyViews();
     if (!dailyTotal) throw Error(`${LANG} Wikipedia pageview totals are unavailable, keeping the current library.`);
     let [level3, level4] = await vitalLists();
@@ -730,17 +734,20 @@ if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file:').hre
     }
     const topicRoots = await localRoots(LANG);
     if (!topicRoots) throw Error('Topic root categories are unavailable, keeping the current library.');
+    metrics.begin('pageProperties');
     log('Reading page properties');
     const props = await readPageProps(sqlLines(option('page-props')));
     // page_image holds only non-free lead images; free ones are page_image_free.
     const leadImages = props.free.size + props.any.size;
     log(`Page properties: ${props.free.size} free and ${props.any.size} other lead images, ${props.desc.size} descriptions, ${props.disambiguation.size} disambiguation pages`);
     if (leadImages < MIN_LEAD_IMAGES) throw Error(`Only ${leadImages} lead images in page_props: the table was misread, keeping the current library.`);
+    metrics.begin('categoryLinks');
     log('Reading the category tree');
     const targets = option('linktarget') ? await readLinkTargets(sqlLines(option('linktarget'))) : null;
     const links = await readCategoryLinks(sqlLines(option('categorylinks')), targets);
     log(`Category targets: ${targets ? targets.size : 'none (cl_to)'}; subcategory edges: ${links.edges.length / 2}; photo-request talk pages: ${links.photoTalk.size}`);
     targets?.clear();
+    metrics.begin('categoryTree');
     const {children, photoTitles, localFiles} = await readPages(sqlLines(option('page')), links);
     // The image table names real uploads; File: pages are the fallback.
     const read = option('images') ? await readLocalFiles(sqlLines(option('images'))) : null, uploads = trustedUploads(read, localFiles);
@@ -754,8 +761,9 @@ if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file:').hre
     children.clear();
     if (reach.size < MIN_TOPIC_CATEGORIES) throw Error(`Only ${reach.size} topic categories: the category tree was misread, keeping the current library.`);
     if (!photoTitles.size) log('Warning: no talk-page photo requests found; the Photos Help sets will be empty.');
-    // Opened only when read: a reader opened now would drop its lines while the articles stream in.
     const voyageFile = option('voyage');
+    if (voyageFile) metrics.begin('travel');
+    // Opened only when read: a reader opened now would drop its lines while the articles stream in.
     const voyage = voyageFile ? {get lines() { return textLines(voyageFile); }, props: option('voyage-props') ? await readPageProps(sqlLines(option('voyage-props'))) : emptyProps()} : null;
     if (voyage) {
       log('Finding travel guides without a photo');
@@ -765,9 +773,11 @@ if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file:').hre
       voyage.facts = (await placeFacts(await voyageItems(voyage), {cacheFile: option('place-facts'), userAgent: UA, log})).facts;
     }
     const tmpDir = await fsp.mkdtemp(path.join(option('tmp') || outDir, '.buckets-'));
+    metrics.begin('articlesAndPacking');
     log('Reading articles');
     const result = await buildLibrary({lines: readline.createInterface({input: process.stdin, crlfDelay: Infinity}), props, dailyTotal, levels: vitalLevels(level3, level4),
       reach, photoTitles, voyage, outDir, tmpDir, build, source: {cirrus: build.slice(0, 8)}});
+    metrics.begin('checks');
     await fsp.rm(tmpDir, {recursive: true, force: true});
     const images = await checkImages(outDir, result.manifest);
     const per = test => SETS.filter(test).reduce((sum, s) => sum + result.manifest.sets[s], 0), starts = prefix => s => s.startsWith(prefix);
@@ -781,5 +791,7 @@ if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file:').hre
     // answered must almost all load, or a systematic link bug stops the upload.
     const answered = images.checked - (images.statuses[429] || 0) - (images.statuses.error || 0), broken = answered - images.ok;
     if (answered >= 20 && broken > answered * MAX_BROKEN_IMAGES) throw Error(`${broken} of ${answered} sampled image links are broken, keeping the current library.`);
+    completed = result;
   } catch (error) { console.error(error.message); process.exitCode = 1; }
+  finally { reportMetrics(metrics.finish(completed)); }
 }

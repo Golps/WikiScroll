@@ -199,23 +199,22 @@ function saveImportedCollection(data) {
  const ids=[],nextLiked=new Map(liked),added=[];
  for(const a of data.items){
   const key=a.lang==='en'?a.id:a.lang+':'+a.id;ids.push(key);
-  if(!nextLiked.has(key)){
+  if(!isLocalSave(nextLiked.get(key))){
    const {lang,...item}=a,saved={...item,id:key,src:a.id[0]==='v'?'how':'wiki',img:a.img||'',url:`https://${lang}.${a.id[0]==='v'?'wikivoyage':'wikipedia'}.org/?curid=${a.id.slice(1)}`};
    nextLiked.set(key,saved);added.push(saved);
   }
  }
- const previous=[...liked.values()];
  if(!saveLiked(nextLiked))return collectionSaveFailed();
  const col={name,ids};
- if(saveCollections([...collections,col])===false){
-  // Restore the previous article snapshot if the second write fails. If the
-  // browser also refuses that rollback, keep the UI honest about the articles
-  // already stored, but never claim that the collection was saved.
-  if(!saveLiked(new Map(previous.map(a=>[a.id,a])))){liked=nextLiked;added.forEach(a=>IDB.put(a));updateBadge();renderLikedList();}
-  return collectionSaveFailed();
- }
- liked=nextLiked;collections.push(col);added.forEach(a=>IDB.put(a));
- updateBadge();activeCollection=collections.length-1;renderLikedList();
+ const saved=saveCollections([...collections,col]);
+ // Until we adopt nextLiked, saveLiked() can restore the previous snapshot.
+ // If rollback also fails, reflect the articles that did reach storage.
+ if(!saved&&saveLiked())return collectionSaveFailed();
+ liked=nextLiked;
+ if(saved){collections.push(col);activeCollection=collections.length-1;}
+ added.forEach(a=>{clearRemoval(a.id);IDB.put(a);});
+ updateBadge();syncSavedButtons();renderLikedList();
+ if(!saved)return collectionSaveFailed();
  toast('Collection saved');return true;
 }
 const importCode=new URL(location.href).searchParams.get('importCollection');

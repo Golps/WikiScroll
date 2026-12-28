@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const features = fs.readFileSync(new URL('../public/features.js', import.meta.url), 'utf8');
 const webmcp = fs.readFileSync(new URL('../public/webmcp.js', import.meta.url), 'utf8');
 const part = (from,to) => source.slice(source.indexOf(from), source.indexOf(to,source.indexOf(from)));
 const saveCode = part('const TRIP_STYLES=', 'let travelFilters =') + part('function lsGet(', '// ── HELPERS') + part('function toggleLike(', 'function updateBadge(');
 const page = {id:'w8', src:'wiki', title:'Example', url:'https://en.wikipedia.org/wiki/Example'};
+const other = {...page, id:'w9', title:'Other', url:'https://en.wikipedia.org/wiki/Other'};
 
 function device() {
   const local = new Map(), db = new Map(), writes = [];
@@ -45,7 +47,7 @@ function device() {
     queueMicrotask(() => request.onsuccess({target:request}));
     return request;
   }};
-  async function open() {
+  async function open(beforeHydration) {
     const messages = [], buttons = new Map(), tools = new Map();
     const context = vm.createContext({
       URL, URLSearchParams, AbortController, localStorage, indexedDB, window:{location:{search:''}},
@@ -55,11 +57,16 @@ function device() {
       toast: msg => messages.push(msg), HELP_MODES:['off'], HELP_TYPE_IDS:[],
       READING_TEXT_SIZES:['standard'], curLang:'en', applyLangUI(){}, applyTheme(){}, applyReadingPreferences(){}, syncAllToggles(){},
       document:{getElementById(id) {
-        if (!buttons.has(id)) buttons.set(id,{innerHTML:'Save'});
+        if (!buttons.has(id)) {
+          const button = {className:'act', innerHTML:'<span>Save</span>'};
+          button.classList = {contains: name => button.className.split(' ').includes(name)};
+          buttons.set(id,button);
+        }
         return buttons.get(id);
       }},
     });
     vm.runInContext(saveCode + '\nloadPersistedState();\n' + webmcp,context);
+    beforeHydration?.(context);
     await new Promise(resolve => setImmediate(resolve));
     return {context, messages, buttons, tools, saved:() => context.liked.has(page.id), toggle:() => context.toggleLike(page.id)};
   }
@@ -71,6 +78,25 @@ function device() {
   }
   return {open,finish,settings,local,db};
 }
+
+test('late IndexedDB recovery refreshes the open drawer and only the matching edition’s Save button', async()=>{
+  for (const lang of ['en','es']) {
+    const d = device();
+    d.db.set(page.id,page);
+    let renders = 0;
+    const h = await d.open(c => {
+      c.articles = [{...page,url:`https://${lang}.wikipedia.org/wiki/Example`}];
+      c.document.getElementById('lp').className = 'open';
+      c.renderLikedList = () => renders++;
+      assert.equal(c.document.getElementById('lb-w8').innerHTML,'<span>Save</span>');
+    });
+    const button = h.buttons.get('lb-w8');
+    assert.ok(h.saved());
+    assert.equal(button.classList.contains('liked'),lang === 'en');
+    assert.match(button.innerHTML,lang === 'en' ? /<span>Saved<\/span>/ : /<span>Save<\/span>/);
+    assert.equal(renders,1);
+  }
+});
 
 test('when the primary store is full, only a committed offline copy confirms a save',async()=>{
   const d = device(); d.settings.local = false;
@@ -92,6 +118,80 @@ test('when the primary store is full, only a committed offline copy confirms a s
   await d.finish(true);
   assert.equal(await removal,true);
   assert.equal((await d.open()).saved(),false);
+});
+
+test('after quota recovery, stale tabs cannot restore an IndexedDB-only deletion through unrelated saves', async()=>{
+  const d = device();
+  d.settings.local = false;
+  const writer = await d.open(), save = writer.toggle();
+  await d.finish(true);
+  assert.equal(await save,true);
+  const reader = await d.open(), remover = await d.open();
+  assert.ok(reader.saved(), 'read from IndexedDB while the local store was still full');
+  const removal = remover.context.removeLike(page.id);
+  await d.finish(true);
+  assert.equal(await removal,true);
+  assert.equal(d.db.size,0);
+  assert.equal(d.local.has('ws_liked'),false,'no local change to signal the deletion');
+
+  d.settings.local = true;
+  assert.equal(writer.context.saveArticle(other),true,'ordinary saves remain synchronous');
+  await d.finish(true);
+  assert.equal(reader.context.saveArticle({...other,id:'w10'}),true);
+  await d.finish(true);
+  assert.deepEqual(JSON.parse(d.local.get('ws_liked')).map(a=>a.id),['w9','w10']);
+  assert.equal((await d.open()).saved(),false);
+});
+
+test('a pending IndexedDB fallback cannot demote a newer local save from another tab', async()=>{
+  const d = device(), tab = await d.open();
+  d.settings.local = false;
+  const pending = tab.toggle();
+  d.settings.local = true;
+  d.local.set('ws_liked',JSON.stringify([{...page,title:'New copy'}]));
+  tab.context.refreshSavedState();
+  await d.finish(true);
+  assert.equal(await pending,true);
+  assert.equal(tab.context.saveArticle(other),true);
+  await d.finish(true);
+  assert.deepEqual(JSON.parse(d.local.get('ws_liked')).map(a=>a.title),['New copy','Other']);
+});
+
+test('unblocking storage keeps local saves and recovers genuine IndexedDB-only saves on reload', async()=>{
+  const d = device();
+  d.local.set('ws_liked',JSON.stringify([other]));
+  d.db.set(page.id,page);
+  d.settings.blocked = true;
+  const tab = await d.open();
+  assert.ok(tab.saved());
+  d.settings.blocked = false;
+  assert.equal(tab.context.saveArticle({...other,id:'w10'}),true);
+  await d.finish(true);
+  assert.deepEqual(JSON.parse(d.local.get('ws_liked')).map(a=>a.id),['w9','w10']);
+  const reloaded = await d.open();
+  assert.deepEqual([...reloaded.context.liked.keys()].sort(),['w10','w8','w9']);
+  assert.ok(JSON.parse(d.local.get('ws_liked')).some(a=>a.id === page.id));
+});
+
+test('explicit saves and collection imports can restore an IndexedDB-only article another tab removed', async()=>{
+  for (const action of ['save','import']) {
+    const d = device();
+    d.db.set(page.id,page);
+    d.settings.local = false;
+    const tab = await d.open();
+    d.db.delete(page.id);
+    d.settings.local = true;
+    if (action === 'import') {
+      vm.runInContext(features.slice(features.indexOf('function saveImportedCollection('),features.indexOf('const importCode=')),tab.context);
+      assert.equal(tab.context.saveImportedCollection({name:'Shared',items:[{id:page.id,lang:'en',title:page.title,body:'Example'}]}),true);
+      assert.deepEqual(JSON.parse(d.local.get('ws_collections')),[{name:'Shared',ids:[page.id]}]);
+    } else {
+      assert.equal(tab.context.saveArticle(page),true);
+    }
+    assert.deepEqual(JSON.parse(d.local.get('ws_liked')).map(a=>a.id),[page.id]);
+    await d.finish(true);
+    assert.ok(d.db.has(page.id));
+  }
 });
 
 test('a failed local deletion retains the article and allows a retry',async()=>{

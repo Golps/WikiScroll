@@ -846,7 +846,7 @@ function mixedPlaces(live,place='Japan, Netherlands',index={}){
   const h=harness({librarySets:LIBRARY_SETS,places});
   h.change("curMode='how';travelFilters={style:'heritage',place:"+JSON.stringify(place)+"};");
   const features=fs.readFileSync(new URL('../public/features.js',import.meta.url),'utf8');
-  h.run("let travelInvalid=false, travelOffset=0;"+features.slice(features.indexOf('const travelFromLibrary='),features.indexOf('// When a travel filter runs out')));
+  h.run("let travelInvalid=false, travelOffset=0, travelRetries=0;"+features.slice(features.indexOf('const travelFromLibrary='),features.indexOf('// When a travel filter runs out')));
   const get=h.context.fetch;
   h.context.fetch=async(url,options)=>url.startsWith('/api/travel?')?live(new URL(url,'https://example.invalid').searchParams,options):get(url,options);
   h.next=async()=>{
@@ -1085,6 +1085,47 @@ test('a mixed travel refill waits for Retry-After before continuing the missing 
   await h.fire(120050);
   assert.deepEqual(queries,[['Netherlands','0']]);
   assert.deepEqual(h.state().articles,['v2','v20']);
+  assert.equal(h.run('travelExhausted'),true);
+});
+
+test('a recovered place index cannot interrupt a live style retry or next page',async()=>{
+  for(const failAgain of [false,true]){
+    const offsets=[],pages=[
+      Response.json({articles:[guide(51,'Tokyo')],retry:0,next:null}),
+      Response.json({articles:[guide(51,'Tokyo'),guide(52,'Nara')],next:30}),
+      failAgain?new Response(null,{status:502}):Response.json({articles:[guide(53,'Osaka')],next:null}),
+    ];
+    const h=travelFeed('Japan','heritage',params=>{offsets.push(params.get('offset'));return pages.shift();});
+    const fetch=h.context.fetch;
+    let reads=0;
+    h.context.fetch=(url,options)=>url.includes('/places/')&&++reads===1?new Response(null,{status:503}):fetch(url,options);
+    await h.run('fillQueue()');
+    assert.deepEqual(offsets,['0','0','30']);
+    assert.equal(reads,failAgain?2:1);
+    assert.deepEqual(h.state().articles,['v51','v52',failAgain?'v2':'v53']);
+    assert.equal(h.run('travelExhausted'),true);
+  }
+});
+
+test('a sparse live search keeps the remaining destination when the index recovers',async()=>{
+  const offsets=[],pages=[
+    {articles:[],next:'-.15'},
+    {articles:[],next:'-.30'},
+    {articles:[],next:'-.45'},
+    {articles:[guide(51,'Siena')],next:null},
+  ];
+  const h=travelFeed('Japan, Tuscany','heritage',params=>{offsets.push(params.get('offset'));return Response.json(pages.shift());});
+  const fetch=h.context.fetch;
+  let failed=false;
+  h.context.fetch=(url,options)=>{
+    if(url.includes('/places/')&&!failed){failed=true;return Promise.reject(new TypeError('offline'));}
+    return fetch(url,options);
+  };
+  await h.run('fillQueue()');
+  assert.equal(h.run('travelExhausted'),false);
+  await h.run('fillQueue()');
+  assert.deepEqual(offsets,['0','-.15','-.30','-.45']);
+  assert.deepEqual(h.state().articles,['v51']);
   assert.equal(h.run('travelExhausted'),true);
 });
 

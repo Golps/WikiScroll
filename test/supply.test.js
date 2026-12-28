@@ -269,6 +269,24 @@ test('an offline shared opening preserves the existing reserve in the reader’s
   assert.ok(h.run("restoreFeedReserve().every(a=>a.url.startsWith('https://es.wikipedia.org/'))"));
 });
 
+test('a shared article cannot reappear when the second Worker topic releases buffered cards',async()=>{
+  const h=harness();
+  h.run("curTopics=new Set(['science','history']);pendingDeepGeneration=fillGeneration;");
+  const supplyTopic=(topic,start)=>{
+    h.context.incoming=batch(6,start).map(a=>({...a,topic}));
+    h.run('acceptWorkerSupply(incoming,fillGeneration,incoming[0].topic);ensureFeedAhead();');
+  };
+  supplyTopic('science',1);
+  assert.deepEqual(h.state().queue,['w1','w2'],'the other four are still in the topic pool');
+  Object.assign(h.context,{toast(){},resolveDeepLink:async()=>({article:article(4),saved:true})});
+  h.run(source.slice(source.indexOf('async function openSharedArticle('),source.indexOf('async function sharedPage(')));
+  await h.run('openSharedArticle({},fillGeneration)');
+  supplyTopic('history',7);
+  assert.equal(h.state().articles[0],'w4');
+  assert.equal(shown(h).length,12);
+  assert.equal(new Set(shown(h)).size,12);
+});
+
 test('a delayed starter response cannot enter a switched feed or replace live cards',async()=>{
   for(const action of ['change','live']){
     const h=harness();let deliver;
@@ -343,6 +361,24 @@ test('connected without internet, an opening shows this device’s cards instead
   // An answer of any kind means the connection works, so the opening waits for its own draw.
   assert.deepEqual(await open(async()=>Response.json({articles:[]}),true),{cards:0,starter:0,errors:1,waits:0});
   assert.deepEqual(await open(async()=>Response.json({code:'batch_pending'},{status:503,headers:{'Retry-After':'2'}}),true),{cards:0,starter:0,errors:1,waits:0});
+});
+
+test('a pending Worker opening leaves the exact topic reserve available on the next offline visit',async()=>{
+  const h=harness();
+  h.change("curTopics.add('science');");
+  const saved=batch(20).map(a=>({...a,topic:'science'}));
+  h.add(saved);h.persist();h.change('');
+  const original=h.storage.get('ws_feed_reserves');
+  Object.assign(h.context,{crypto,location:{search:''},showError(){},
+    fetch:async()=>Response.json({code:'batch_pending'},{status:503,headers:{'Retry-After':'2'}})});
+  h.run(source.slice(source.indexOf('async function boot()'),source.indexOf('function resetFeed()'))+'fetchWorkerBatch=liveFetchWorkerBatch;');
+  await h.run('boot()');await h.fire(200);
+  assert.deepEqual(shown(h),[],'an online pause still waits for a fresh draw');
+  assert.equal(h.storage.get('ws_feed_reserves'),original,'do not clear or refresh the stored cards');
+  h.change('');h.context.navigator.onLine=false;
+  const opening=h.run('startStartupFallback(fillGeneration)');
+  await h.fire(0);await opening;
+  assert.deepEqual(shown(h),saved.map(a=>a.id));
 });
 
 // Every setting a reader can choose, during a reported Wikimedia outage.
@@ -906,6 +942,47 @@ function travelFeed(place,style,live){
   return h;
 }
 
+test('filtered travel restores only the exact reserve when connected without internet',async()=>{
+  const h=travelFeed('Japan','');
+  const saved=[guide(3,'Kyoto'),guide(4,'Osaka')];
+  h.add(saved);h.persist();h.change('');
+  h.context.location={search:''};
+  h.context.fetch=async()=>{throw new TypeError('Failed to fetch');};
+  h.run(source.slice(source.indexOf('async function boot()'),source.indexOf('function resetFeed()')));
+  const opening=h.run('boot()');await settle();await h.fire(0);await opening;
+  assert.deepEqual(shown(h),saved.map(a=>a.id));
+  assert.equal(h.cards.length,0,'no error or end card');
+  assert.equal(h.run('travelExhausted'),false);
+  h.context.fetch=async()=>Response.json({articles:[guide(5,'Nara')],next:null});
+  await h.run('fillQueue()');
+  assert.equal(h.run('supplyUnreachable'),false);
+  assert.deepEqual(shown(h),['v3','v4','v5']);
+});
+
+test('an authoritative empty travel index still takes priority over old guides after a live failure',async()=>{
+  const h=travelFeed('Japan','');
+  h.add([guide(3,'Kyoto')]);h.persist();h.change('');
+  h.context.location={search:''};
+  h.context.fetch=async url=>{
+    if(url.startsWith('/api/'))throw new TypeError('Failed to fetch');
+    return cardLibrary(url,LIBRARY_SETS,[],{},[{japan:{cards:[]}}]);
+  };
+  h.run(source.slice(source.indexOf('async function boot()'),source.indexOf('function resetFeed()')));
+  const opening=h.run('boot()');await settle();await h.fire(0);await opening;
+  assert.deepEqual(shown(h),[]);
+  assert.equal(h.cards[0].className,'card travel-end');
+});
+
+test('a travel request rejected after a feed change cannot mark the new feed unreachable',async()=>{
+  const request=Promise.withResolvers();
+  const h=travelFeed('Japan','',()=>request.promise);
+  const page=h.run("travelPage(fillGeneration,'en','Japan','',0)");
+  h.change("curMode='wiki';");
+  request.reject(new TypeError('Failed to fetch'));
+  await page;
+  assert.equal(h.run('supplyUnreachable'),false);
+});
+
 test('an automatic retry replaces the waiting card when travel has no matches or needs clarification',async()=>{
   for(const reply of [{articles:[],next:null},{ambiguous:'Georgia'}]){
     let calls=0;
@@ -969,5 +1046,22 @@ test('a failed style shard follows live retries and later pages without switchin
   assert.deepEqual(offsets,['0','0','30']);
   assert.equal(draws,1);
   assert.deepEqual(h.state().articles,['v51','v52','v53']);
+  assert.equal(h.run('travelExhausted'),true);
+});
+
+test('live travel shares the five-request refill budget across sparse pages and resumes at the next offset',async()=>{
+  const offsets=[];
+  const h=travelFeed('Japan','',params=>{
+    const offset=Number(params.get('offset'));
+    offsets.push(offset);
+    return Response.json({articles:offset%90===60?[guide(offset,'Guide '+offset)]:[],next:offset===150?null:offset+30});
+  });
+  await h.run('fillQueue()');
+  assert.deepEqual(offsets,[0,30,60,90,120]);
+  assert.deepEqual(h.state().articles,['v60']);
+  assert.equal(h.run('travelExhausted'),false);
+  await h.fire(700);
+  assert.deepEqual(offsets,[0,30,60,90,120,150]);
+  assert.deepEqual(h.state().articles,['v60','v150']);
   assert.equal(h.run('travelExhausted'),true);
 });

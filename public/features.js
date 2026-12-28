@@ -65,19 +65,27 @@ async function fetchFilteredTravel(){
 // search. Only the former can fall back to the index, avoiding recursion.
 async function travelPage(generation,lang,place,style,offset){
  if(Date.now()<workerCooldownUntil)return {fallback:true};
+ // Count each live page, including lookahead through sparse results. Leave
+ // the cursor intact for the next refill when this one has spent its budget.
+ if(fillBudget){if(!fillBudget.remaining)return {};fillBudget.remaining--;}
  const params=new URLSearchParams({lang,place,style,offset:String(offset)});
  const controller=new AbortController();supplyControllers.add(controller);
  const timer=setTimeout(()=>controller.abort(),10000);
  try{
   const response=await fetch('/api/travel?'+params,{signal:controller.signal,cache:'no-store'});
   if(generation!==fillGeneration)return {};
+  supplyUnreachable=false;
   if(response.status===400)return {invalid:true};
   if(!response.ok){
    if(response.status===429||response.status===503)await noteWorkerCooldown(response,generation,workerSourceKey('how',lang));
    return {fallback:response.status>=500||response.status===429};
   }
   return {data:await response.json()};
- }catch{return {fallback:true};}
+ }catch{
+  // If the index also fails, boot can restore this exact travel filter.
+  if(generation===fillGeneration)supplyUnreachable=true;
+  return {fallback:true};
+ }
  finally{clearTimeout(timer);supplyControllers.delete(controller);}
 }
 // When a travel filter runs out, the feed ends on a card that says so and

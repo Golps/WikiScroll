@@ -922,13 +922,12 @@ function persistFeedReserve() {
     const nodes=Array.from(feed.querySelectorAll('.card[data-id]'));
     const start=Math.max(0,nodes.indexOf(current));
     const ids=new Set(nodes.slice(start).map(c=>c.dataset.id));
-    // A shared opening can belong to another edition or filter. It must
-    // neither enter the reserve nor evict it while the feed is empty.
+    // Shared openings and outage stand-ins may belong to another filter.
+    // Keep the last usable reserve until this feed has cards to replace it,
+    // including while the Worker is asking us to retry a pending batch.
     const remaining=[...articles.filter(a=>ids.has(a.id)),...queue].filter(a=>!a.outage&&!a.sharedOpening).slice(0,160);
-    if(!remaining.length&&(pendingDeepGeneration===gen||articles.some(a=>a.sharedOpening)))return;
+    if(!remaining.length)return;
     const stored=lsGet('ws_feed_reserves')||{};
-    // An empty context must not evict another context's reserve.
-    if(!remaining.length){if(stored[key]){delete stored[key];lsSet('ws_feed_reserves',stored);}return;}
     stored[key]={at:Date.now(),items:remaining};
     const kept=Object.fromEntries(Object.entries(stored).sort((a,b)=>b[1].at-a[1].at).slice(0,4));
     lsSet('ws_feed_reserves',kept);
@@ -1386,7 +1385,6 @@ async function fetchLibraryTravel(gen,retried=false){
     for(const row of rows){
       if(row.offset===null||row.pos<row.cards.length||Date.now()<row.retryAt)continue;
       if((newSearch&&!style)||Date.now()<workerCooldownUntil||fillBudget?.remaining===0)break;
-      if(fillBudget)fillBudget.remaining--;
       const {data,invalid}=await travelPage(gen,lang,row.place,style,row.offset);
       if(gen!==fillGeneration||libraryTravel.key!==key)return [];
       if(invalid){travelInvalid=true;travelExhausted=true;return [];}
@@ -1923,7 +1921,13 @@ async function openSharedArticle(params, gen, card) {
   card?.remove();
   const {article} = result;
   Object.defineProperty(article, 'sharedOpening', {value:true});
-  queue = queue.filter(a => a.id !== article.id);
+  // A prefetched match can still be waiting for another topic to catch up.
+  if (feedSeen.has(article.id)) {
+    queue = queue.filter(a => a.id !== article.id);
+    if (workerMix.gen === gen) {
+      for (const pool of workerMix.pools.values()) pool.cards = pool.cards.filter(a => a.id !== article.id);
+    }
+  }
   feedSeen.add(article.id);
   articles.unshift(article);
   renderCard(article);
@@ -1972,7 +1976,8 @@ async function boot() {
     ensureFeedAhead();
     // Connected, but nothing answered: the cards this device holds beat an
     // empty feed, as in an outage the Worker reports.
-    if(supplyUnreachable&&articles.every(a=>a.sharedOpening)){
+    // A travel index can still give a definitive empty answer after a failed live search.
+    if(supplyUnreachable&&!travelExhausted&&articles.every(a=>a.sharedOpening)){
       await startStartupFallback(gen,true);
       if(gen!==fillGeneration)return;
       globalThis.WSFeedStatus?.waiting();

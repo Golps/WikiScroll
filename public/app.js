@@ -3771,8 +3771,8 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   // Save (dir 1) or skip (dir -1) the article: it leaves to the side while the
   // next one glides in. `desk` is for keys, a trackpad and the mouse, which
   // name the action on the plate.
-  function fly(dir, speed = 0, desk = false) {
-    if (!openMotion()) return;
+  function fly(dir, speed = 0, desk = false, confirmedCard = null) {
+    if (!openMotion() || (confirmedCard && rest !== confirmedCard)) return;
     const card = rest, t = motionTime(nextFrame());
     if (!card.dataset?.id) return springBack(0, t);
     if (runway(card) < 2) ensureFeedAhead(RUNWAY);
@@ -3785,8 +3785,9 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
       next = next.nextElementSibling;
     }
     if (!next) return springBack(speed, t);
-    // A right swipe confirms the save before letting this card go.
-    if (dir > 0) {
+    // Resume the same gesture after an async save. Reissuing saveArticle
+    // would start another write when only IndexedDB has room for this card.
+    if (dir > 0 && !confirmedCard) {
       const id = card.dataset.id, generation = fillGeneration;
       const saved = saveArticle(articles.find(a => a.id === id));
       if (saved === false) return springBack(speed, t);
@@ -3794,7 +3795,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
         springBack(speed, t);
         saved.then(ok => {
           if (ok && generation === fillGeneration && card.dataset.id === id && !held && !strokes.size && card.isConnected &&
-              card === curCard() && !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, desk);
+              card === curCard() && !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, desk, card);
         });
         return;
       }

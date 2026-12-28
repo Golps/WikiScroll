@@ -174,34 +174,55 @@ test('settings and topics changed in two open copies are both kept', () => {
   assert.deepEqual(stored(store, 'ws_topics'), ['history', 'food']);
 });
 
-test('two tabs opened before any setting was stored keep each other\'s first changes', () => {
-  // Nothing stored yet: each tab opens with the defaults.
+function settingsTab(store, search = '') {
+  const c = vm.createContext({
+    HELP_TYPE_IDS: ['sources'], HELP_MODES: ['off', 'tags', 'only'], READING_TEXT_SIZES: ['standard', 'large', 'larger'],
+    lsGet: key => store[key] === undefined ? null : JSON.parse(store[key]), lsSet: (key, value) => { store[key] = JSON.stringify(value); return true; },
+    liked: new Map(), updateBadge() {}, IDB: {getAll: async () => []}, TOPIC_MAP: {science: {}, history: {}}, curTopics: new Set(),
+    syncTopicUI() {}, LANGS: [{c: 'en'}, {c: 'es'}], window: {location: {search}}, URLSearchParams, localStorage: {},
+    location: {href: 'https://wikiscroll.com/' + search}, URL, DEPTH_LABELS: {}, toast() {},
+    warmStarterPool() {}, loadToday() {}, syncActivityDisplay() {}, resetFeed() { c.resets++; }, resets: 0,
+    applyLangUI() {}, applyTheme() {}, applyReadingPreferences() {}, syncAllToggles() {}, curLang: 'en',
+  });
+  vm.runInContext(section('// Page IDs repeat across editions', 'function saveHistory('), c);
+  vm.runInContext(section('function setLang(c)', "document.getElementById('langBtn')"), c);
+  vm.runInContext(section('function setDepth(', 'document.querySelectorAll('), c);
+  vm.runInContext('loadPersistedState()', c);
+  return code => vm.runInContext(code, c);
+}
+
+test("two tabs opened before any setting was stored keep each other's first changes", () => {
   const store = {};
-  const open = () => {
-    const c = vm.createContext({
-      HELP_TYPE_IDS: ['sources'], HELP_MODES: ['off', 'tags', 'only'], READING_TEXT_SIZES: ['standard', 'large', 'larger'],
-      lsGet: key => store[key] === undefined ? null : JSON.parse(store[key]), lsSet: (key, value) => { store[key] = JSON.stringify(value); return true; },
-      liked: new Map(), updateBadge() {}, IDB: {getAll: async () => []}, TOPIC_MAP: {science: {}, history: {}}, curTopics: new Set(),
-      syncTopicUI() {}, LANGS: [{c: 'en'}, {c: 'es'}], window: {location: {search: ''}}, URLSearchParams, localStorage: {},
-      applyLangUI() {}, applyTheme() {}, applyReadingPreferences() {}, syncAllToggles() {}, curLang: 'en',
-    });
-    vm.runInContext(section('// Page IDs repeat across editions', 'function saveHistory('), c);
-    vm.runInContext('loadPersistedState()', c);
-    return code => vm.runInContext(code, c);
-  };
-  const tab1 = open(), tab2 = open();
-  tab1('lightMode = true; saveSettings()');
-  tab2('depthLevel = 5; saveSettings()');
+  const tab1 = settingsTab(store), tab2 = settingsTab(store);
+  tab1("lightMode = true; setLang('es')");
+  tab2('setDepth(5)');
   const settings = JSON.parse(store.ws_settings);
   assert.equal(settings.lightMode, true);
+  assert.equal(settings.lang, 'es', 'an unchanged default must not overwrite another tab');
   assert.equal(settings.depth, 5);
   tab1("curTopics.add('science'); saveTopics()");
   tab2("curTopics.add('history'); saveTopics()");
   assert.deepEqual(JSON.parse(store.ws_topics), ['science', 'history']);
-  // A shared link's language is only for its visit, as before: it is stored
-  // once that tab saves a setting.
-  const linked = (() => { const run = open(); return run; })();
-  linked("curLang = 'es'; saveSettings()");
+});
+
+test('an explicit language or depth choice in a stale tab is saved without resetting its feed', () => {
+  const store = {ws_settings: JSON.stringify({lang: 'en', depth: 3})};
+  const first = settingsTab(store), second = settingsTab(store);
+  first("setLang('es'); setDepth(5)");
+  second("setLang('en')");
+  assert.equal(JSON.parse(store.ws_settings).lang, 'en');
+  assert.equal(JSON.parse(store.ws_settings).depth, 5, 'keep the other change until explicitly edited');
+  second('setDepth(3)');
+  assert.equal(JSON.parse(store.ws_settings).depth, 3);
+  assert.equal(second('resets'), 0);
+});
+
+test('a shared link applies its language for the visit and persists it on the next save', () => {
+  const store = {ws_settings: JSON.stringify({lang: 'en', lightMode: true})};
+  const linked = settingsTab(store, '?lang=es');
+  assert.equal(linked('curLang'), 'es');
+  assert.equal(JSON.parse(store.ws_settings).lang, 'en');
+  linked('setDepth(4)');
   assert.equal(JSON.parse(store.ws_settings).lang, 'es');
-  assert.equal(JSON.parse(store.ws_settings).lightMode, true, 'and it keeps the other tab\'s theme');
+  assert.equal(JSON.parse(store.ws_settings).lightMode, true);
 });

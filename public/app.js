@@ -484,11 +484,11 @@ function loadStats(mode = curMode) {
   }
   return s;
 }
-function bumpStat(mode = curMode) {
+function bumpStat(mode = curMode, count = 1) {
   const s=loadStats(mode);
-  s.count++;lsSet('ws_stats_'+mode,{date:s.date,count:s.count});
+  s.count+=count;lsSet('ws_stats_'+mode,{date:s.date,count:s.count});
   const today=todayKey(),wk=lsGet('ws_weekly_'+mode)||{};
-  wk[today]=(wk[today]||0)+1;
+  wk[today]=(wk[today]||0)+count;
   const cutoff=new Date();cutoff.setDate(cutoff.getDate()-14);
   for(const key of Object.keys(wk))if(key<todayKey(cutoff))delete wk[key];
   lsSet('ws_weekly_'+mode,wk);syncActivityDisplay();
@@ -533,13 +533,12 @@ function applyTheme() {
 }
 
 // ── HISTORY TRACKING ──────────────────────────────────────────────────────
-function trackHistory(a) {
+function trackHistory(...views) {
   refreshSavedState(['ws_history']);
-  // Remove duplicate if exists
-  const key = savedKey(a);
-  history = history.filter(h => savedKey(h) !== key);
-  history.unshift({ id:wireId(a.id), src:a.src, title:a.title, body:a.body?.slice(0,150)||'', url:a.url, img:a.img||'', time:Date.now() });
-  if (history.length > 50) history.length = 50;
+  // The pending map already holds one card per edition and page.
+  const keys = new Set(views.map(savedKey));
+  const recent = views.reverse().map(a => ({id:wireId(a.id), src:a.src, title:a.title, body:a.body?.slice(0,150)||'', url:a.url, img:a.img||'', time:Date.now()}));
+  history = recent.concat(history.filter(h => !keys.has(savedKey(h)))).slice(0, 50);
   saveHistory();
 }
 function renderHistory(opening = false) {
@@ -2954,6 +2953,7 @@ document.querySelectorAll('.depth-steps').forEach(container => {
 
 // History panel
 function openHistoryPanel() {
+  flushViews();
   closeBurger();
   closeSettings();
   document.getElementById('hp').classList.add('open');
@@ -4916,17 +4916,20 @@ const _viewedIds = new Set();
 // has been still for a moment and the browser is idle, so they never land
 // under a moving finger or article.
 const _pendingViews = new Map();
-let _viewFlushTimer = 0;
-function recordView(key, a) {
-  if (_viewedIds.has(key)) return;
-  _viewedIds.add(key);
-  bumpStat(a.id.startsWith('v') ? 'how' : 'wiki');
-  trackHistory(a);
-}
+let _viewFlushTimer = 0, _viewFlushVersion = 0;
 function flushViews() {
+  _viewFlushVersion++;
   if (_viewFlushTimer) { clearTimeout(_viewFlushTimer); _viewFlushTimer = 0; }
-  for (const [key, a] of _pendingViews) recordView(key, a);
+  if (!_pendingViews.size) return;
+  // A run of quick swipes needs one history write and one activity update
+  // per source, even when more than 50 cards were seen before settling.
+  const views = [..._pendingViews.values()];
+  for (const key of _pendingViews.keys()) _viewedIds.add(key);
   _pendingViews.clear();
+  const guides = views.filter(a => a.id.startsWith('v')).length;
+  if (guides) bumpStat('how', guides);
+  if (guides < views.length) bumpStat('wiki', views.length - guides);
+  trackHistory(...views.slice(-50));
 }
 // Fetch and decode the photos of the next two cards while the reader is on this
 // one, so two quick swipes don't decode them as the cards slide in.
@@ -4941,11 +4944,17 @@ function warmNextCard() {
   }
 }
 function scheduleViewFlush() {
+  const version = ++_viewFlushVersion;
   clearTimeout(_viewFlushTimer);
   _viewFlushTimer = setTimeout(() => {
     _viewFlushTimer = 0;
     if (feedGliding || feedMotionLocked) return scheduleViewFlush();
-    const settled = () => { flushViews(); warmNextCard(); };
+    const settled = () => {
+      // Another gesture or a page exit can intervene during the idle wait.
+      if (version !== _viewFlushVersion) return;
+      if (feedGliding || feedMotionLocked) return scheduleViewFlush();
+      flushViews(); warmNextCard();
+    };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(settled, {timeout: 1000});
     else settled();
   }, 250);
@@ -4955,9 +4964,9 @@ function markViewed(card, defer = false) {
   if (!a) return;
   const key = savedKey(a);
   if (_viewedIds.has(key)) return;
-  if (!defer) { flushViews(); recordView(key, a); return; }
   _pendingViews.set(key, a);
-  scheduleViewFlush();
+  if (defer) scheduleViewFlush();
+  else flushViews();
 }
 function trackScrollView(defer = false) {
   if (document.body.classList.contains('settings-open') || document.hidden) return;
@@ -4970,6 +4979,7 @@ document.addEventListener('visibilitychange', () => {
   else { loadToday(); requestAnimationFrame(() => trackScrollView()); }
 });
 let _scrollTick = false;
+window.addEventListener('pagehide', flushViews);
 document.getElementById('feed').addEventListener('scroll', () => {
   if (_scrollTick || feedGliding) return; // coalesce to one rAF per frame; a glide records its view on landing
   _scrollTick = true;

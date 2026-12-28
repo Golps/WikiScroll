@@ -724,6 +724,105 @@ test('a photo can be tapped once its article has all but landed, and a swipe can
   }
 });
 
+function finalArticle(kind, reduced = false) {
+  const h = harness(2, 700, [], reduced, true), end = h.cards[1];
+  h.context.articles.pop();
+  delete end.dataset.id;
+  end.classList.add(kind === 'library' ? 'library-end' : 'travel-end');
+  h.context.travelExhausted = kind === 'travel';
+  h.feed.querySelector = selector => selector === '.travel-end' && kind !== 'library' ? end : null;
+  h.feed.querySelectorAll = selector => selector === '.card' ? h.cards : [h.cards[0]];
+  return h;
+}
+
+test('saving the final guide or library article confirms the save before advancing to the end card', () => {
+  for (const kind of ['travel', 'library']) for (const reduced of [false, true]) {
+    for (const gesture of ['swipe', 'key', 'skip']) {
+      const h = finalArticle(kind, reduced);
+      if (gesture === 'swipe') stroke(h, h.cards[0], [[20, 40, 0], [20, 90, 0], [20, 140, 0]]);
+      else h.key(gesture === 'key' ? 'ArrowRight' : 'ArrowLeft');
+      h.step(1500);
+      assert.deepEqual(h.likes, gesture === 'skip' ? [] : ['w1'], kind + ' ' + gesture);
+      assert.equal(h.context.getCurrentFeedCard('.card'), h.cards[1]);
+      assert.equal(h.locked, false);
+    }
+  }
+});
+
+test('the last article stays put during a pending or failed save and while more guides load', async () => {
+  for (const kind of ['travel', 'library']) for (const success of [false, true]) {
+    const h = finalArticle(kind), write = Promise.withResolvers();
+    h.context.toggleLike = id => write.promise.then(ok => {
+      if (ok) h.context.liked.set(id, {});
+      return ok;
+    });
+    h.key('ArrowRight');
+    h.step(1200);
+    assert.equal(h.feed.scrollTop, 0);
+    write.resolve(success);
+    await new Promise(setImmediate);
+    h.step(1200);
+    assert.equal(h.feed.scrollTop, success ? 700 : 0);
+  }
+  const h = finalArticle('loading');
+  h.key('ArrowRight');
+  h.step(1200);
+  assert.deepEqual(h.likes, []);
+  assert.equal(h.feed.scrollTop, 0);
+});
+
+test('a confirmed IndexedDB-only swipe advances without submitting the same save again', async () => {
+  for (const kind of ['article', 'travel', 'library']) {
+    const h = kind === 'article' ? harness(2, 700, [], false, true) : finalArticle(kind);
+    const write = Promise.withResolvers();
+    let puts = 0;
+    // Use the real save path. A copy held only in IndexedDB is deliberately
+    // eligible for a new explicit save, even though this one just succeeded.
+    Object.assign(h.context, {
+      refreshSavedState() {}, saveLiked: () => false, clearRemoval: () => true, showLike() {},
+      IDB: {put() { return ++puts === 1 ? write.promise : new Promise(() => {}); }},
+    });
+    vm.runInContext(source.slice(source.indexOf('function saveArticle('), source.indexOf('function likeFailed(')), h.context);
+    stroke(h, h.cards[0], [[20, 40, 0], [20, 90, 0], [20, 140, 0]]);
+    h.step(1200);
+    assert.equal(h.feed.scrollTop, 0);
+    write.resolve(true);
+    await new Promise(setImmediate);
+    h.step(1200);
+    assert.equal(puts, 1, kind);
+    assert.ok(h.context.liked.has('w1'));
+    assert.equal(h.context.getCurrentFeedCard('.card'), h.cards[1]);
+  }
+});
+
+test('leaving the tab or paging away and back supersedes a pending swipe without cancelling the save', async () => {
+  for (const interruption of ['hidden', 'page']) {
+    const h = harness(3, 700, [], false, true), write = Promise.withResolvers();
+    h.context.toggleLike = id => write.promise.then(ok => {
+      if (ok) h.context.liked.set(id, {});
+      return ok;
+    });
+    h.key('ArrowRight');
+    h.step(1200);
+    if (interruption === 'hidden') {
+      h.context.document.hidden = true;
+      h.dispatch('document', 'visibilitychange');
+      h.context.document.hidden = false;
+      h.dispatch('document', 'visibilitychange');
+    } else {
+      h.key('ArrowDown'); h.step(1200);
+      assert.equal(h.feed.scrollTop, 700);
+      h.key('ArrowUp'); h.step(1200);
+    }
+    assert.equal(h.feed.scrollTop, 0);
+    write.resolve(true);
+    await new Promise(setImmediate);
+    h.step(1200);
+    assert.ok(h.context.liked.has('w1'));
+    assert.equal(h.feed.scrollTop, 0, interruption);
+  }
+});
+
 test('a swipe at an empty tail retains the current card and asks for supply', () => {
   const h = harness(1);
   h.key('ArrowLeft');

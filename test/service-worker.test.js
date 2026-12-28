@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 
 const code=readFileSync(new URL('../public/sw.js',import.meta.url),'utf8');
+const compiled=readFileSync(new URL('../dist/sw.js',import.meta.url),'utf8');
 const origin='https://wikiscroll.com';
 const keyOf=request=>new URL(typeof request==='string'?request:request.url,origin).href;
 function cacheStore(){
@@ -25,7 +26,7 @@ function harness({cache=cacheStore(),open,fetcher}={}){
   caches:{open:open||(async()=>cache)},
   fetch:(request,init)=>fetcher(request,init)
  };
- vm.runInNewContext(code,scope,{filename:'sw.js'});
+ vm.runInNewContext(compiled,scope,{filename:'sw.js'});
  return {
   cache,
   async request(path,{navigate=true,destination=''}={}){
@@ -51,7 +52,7 @@ function installer(fetcher,earlier={}){
   }));
   for(const [request,response] of answers)await cache.put(request,response);
  };
- vm.runInNewContext(readFileSync(new URL('../dist/sw.js',import.meta.url),'utf8'),{
+ vm.runInNewContext(compiled,{
   URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async name=>earlier[name]||cache,keys:async()=>Object.keys(earlier)},fetch:fetcher,
   self:{location:new URL(origin),addEventListener:(name,handler)=>handlers.set(name,handler),skipWaiting:()=>{state.ready=true;}}
  },{filename:'sw.js'});
@@ -185,17 +186,18 @@ test('a stylesheet standing in for one from another release is used once and not
 });
 
 test('offline About and home documents stay separate, including article deep links',async()=>{
+ const home=built('/').toString(),about=built('/about/').toString();
  let offline=false;
  const sw=harness({fetcher:async request=>{
   if(offline)throw Error('offline');
-  return new Response(new URL(request.url).pathname==='/about/'?'About WikiScroll':'Discovery reader');
+  return new Response(new URL(request.url).pathname==='/about/'?about:home);
  }});
  for(const path of ['/','/about/']){
   const result=await sw.request(path);assert.equal(result.response.status,200);await result.done();
  }
  assert.deepEqual(new Set(sw.cache.entries.keys()),new Set([origin+'/',origin+'/about/']));
  offline=true;
- for(const [path,body] of [['/','Discovery reader'],['/?a=w12&lang=he','Discovery reader'],['/index.html','Discovery reader'],['/about/','About WikiScroll'],['/about?lang=he','About WikiScroll'],['/about/index.html','About WikiScroll']]){
+ for(const [path,body] of [['/',home],['/?a=w12&lang=he',home],['/index.html',home],['/about/',about],['/about?lang=he',about],['/about/index.html',about]]){
   const result=await sw.request(path);assert.equal(await result.response.text(),body,path);await result.done();
  }
 });
@@ -203,7 +205,7 @@ test('offline About and home documents stay separate, including article deep lin
 test('a live page from another release cannot replace the working offline page',async()=>{
  const loader=code.match(/\/lang\.js\?v=\d+/)[0];
  for(const path of ['/','/about/']){
-  const cache=cacheStore(),current='<script src="'+loader+'"></script>';
+  const cache=cacheStore(),current=built(path).toString();
   await cache.put(path,new Response('original'));
   let html=current;
   const sw=harness({cache,fetcher:async()=>{if(!html)throw Error('offline');return new Response(html);}});
@@ -219,6 +221,32 @@ test('a live page from another release cannot replace the working offline page',
  }
 });
 
+test('a 200 placeholder, wrong page or incomplete shell cannot become the offline reader or About page', async()=>{
+ for(const path of ['/','/about/']){
+  const current=built(path).toString(),other=built(path==='/'?'/about/':'/').toString();
+  const incomplete=current.replace(/<script[^>]*src="\/(?:app|about-page)\.js\?v=\d+"[^>]*><\/script>/,'');
+  const cache=cacheStore();
+  await cache.put(path,new Response(current));
+  const offline=harness({cache,fetcher:async()=>{throw Error('offline');}});
+  for(const body of ['','<html><body>Try again later</body></html>',other,incomplete,current.split('</body>')[0]]){
+   const server=async request=>{
+    const key=new URL(keyOf(request)).pathname;
+    return new Response(key===path?body:built(key));
+   };
+   const update=installer(server);
+   await assert.rejects(update.install(),/incomplete/,path);
+   assert.equal(update.ready,false);
+   assert.equal(update.cache.entries.size,0);
+   const live=await harness({cache,fetcher:server}).request(path+'?lang=he');
+   assert.equal(await live.response.text(),body,'the live response is unchanged');
+   await live.done();
+   const reload=await offline.request(path);
+   assert.equal(await reload.response.text(),current,path+' keeps the usable page');
+   await reload.done();
+  }
+ }
+});
+
 test('an uncached offline page does not receive the home document',async()=>{
  const cache=cacheStore();await cache.put('/',new Response('Discovery reader'));
  const sw=harness({cache,fetcher:async()=>{throw Error('offline');}});
@@ -227,10 +255,12 @@ test('an uncached offline page does not receive the home document',async()=>{
 });
 
 test('quota failures do not replace successful navigation or asset responses',async()=>{
- const cache=cacheStore();await cache.put('/',new Response('Older homepage'));
- cache.put=async()=>{throw Error('QuotaExceededError');};
- const sw=harness({cache,fetcher:async request=>new Response(new URL(request.url).pathname==='/'?'Current homepage':'Current styles')});
- const page=await sw.request('/');assert.equal(await page.response.text(),'Current homepage');await page.done();
+ const cache=cacheStore(),home=built('/').toString();await cache.put('/',new Response('Older homepage'));
+ const writes=[];
+ cache.put=async key=>{writes.push(keyOf(key));throw Error('QuotaExceededError');};
+ const sw=harness({cache,fetcher:async request=>new Response(new URL(request.url).pathname==='/'?home:'Current styles')});
+ const page=await sw.request('/');assert.equal(await page.response.text(),home);await page.done();
+ assert.deepEqual(writes,[origin+'/']);
  const asset=await sw.request('/_astro/reader.updated.css',{navigate:false,destination:'style'});
  assert.equal(asset.response.status,200);assert.equal(await asset.response.text(),'Current styles');await asset.done();
 });
@@ -247,15 +277,17 @@ test('unavailable cache storage and failed cache reads still deliver network res
 
 test('slow cache persistence does not delay a successful network response',async()=>{
  let finish;const pending=new Promise(resolve=>{finish=resolve;});
- const cache=cacheStore();cache.put=()=>pending;
- const sw=harness({cache,fetcher:async()=>new Response('Available now')});
+ const cache=cacheStore(),home=built('/').toString(),writes=[];
+ cache.put=key=>{writes.push(keyOf(key));return pending;};
+ const sw=harness({cache,fetcher:async request=>new Response(new URL(request.url).pathname==='/'?home:'Available now')});
  let timer;
  try{
   const requests=Promise.all([sw.request('/'),sw.request('/app.js',{navigate:false,destination:'script'})]);
   const result=await Promise.race([requests,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),100);})]);
   assert.ok(result,'Responses must not wait for cache persistence');
-  assert.deepEqual(await Promise.all(result.map(item=>item.response.text())),['Available now','Available now']);
+  assert.deepEqual(await Promise.all(result.map(item=>item.response.text())),[home,'Available now']);
   finish();await Promise.all(result.map(item=>item.done()));
+  assert.deepEqual(writes.sort(),[origin+'/',origin+'/app.js']);
  }finally{clearTimeout(timer);finish();}
 });
 
@@ -299,9 +331,9 @@ test('install keeps the starter index, and the page’s language sets each get o
  const cache=cacheStore(),handlers=new Map(),fetched=[];
  const scope={URL,Response,Request:ShellRequest,setTimeout,clearTimeout,caches:{open:async()=>cache,keys:async()=>[]},
   self:{location:new URL(origin),addEventListener:(name,handler)=>handlers.set(name,handler),skipWaiting:()=>{}},
-  fetch:async request=>{const path=new URL(typeof request==='string'?request:request.url,origin).pathname;fetched.push(path);return path==='/data/starter/index.json'?Response.json({v:1,sets:{'wiki-en-1':3,'wiki-de-1':2,'wiki-de-2':0,'how-de':2,'how-en':2}}):Response.json(path.includes('/how-')?[{id:'v7',src:'how'}]:[{id:'w4',src:'wiki'}]);}};
+  fetch:async request=>{const path=new URL(typeof request==='string'?request:request.url,origin).pathname;fetched.push(path);if(path.endsWith('/'))return new Response(built(path));return path==='/data/starter/index.json'?Response.json({v:1,sets:{'wiki-en-1':3,'wiki-de-1':2,'wiki-de-2':0,'how-de':2,'how-en':2}}):Response.json(path.includes('/how-')?[{id:'v7',src:'how'}]:[{id:'w4',src:'wiki'}]);}};
  cache.addAll=async()=>{};cache.add=async request=>{const r=await scope.fetch(request);await cache.put(request,r);};
- vm.runInNewContext(code,scope,{filename:'sw.js'});
+ vm.runInNewContext(compiled,scope,{filename:'sw.js'});
  let work;handlers.get('install')({waitUntil:p=>{work=p;}});await work;
  assert.deepEqual(fetched.filter(path=>path.startsWith('/data/')),['/data/starter/index.json'],'install downloads no shards');
  assert.ok(await cache.match('/data/starter/index.json'));

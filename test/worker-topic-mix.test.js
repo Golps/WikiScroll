@@ -114,3 +114,70 @@ test('a returning Worker topic rejoins the current mix without replaying missed 
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(ids.length, (h.asked.length - 2) * 12);
 });
+
+test('a paused mixed feed shares eight cached windows and delivers the cards before the live retry', async () => {
+  for (const partial of [false, true]) {
+    const h = harness(), requests = [];
+    let id = 100;
+    h.run('let clock=1000; Date=class extends Date { static now(){return clock;} }; articles.push({id:"w1", topic:"arts"});');
+    h.run('globalThis').fetch = async path => {
+      const p = new URL(path, 'https://wikiscroll.com').searchParams;
+      requests.push(p);
+      const topic = p.get('topic');
+      if (p.has('cached')) {
+        const cards = topic === 'history' ? [] : Array.from({length: 10}, () => ({id:'w'+id++, src:'wiki', topic}));
+        return Response.json({cached_only:true, articles: cards});
+      }
+      if (requests.length === 1) return Response.json({
+        code:'upstream_rate_limited', partial,
+        articles:partial ? [{id:'w90', src:'wiki', topic}] : [],
+      }, {status:partial?200:503, headers:{'Retry-After':'180'}});
+      return Response.json({articles:[]});
+    };
+    for (let turn = 0; turn < 10; turn++) await h.run('fillQueue()');
+    assert.equal(requests.length, 9);
+    assert.equal(requests[0].get('topic'), 'history');
+    const cached=requests.slice(1);
+    assert.ok(cached.every(p=>p.get('cached')==='1'&&!p.has('draw')));
+    assert.equal(new Set(cached.map(p=>p.toString())).size, 8);
+    assert.deepEqual(new Set(cached.map(p=>p.get('topic'))), new Set(['history','food','arts']));
+    assert.equal(h.topicsQueued().length, 50 + Number(partial));
+    assert.equal(h.run('new Set(queue.map(a=>a.id)).size'), h.topicsQueued().length);
+    h.run('clock+=179999');
+    await h.run('fillQueue()');
+    assert.equal(requests.length, 9);
+    h.run('clock++');
+    await h.run('fetchWorkerBatch(fillGeneration)');
+    assert.equal(requests[9].toString(), requests[0].toString());
+  }
+});
+
+test('a twelve-topic pause releases the last cached cards even before a full rotation', async () => {
+  const topics = ['arts','history','food','science','space','geo','tech','sports','architecture','music','biology','people'];
+  for (const onlyPaused of [false, true]) {
+    const h = harness({topics}), cached = [];
+    let live = 0, paused, id = 100;
+    h.run('articles.push({id:"w1",topic:"arts"})');
+    h.run('globalThis').fetch = async path => {
+      const p = new URL(path, 'https://wikiscroll.com').searchParams, topic = p.get('topic');
+      if (!p.has('cached')) {
+        live++;
+        paused = topic;
+        return Response.json({code:'upstream_rate_limited'}, {status:503, headers:{'Retry-After':'180'}});
+      }
+      cached.push(topic);
+      const articles = onlyPaused && topic !== paused ? [] :
+        Array.from({length:12}, () => ({id:'w'+id++, src:'wiki', topic}));
+      return Response.json({cached_only:true, articles});
+    };
+    for (let turn = 0; turn < 10; turn++) await h.run('fillQueue()');
+    assert.equal(live, 1);
+    assert.equal(cached.length, 8);
+    assert.equal(cached[0], paused);
+    const queued = h.topicsQueued();
+    assert.equal(queued.length, onlyPaused ? 12 : 96);
+    assert.equal(new Set(cached).size, 8);
+    assert.deepEqual(new Set(queued), new Set(onlyPaused ? [paused] : cached));
+    assert.equal(h.run('new Set(queue.map(a => a.id)).size'), queued.length);
+  }
+});

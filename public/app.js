@@ -842,6 +842,9 @@ function hiddenImageless(a) { return !showImageless && a?.src === 'how' && !a.im
 // Data reserve is deliberately much larger than the rendered window.
 const QUEUE_MIN = 60, QUEUE_TARGET = 100, CARDS_AHEAD = 16;
 let supplyTask = null, reserveTimer = null, pendingDeepGeneration = -1;
+// While a filter or mode change waits for its reset, the visible cards
+// still belong to the previous selection. Never save them under the new key.
+let reservePausedGeneration = -1;
 let workerBatch = Math.floor(Math.random()*64), workerCooldownUntil = 0, pendingWorkerBatch = null;
 const supplyControllers = new Set(), feedSeen = new Set(), lateSupplyTasks = new Set();
 const _imgCache = new Map();
@@ -916,7 +919,7 @@ function persistFeedReserve() {
   clearTimeout(reserveTimer);
   const key=feedContextKey(),gen=fillGeneration;
   const store=()=>{
-    if(gen!==fillGeneration)return;
+    if(gen!==fillGeneration||gen===reservePausedGeneration)return;
     // Writing it takes a moment. Never under a moving finger or article.
     if(feedGliding||feedMotionLocked){reserveTimer=setTimeout(store,300);return;}
     const feed=document.getElementById('feed');
@@ -936,9 +939,13 @@ function persistFeedReserve() {
   };
   reserveTimer=setTimeout(store,200);
 }
+// Older copies could write a reserve while a source change was pending.
+function reserveMatchesFeed(a) {
+  return validReserveArticle(a)&&a.src===curMode&&(curMode!=='wiki'||!curTopics.size||curTopics.has(a.topic));
+}
 function restoreFeedReserve() {
   const saved=lsGet('ws_feed_reserves')?.[feedContextKey()];
-  return saved && Date.now()-saved.at<7*864e5 && Array.isArray(saved.items) ? saved.items.filter(validReserveArticle) : [];
+  return saved && Date.now()-saved.at<7*864e5 && Array.isArray(saved.items) ? saved.items.filter(reserveMatchesFeed) : [];
 }
 // Only in an outage (see startStartupFallback): real cards this device saved
 // for the same source and language under another depth or filter.
@@ -950,7 +957,7 @@ function restoreOutageReserve() {
   for(const [key,saved] of Object.entries(stored)){
     const [version,mode,lang]=key.split('|');
     if(key===current||version!=='topics-v5'||mode!==curMode||lang!==curLang||!(Date.now()-saved?.at<7*864e5)||!Array.isArray(saved.items))continue;
-    for(const a of saved.items)if(validReserveArticle(a)&&(curMode!=='wiki'||!curTopics.size||curTopics.has(a.topic)))items.push(a);
+    for(const a of saved.items)if(reserveMatchesFeed(a))items.push(a);
   }
   return items;
 }
@@ -995,11 +1002,13 @@ function nextWorkerTopic(subjects,slot){
   for(let i=1;i<subjects.length;i++){const topic=subjects[(slot+i)%subjects.length];if(rank(topic)<rank(best))best=topic;}
   return best;
 }
-function dealWorkerTopics(gen){
+function dealWorkerTopics(gen,drain){
   if(gen!==fillGeneration)return 0;
   const pools=[...workerMixPools(gen).values()],now=Date.now();
   const live=pools.filter(pool=>pool.dryUntil<=now);
-  const floor=live.length?Math.min(...live.map(workerMixLevel)):Infinity;
+  // During a pause only the cache can answer. At the end of each scan
+  // round, serve what we have even if some topics have no cached cards.
+  const floor=live.length&&!drain?Math.min(...live.map(workerMixLevel)):Infinity;
   let added=0;
   for(let dealing=true;dealing;){
     dealing=false;
@@ -1007,13 +1016,16 @@ function dealWorkerTopics(gen){
   }
   // A dry topic skips these turns. On recovery it rejoins the current
   // rotation instead of repaying a minute of missed turns in a single run.
-  if(live.length)for(const pool of pools)if(pool.dryUntil>now)pool.dealt=Math.max(pool.dealt,floor);
+  if(drain){
+    const turn=Math.max(...pools.map(p=>p.dealt));
+    for(const pool of pools)pool.dealt=turn;
+  }else if(live.length)for(const pool of pools)if(pool.dryUntil>now)pool.dealt=Math.max(pool.dealt,floor);
   if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
   return added;
 }
 // Worker cards for the feed. asked names the topic of a request that was
 // actually sent, so an empty answer marks that topic as dry.
-function acceptWorkerSupply(batch,gen,asked=''){
+function acceptWorkerSupply(batch,gen,asked='',drain=false){
   if(gen!==fillGeneration)return 0;
   if(!mixingWorkerTopics())return acceptSupply(batch,gen);
   const pools=workerMixPools(gen),askedPool=pools.get(asked),before=askedPool?.cards.length;
@@ -1025,7 +1037,7 @@ function acceptWorkerSupply(batch,gen,asked=''){
   // Duplicates and filtered results cannot advance the mix. Let the other
   // topics keep serving cards until this one has something new to offer.
   if(askedPool)askedPool.dryUntil=askedPool.cards.length>before?0:Date.now()+WORKER_MIX_DRY_MS;
-  return dealWorkerTopics(gen);
+  return dealWorkerTopics(gen,drain);
 }
 // The starter pool (scripts/build-starter.mjs) is grouped by source, language
 // and depth and split into shards; each visit draws one random shard of its set.
@@ -1620,7 +1632,12 @@ async function fetchCachedSupply(pending,gen){
  if((pending.cachedScan||0)>=8)return [];
  const params=new URLSearchParams(pending.params);params.delete('draw');params.delete('resume');params.set('cached','1');
  const scan=pending.cachedScan||0;pending.cachedScan=scan+1;
- params.set('batch',String((Number(params.get('batch'))+scan*8)%64));
+ // Share the same eight cache windows across the selected topics. Keep
+ // the original pending request intact for its live retry after the pause.
+ const topics=curTopics.size>1&&curTopics.has(params.get('topic'))?[...curTopics]:[];
+ if(topics.length)params.set('topic',topics[(topics.indexOf(params.get('topic'))+scan)%topics.length]);
+ const windowIndex=topics.length?Math.floor(scan/topics.length):scan;
+ params.set('batch',String((Number(params.get('batch'))+windowIndex*8)%64));
  const controller=new AbortController();supplyControllers.add(controller);const timer=setTimeout(()=>controller.abort(),3000);
  try{
   const response=await fetch((params.has('topic')?'/api/topics?':'/api/articles?')+params,{signal:controller.signal,cache:'no-store'});
@@ -1679,10 +1696,12 @@ function fillQueue() {
           continue;
         }
         if(useWorker){
+          const cached=mixingWorkerTopics()&&articles.length&&Date.now()<workerCooldownUntil&&pendingWorkerBatch?.cacheRecovery?pendingWorkerBatch:null;
           const batch=await fetchWorkerBatch(gen);
-          added=acceptWorkerSupply(batch,gen,lastWorkerTopic);
+          const drain=cached&&(!cached.cacheRecovery||cached.cachedScan>=8||cached.cachedScan%curTopics.size===0);
+          added=acceptWorkerSupply(batch,gen,lastWorkerTopic,drain);
           // Mixed topics: cards can wait for a topic not asked yet, so ask it next.
-          if(!added&&lastWorkerTopic&&mixingWorkerTopics())continue;
+          if(!added&&mixingWorkerTopics()&&(lastWorkerTopic||cached?.cacheRecovery&&cached.cachedScan<8))continue;
         }
         if(gen!==fillGeneration)return;
         // Filtered travel can still use indexed guides during a cooldown.
@@ -2553,9 +2572,12 @@ function setHelpTypes(types) {
   clearTimeout(setHelpTypes.timer);
   const generation = fillGeneration;
   // Several quick changes become one new draw, with a distinct supply context.
-  if (curMode === 'wiki' && helpOnly()) setHelpTypes.timer = setTimeout(() => {
-    if (generation === fillGeneration && curMode === 'wiki' && helpOnly()) resetFeed();
-  }, 250);
+  if (curMode === 'wiki' && helpOnly()) {
+    reservePausedGeneration = generation;
+    setHelpTypes.timer = setTimeout(() => {
+      if (generation === fillGeneration && curMode === 'wiki' && helpOnly()) resetFeed();
+    }, 250);
+  }
 }
 // Keep the three choices on one line when they fit; otherwise stack them.
 function fitHelpChoices(group) {
@@ -2684,10 +2706,14 @@ function setMode(m, reset = true) {
 }
 // The switch slides on the compositor. Reloading the feed in the same task
 // held the slide back by several frames on phones, so it waits one frame.
-let feedResetFrame = 0;
+let feedResetGeneration = -1;
 function resetFeedSoon() {
-  if (feedResetFrame) return;
-  feedResetFrame = requestAnimationFrame(() => setTimeout(() => { feedResetFrame = 0; resetFeed(); }));
+  const generation = fillGeneration;
+  if (feedResetGeneration === generation) return;
+  feedResetGeneration = reservePausedGeneration = generation;
+  requestAnimationFrame(() => setTimeout(() => {
+    if (generation === fillGeneration) resetFeed();
+  }));
 }
 // Explicit source activation hands keyboard navigation back to the reader.
 // Startup/deep-link setMode(..., false) leaves focus alone.

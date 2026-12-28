@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {placeIndex} from '../scripts/build-library.mjs';
+import {roots,topicResponse} from '../worker/topics.js';
+import {TOPICS,cardSets,topicCategories,placeIndex} from '../scripts/build-library.mjs';
+import {HELP_TYPES,availableHelpTypes} from '../worker/needs.js';
 
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const supply = source.slice(source.indexOf('// ── PREFETCH QUEUE'), source.indexOf('// ── FEED GEOMETRY'));
 const voyage = source.slice(source.indexOf('const VOYAGE_LANGS'),source.indexOf('\n',source.indexOf('function voyageLang(')));
+const helpConfig=Object.fromEntries(Object.entries(HELP_TYPES).map(([id,needs])=>[id,{needs,langs:['en','de','fr','es'].filter(lang=>availableHelpTypes(lang).includes(id))}]));
 const article = (n, src = 'wiki') => ({id:(src === 'wiki' ? 'w' : 'v') + n, src, title:'Article ' + n, body:'A meaningful introduction with enough detail to make this a readable card.', img:'https://upload.wikimedia.org/example-' + n + '.jpg', url:'https://en.' + (src === 'wiki' ? 'wikipedia' : 'wikivoyage') + '.org/wiki/Article_' + n});
 const batch = (count, start = 1, src = 'wiki') => Array.from({length:count}, (_, i) => article(start + i, src));
 const tick = async () => { for (let i=0; i<8; i++) await Promise.resolve(); };
@@ -31,7 +34,7 @@ function cardLibrary(url,sets,log,languages={},places=null){
   if(!set||!(sets?.[set]>Number(shard)))return new Response('',{status:404});
   log.push((lang==='en'?'':lang+':')+set+'/'+shard);
   const how=set.startsWith('how-'),base=10000*(1+Object.keys(sets).indexOf(set))+Number(shard)*100;
-  return Response.json(batch(100,base,how?'how':'wiki').map(a=>set.includes('help')?{...a,needs:['citations']}:a));
+  return Response.json(batch(100,base,how?'how':'wiki').map(a=>set.includes('help')?{...a,needs:[set.includes('-images-')?'images':'citations']}:a));
 }
 function harness({librarySets=undefined,languages={},places=null}={}) {
   const storage = new Map(), timers = new Map(), requests = [];
@@ -58,13 +61,14 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
   });
   vm.runInContext(`const TRIP_STYLES_VERSION=2;let curMode='wiki',curLang='en',depthLevel=3,curTopics=new Set(),travelFilters={place:'',style:''},helpMode='off',showMature=false,showImageless=false;
     let queue=[],articles=[],hinted=false,fillGeneration=0,fillBudget=null,apiCooldownUntil=0,supplyUnreachable=false,travelExhausted=false,travelContinuing=false,feedGliding=false,feedMotionLocked=false;
-    const helpTypeQuery=()=>'',matchesHelpTypes=a=>Array.isArray(a.needs)&&a.needs.some(n=>['sources','citations','unsourced','copyedit','clarify','images','outdated','incomplete','stub'].includes(n));
+    const HELP_TYPE_CONFIG=${JSON.stringify(helpConfig)};
+    ${source.slice(source.indexOf('const HELP_TYPE_IDS'),source.indexOf('// ── STATE'))}
     const fetchWikiRandom=()=>directRequest(),fetchWikiByTopic=()=>directRequest(),fetchVoyage=()=>directRequest();
     ${voyage}
     ${supply}
     // Card-library tests switch it on; these tests cover the Worker path.
     for(const lang of LIBRARY_LANGS)libraryFor(lang).failedUntil=${librarySets===undefined?'Infinity':'0'};
-    let helpTypes=['sources'];const activeHelpTypes=()=>helpTypes;
+    let helpTypes=['sources'];
     const liveFetchWorkerBatch=fetchWorkerBatch;
     fetchWorkerBatch=()=>workerRequest();
     function withTodaySurprises(batch){return batch;}`, context);
@@ -537,6 +541,58 @@ test('topic, Help and their combination read their own prebuilt sets', async () 
   assert.equal(h.requests.length,0);
 });
 
+test('the reader delivers each eligible builder card once across topic widths and shard failures',async()=>{
+  // Use the builder's actual set names and Help tags. Rotate which topic survives
+  // and whether its shard is in the first or last group of three.
+  const reach=topicCategories(new Map()),levels=new Map();
+  for(let width=1;width<=TOPICS.length;width++)for(const scenario of ['healthy','opening','refill']){
+    const topics=TOPICS.slice(0,width);
+    if(scenario==='refill')topics.reverse();
+    const depth=1+(width-1)%5,views=[600,200,80,40,3][depth-1];
+    const label=scenario+' at width '+width+', depth '+depth;
+    const survivors=new Set(scenario==='healthy'?topics:[TOPICS[width-1]]);
+    const shards=new Map(),expected=new Set();
+    for(const [i,topic] of topics.entries()){
+      const doc={category:[roots[topic][0],'All articles needing additional references']};
+      const cards=batch(8,100+i*10);
+      cards.push(article(99),{...article(500+i),mature:1});
+      for(const card of cards){
+        if(survivors.has(topic)&&!card.mature)expected.add(card.id);
+        for(const [set,tagged] of cardSets(doc,card,views,{reach,levels})){
+          if(tagged.topic!==topic||!set.endsWith('-'+depth)||!set.includes('-help-'))continue;
+          if(!shards.has(set))shards.set(set,[]);
+          shards.get(set).push(tagged);
+        }
+      }
+    }
+    const h=harness({librarySets:Object.fromEntries([...shards.keys()].map(set=>[set,1]))});
+    h.context.TOPIC_MAP={};
+    h.context.selected=topics;
+    h.run("curTopics=new Set(selected);helpMode='only';depthLevel="+depth+";showLibraryEnd=()=>{}");
+    if(scenario==='refill'){
+      h.add([{...article(1),topic:topics[0],needs:['citations']}]);h.run('ensureFeedAhead()');
+      expected.add('w1');
+    }
+    const original=h.context.fetch,reads=[];
+    h.context.workerRequest=async()=>[];
+    h.context.fetch=(url,opts)=>{
+      if(url.endsWith('current.json'))return opts.cache==='reload'?new Response('{'):original(url,opts);
+      const cards=shards.get(url.split('/').at(-2)),topic=cards[0].topic;
+      if(survivors.has(topic)){
+        // Each good shard succeeds once, so discarding a response loses cards.
+        const retry=reads.includes(topic);
+        reads.push(topic);
+        return retry?new Response(null,{status:503}):Response.json(cards);
+      }
+      const status=[404,503,429,200][TOPICS.indexOf(topic)%4];
+      return new Response('{',{status});
+    };
+    for(let i=0;i<4&&shown(h).length<expected.size;i++)await h.run('fillQueue()');
+    assert.deepEqual(shown(h).sort(),[...expected].sort(),label);
+    assert.deepEqual(reads.sort(),[...survivors].sort(),label);
+  }
+});
+
 test('a thin library setting borrows the nearest depth instead of the live API', async () => {
   const h=harness({librarySets:LIBRARY_SETS});
   h.change("depthLevel=1;helpMode='only';helpTypes=['sources'];");
@@ -790,7 +846,7 @@ function mixedPlaces(live,place='Japan, Netherlands',index={}){
   const h=harness({librarySets:LIBRARY_SETS,places});
   h.change("curMode='how';travelFilters={style:'heritage',place:"+JSON.stringify(place)+"};");
   const features=fs.readFileSync(new URL('../public/features.js',import.meta.url),'utf8');
-  h.run("let travelInvalid=false, travelOffset=0;"+features.slice(features.indexOf('const travelFromLibrary='),features.indexOf('// When a travel filter runs out')));
+  h.run("let travelInvalid=false, travelOffset=0, travelRetries=0;"+features.slice(features.indexOf('const travelFromLibrary='),features.indexOf('// When a travel filter runs out')));
   const get=h.context.fetch;
   h.context.fetch=async(url,options)=>url.startsWith('/api/travel?')?live(new URL(url,'https://example.invalid').searchParams,options):get(url,options);
   h.next=async()=>{
@@ -1032,6 +1088,47 @@ test('a mixed travel refill waits for Retry-After before continuing the missing 
   assert.equal(h.run('travelExhausted'),true);
 });
 
+test('a recovered place index cannot interrupt a live style retry or next page',async()=>{
+  for(const failAgain of [false,true]){
+    const offsets=[],pages=[
+      Response.json({articles:[guide(51,'Tokyo')],retry:0,next:null}),
+      Response.json({articles:[guide(51,'Tokyo'),guide(52,'Nara')],next:30}),
+      failAgain?new Response(null,{status:502}):Response.json({articles:[guide(53,'Osaka')],next:null}),
+    ];
+    const h=travelFeed('Japan','heritage',params=>{offsets.push(params.get('offset'));return pages.shift();});
+    const fetch=h.context.fetch;
+    let reads=0;
+    h.context.fetch=(url,options)=>url.includes('/places/')&&++reads===1?new Response(null,{status:503}):fetch(url,options);
+    await h.run('fillQueue()');
+    assert.deepEqual(offsets,['0','0','30']);
+    assert.equal(reads,failAgain?2:1);
+    assert.deepEqual(h.state().articles,['v51','v52',failAgain?'v2':'v53']);
+    assert.equal(h.run('travelExhausted'),true);
+  }
+});
+
+test('a sparse live search keeps the remaining destination when the index recovers',async()=>{
+  const offsets=[],pages=[
+    {articles:[],next:'-.15'},
+    {articles:[],next:'-.30'},
+    {articles:[],next:'-.45'},
+    {articles:[guide(51,'Siena')],next:null},
+  ];
+  const h=travelFeed('Japan, Tuscany','heritage',params=>{offsets.push(params.get('offset'));return Response.json(pages.shift());});
+  const fetch=h.context.fetch;
+  let failed=false;
+  h.context.fetch=(url,options)=>{
+    if(url.includes('/places/')&&!failed){failed=true;return Promise.reject(new TypeError('offline'));}
+    return fetch(url,options);
+  };
+  await h.run('fillQueue()');
+  assert.equal(h.run('travelExhausted'),false);
+  await h.run('fillQueue()');
+  assert.deepEqual(offsets,['0','-.15','-.30','-.45']);
+  assert.deepEqual(h.state().articles,['v51']);
+  assert.equal(h.run('travelExhausted'),true);
+});
+
 test('a failed style shard follows live retries and later pages without switching back mid-search',async()=>{
   const offsets=[],pages=[
     {articles:[guide(51,'Rome')],retry:0,next:null},
@@ -1126,4 +1223,199 @@ test('a reset during the shared manifest fetch keeps it alive for the replacemen
   assert.equal(signals[0].aborted,false);
   assert.equal(h.run('supplyControllers.size'),0);
   assert.ok(h.nodes.length);
+});
+
+function deferredChanges(h){
+  installFeedReset(h);
+  const frames=[];
+  Object.assign(h.context,{saveSettings(){},requestAnimationFrame:fn=>frames.push(fn)});
+  h.run(source.slice(source.indexOf('function syncHelpTypeUI('),source.indexOf('// Keep the three choices')));
+  h.run(source.slice(source.indexOf('// The switch slides'),source.indexOf('// Explicit source activation')));
+  return async()=>{for(const fn of frames.splice(0))fn();await h.fire(undefined);};
+}
+
+test('a late answer during Help changes cannot overwrite the next offline reserve',async()=>{
+  const h=harness();deferredChanges(h);
+  const images=batch(20,500).map(a=>({...a,needs:['images'],topic:'food'}));
+  const sources=batch(30).map(a=>({...a,needs:['citations'],topic:'food'}));
+  h.run("helpMode='only';curTopics.add('food')");
+  h.storage.set('ws_feed_reserves',JSON.stringify(reserve('topics-v5|wiki|en|3|food,help:images|',images)));
+  h.add(sources);h.run('ensureFeedAhead()');await h.fire(200);
+  const pending=h.run('fillQueue()');
+  h.run("setHelpTypes(['sources','images']);setHelpTypes(['sources']);setHelpTypes(['sources','images']);setHelpTypes(['images'])");
+  h.requests[0]([{...article(123),needs:['citations'],topic:'food'}]);await pending;
+  await h.fire(200); // The old answer schedules a write before the 250 ms reset.
+  assert.equal(h.state().gen,0);
+  await h.fire(250);h.nodes.length=0;
+  assert.equal(h.state().gen,1);
+  h.context.navigator.onLine=false;
+  const opening=h.run('startStartupFallback(fillGeneration)');await h.fire(0);await opening;
+  assert.deepEqual(shown(h),images.map(a=>a.id));
+  h.add([{...article(999),needs:['images'],topic:'food'}]);h.persist();
+  assert.equal(h.run('restoreFeedReserve().at(-1).id'),'w999','the next generation can save');
+});
+
+test('overlapping Help filters isolate in-flight topic shards on either side of a reset',async()=>{
+  for(const timing of ['during debounce','after refill']){
+    const sets=Object.fromEntries(['food','geo'].flatMap(t=>['sources','images'].map(type=>[`topic-en-${t}-help-${type}-3`,1])));
+    const h=harness({librarySets:sets}),old=Promise.withResolvers(),ready=Promise.withResolvers();
+    deferredChanges(h);
+    const original=h.context.fetch;
+    h.context.fetch=async(url,opts)=>{
+      if(url.endsWith('current.json'))return original(url,opts);
+      const sources=url.includes('-sources-'),topic=url.includes('-geo-')?'geo':'food';
+      if(sources){ready.resolve();await old.promise;}
+      // A card can qualify for both draws. Filtering by needs cannot detect a stale reply.
+      const start=(sources?1:1001)+(topic==='geo'?200:0);
+      return Response.json(batch(60,start).map(a=>({...a,topic,needs:['citations','images']})));
+    };
+    const first=h.run("helpMode='only';curTopics=new Set(['food','geo']);fillQueue()");
+    await ready.promise;
+    h.run("setHelpTypes(['images'])");
+    if(timing==='during debounce'){
+      old.resolve();await first;
+      assert.equal(shown(h).length,0,'do not paint or queue the outgoing draw during debounce');
+    }
+    await h.fire(250);
+    await h.run('fillQueue()');
+    old.resolve();await first;await h.fire(200);
+    const ids=shown(h),expected=[...batch(60,1001),...batch(60,1201)].map(a=>a.id);
+    assert.deepEqual([...ids].sort(),expected.sort(),timing);
+    assert.deepEqual(Array.from(h.run('restoreFeedReserve()'),a=>a.id),ids,timing);
+  }
+});
+
+test('a late Worker cache hit cannot refill the feed under a different Help filter',async()=>{
+  const h=harness(),hold=Promise.withResolvers(),ready=Promise.withResolvers(),hits=[];
+  deferredChanges(h);
+  h.run("helpMode='only';curTopics=new Set(['food','arts']);fetchWorkerBatch=liveFetchWorkerBatch;workerBatch=0");
+  const cards=(topic,start)=>batch(20,start).map(a=>({...a,topic,needs:['citations','images']}));
+  // Start mid-feed so the real topic handler uses the regular cache.
+  const seed=()=>{h.add(cards('food',1).slice(0,17));h.run('ensureFeedAhead()');};
+  seed();
+  const work={cache:{async match(key){
+    const params=new URL(key.url).searchParams;
+    hits.push(params.get('needs'));
+    const articles=cards(params.get('topic'),100*hits.length);
+    if(hits.length===1){ready.resolve();await hold.promise;}
+    return Response.json({cached_at:new Date().toISOString(),articles});
+  }}};
+  h.context.fetch=path=>topicResponse(new URL(path,'https://wikiscroll.com'),{},{},{langs:new Set(['en']),work});
+  const filling=h.run('fillQueue()');await ready.promise;
+  h.run("setHelpTypes(['images'])");
+  hold.resolve();await filling;
+  assert.deepEqual(hits,['sources']);
+  assert.deepEqual(h.state().queue,[]);
+  await h.fire(250);h.nodes.length=0;
+  seed();await h.run('fillQueue()');
+  assert.ok(hits.length>1&&hits.slice(1).every(type=>type==='images'));
+  const {queue}=h.state();
+  assert.ok(queue.length>0&&queue.every(id=>Number(id.slice(1))>=200));
+});
+
+test('waiting for a mode switch frame cannot save Wiki cards under Travel',async()=>{
+  const h=harness(),frame=deferredChanges(h);
+  h.add(batch(20));h.run('ensureFeedAhead()');await h.fire(200);
+  const guides=batch(20,500,'how');
+  h.run("curMode='how';resetFeedSoon()");
+  h.storage.set('ws_feed_reserves',JSON.stringify(reserve(h.run('feedContextKey()'),guides)));
+  h.run('ensureFeedAhead()');await h.fire(200); // A background tab can delay the frame.
+  await frame();h.nodes.length=0;
+  assert.equal(h.state().gen,1);
+  h.context.navigator.onLine=false;
+  const opening=h.run('startStartupFallback(fillGeneration)');await h.fire(0);await opening;
+  assert.deepEqual(shown(h),guides.map(a=>a.id));
+});
+
+test('an intervening feed reset supersedes the pending Help and source callbacks',async()=>{
+  const h=harness(),frame=deferredChanges(h);
+  h.run("helpMode='only';setHelpTypes(['images']);curMode='how';resetFeedSoon();resetFeed()");
+  h.add(batch(12,700,'how'));h.persist();
+  await frame();await h.fire(250);
+  assert.equal(h.state().gen,1);
+  assert.equal(h.state().queue[0],'v700');
+  assert.equal(h.run('restoreFeedReserve()[0].id'),'v700');
+});
+
+test('legacy reserves cannot mix sources or unrelated topics into an offline feed',()=>{
+  const h=harness();
+  h.run("curTopics.add('food')");
+  const cards=[article(1,'how'),{...article(2),topic:'arts'},{...article(3),topic:'food'}];
+  h.storage.set('ws_feed_reserves',JSON.stringify({
+    ...reserve(h.run('feedContextKey()'),cards),...reserve('topics-v5|wiki|en|4|food|',cards),
+  }));
+  assert.equal(h.run('restoreFeedReserve().map(a=>a.id).join()'),'w3');
+  assert.equal(h.run('restoreOutageReserve().map(a=>a.id).join()'),'w3');
+  h.change("curMode='how'");
+  h.storage.set('ws_feed_reserves',JSON.stringify(reserve(h.run('feedContextKey()'),cards)));
+  assert.equal(h.run('restoreFeedReserve().map(a=>a.id).join()'),'v1');
+});
+
+test('late topic replies do not start a second live source or a cache scan while the switch waits for its frame',async()=>{
+  for(const kind of ['complete','partial pause','cached']){
+    const h=harness(),frame=deferredChanges(h),pending=Promise.withResolvers(),sent=Promise.withResolvers(),requests=[];
+    h.run("fetchWorkerBatch=liveFetchWorkerBatch;curTopics=new Set(['arts','history','food']);workerBatch=7");
+    h.add(batch(17,100).map(a=>({...a,topic:'history'})));h.run('ensureFeedAhead()');
+    h.context.fetch=async address=>{
+      requests.push(new URL(address,'https://wikiscroll.com'));
+      if(kind==='cached'&&requests.length===1)return Response.json({code:'upstream_rate_limited'},{status:503,headers:{'Retry-After':'180'}});
+      if(requests.length===(kind==='cached'?2:1)){sent.resolve();return pending.promise;}
+      return Response.json({articles:[]});
+    };
+    const filling=h.run('fillQueue()');await sent.promise;
+    h.run("curMode='how';resetFeedSoon()");
+    const articles=batch(12).map(a=>({...a,topic:'history'}));
+    pending.resolve(Response.json({articles,cached_only:kind==='cached',...(kind==='partial pause'?{partial:true,code:'upstream_rate_limited'}:{})},{headers:{'Retry-After':'180'}}));
+    await filling;await h.run('fillQueue()');
+    assert.equal(requests.length,kind==='cached'?2:1,kind);
+    assert.equal(h.state().queue.length,0);
+    assert.equal(h.nodes.length,17);
+    await frame();
+    assert.equal(h.state().gen,1);
+  }
+});
+
+test('a background Worker reply cannot repopulate the outgoing feed or start another retry',async()=>{
+  const h=harness(),frame=deferredChanges(h),pending=Promise.withResolvers(),requests=[];
+  h.context.fetch=async address=>{
+    requests.push(address);
+    return requests.length===1?pending.promise:Response.json({articles:[]});
+  };
+  h.run("collectLateSupply({context:feedContextKey(),params:new URLSearchParams({mode:'wiki',lang:'en',batch:'3'})},fillGeneration)");
+  h.run("curMode='how';resetFeedSoon()");
+  pending.resolve(Response.json({partial:true,articles:batch(10)}));
+  await new Promise(setImmediate);
+  assert.equal(requests.length,1);
+  assert.equal(h.nodes.length,0);
+  assert.equal(h.run('lateSupplyTasks.size'),0);
+  await frame();
+});
+
+test('switching away from a sparse Travel page cancels its remaining lookahead before the reset frame',async()=>{
+  const request=Promise.withResolvers(),offsets=[];
+  const h=travelFeed('Japan','',params=>{
+    const offset=Number(params.get('offset'));
+    offsets.push(offset);
+    return offset===0?request.promise:Response.json({articles:[],next:offset+30});
+  });
+  const frame=deferredChanges(h);
+  const filling=h.run('fillQueue()');
+  h.run("curMode='wiki';resetFeedSoon()");
+  request.resolve(Response.json({articles:[],next:30}));
+  await filling;
+  assert.deepEqual(offsets,[0]);
+  await frame();
+  assert.equal(h.run('travelOffset'),0);
+});
+
+test('a late Wikipedia outage cannot trigger a Travel starter while the source switch is pending',async()=>{
+  const h=harness(),frame=deferredChanges(h);
+  h.run("curTopics.add('arts');curMode='how';resetFeedSoon()");
+  h.context.reply=Response.json({code:'upstream_rate_limited'},{status:503,headers:{'Retry-After':'180'}});
+  await h.run("noteWorkerCooldown(reply,fillGeneration,workerSourceKey('wiki','en'))");
+  await h.fire(0);
+  assert.equal(h.starterRequests,0);
+  assert.equal(h.nodes.length,0);
+  assert.equal(h.run("workerOutages.get('wiki|en')>Date.now()"),true);
+  await frame();
 });

@@ -1065,3 +1065,65 @@ test('live travel shares the five-request refill budget across sparse pages and 
   assert.deepEqual(h.state().articles,['v60','v150']);
   assert.equal(h.run('travelExhausted'),true);
 });
+
+function installFeedReset(h){
+  Object.assign(h.context,{Event,travelOffset:0,travelInvalid:false,travelSuggestion:'',travelRetries:0,boot(){}});
+  h.context.window.dispatchEvent=()=>{};
+  h.run(source.slice(source.indexOf('function resetFeed()'),source.indexOf('// ── PULL TO REFRESH')));
+}
+
+test('reset aborts abandoned shard requests and releases their controllers',async()=>{
+  const h=harness({librarySets:{'topic-en-science-3':2,'topic-en-history-3':2}});
+  installFeedReset(h);
+  const original=h.context.fetch,signals=[];
+  h.context.fetch=(url,opts)=>{
+    if(url.endsWith('current.json'))return original(url,opts);
+    signals.push(opts.signal);
+    return new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(opts.signal.reason)));
+  };
+  const old=h.run("curTopics=new Set(['science','history']);fillQueue()");
+  await settle();
+  assert.equal(signals.length,2);
+  h.run('resetFeed()');
+  assert.ok(signals.every(s=>s.aborted));
+  await old;
+  assert.equal(h.run('supplyControllers.size'),0);
+  assert.deepEqual(h.state().articles,[]);
+});
+
+test('a feed reset drops queued photos and starts the next opening at ten even after fast swipes',()=>{
+  const h=harness(),loads=[];
+  installFeedReset(h);
+  h.context.Image=class {set src(url){if(url)loads.push(this);}};
+  h.context.renderCard=a=>h.nodes.push({dataset:{id:a.id},querySelector:()=>({getAttribute:()=>a.img})});
+  h.context.document.querySelectorAll=()=>h.nodes;
+  h.add(batch(60));h.run('ensureFeedAhead()');
+  h.select(5);h.run('preloadQueueImages()');
+  assert.equal(h.run('imageTargets.length'),30);
+  h.run('resetFeed()');h.nodes.length=0;h.select(0);
+  loads.slice().forEach(img=>img.onload());
+  assert.equal(loads.length,4,'finishing an old image must not start another old request');
+  h.add(batch(60,200));h.run('ensureFeedAhead()');
+  assert.equal(h.run('imageTargets.length'),10);
+});
+
+test('a reset during the shared manifest fetch keeps it alive for the replacement feed',async()=>{
+  const h=harness({librarySets:{'wiki-en-3':2}});
+  installFeedReset(h);
+  const original=h.context.fetch,manifest=Promise.withResolvers(),signals=[];
+  h.context.fetch=async(url,opts)=>{
+    if(url.endsWith('current.json')){
+      signals.push(opts.signal);
+      await manifest.promise;
+    }
+    return original(url,opts);
+  };
+  const old=h.run('fillQueue()');
+  const fresh=h.run('resetFeed();fillQueue()');
+  manifest.resolve();
+  await Promise.all([old,fresh]);
+  assert.equal(signals.length,1);
+  assert.equal(signals[0].aborted,false);
+  assert.equal(h.run('supplyControllers.size'),0);
+  assert.ok(h.nodes.length);
+});

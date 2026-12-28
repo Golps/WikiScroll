@@ -1083,11 +1083,15 @@ function libraryFor(lang=libraryLang()){
   if(!entry)libraries.set(lang,entry={lang,manifest:null,loadedAt:0,task:null,failedUntil:0,drawn:new Map()});
   return entry;
 }
-async function libraryJSON(url,ms,cache='default'){
+async function libraryJSON(url,ms,cache='default',controllers){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
+  controllers?.add(controller);
   try {const response=await fetch(url,{signal:controller.signal,mode:'cors',credentials:'omit',cache});return response.ok?await response.json():{missing:response.status===404};}
-  catch {return null;} finally {clearTimeout(timer);}
+  catch {return null;} finally {clearTimeout(timer);controllers?.delete(controller);}
 }
+// A new feed may reuse a pending manifest. Shards and place indexes belong
+// to the draw that asked for them and can be cancelled when it goes away.
+function libraryFile(url){return libraryJSON(url,6000,'default',supplyControllers);}
 function libraryManifest(library,refresh=false){
   if(!refresh&&library.manifest&&Date.now()-library.loadedAt<30*6e4)return Promise.resolve(library.manifest);
   // lang.js asks for the reader's manifest while the page loads; use that answer once.
@@ -1157,7 +1161,7 @@ function announceSpentTopics(){
 }
 // Returns cards, [] when this setting has no undrawn shard left, or null when
 // the library can't serve and the Worker should.
-async function fetchLibraryBatch(gen,retried=false){
+async function fetchLibraryBatch(gen,retried=false,onOpening){
   const groups=libraryFamilyGroups();
   if(!groups)return null;
   const library=libraryFor();
@@ -1213,7 +1217,7 @@ async function fetchLibraryBatch(gen,retried=false){
     }
     return null;
   };
-  const fetchShard=([set,shard,unread])=>unread||libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
+  const fetchShard=([set,shard,unread])=>unread||libraryFile(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`);
   // A previous feed may have prefetched a topic's last shard without showing
   // its cards. Reopen just the spent groups once when a new feed starts.
   if(newFeed)for(const group of groups){
@@ -1225,7 +1229,7 @@ async function fetchLibraryBatch(gen,retried=false){
   }
   const end=()=>{if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;};
   const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
-  const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
+  const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true,onOpening):[];
   if(groups.length===1){
     const choice=pick(families,false);
     if(!choice)return end();
@@ -1257,7 +1261,20 @@ async function fetchLibraryBatch(gen,retried=false){
   if(!plans.length)return end();
   noteSpentTopics(spent);
   if(plans.some(plan=>plan.choice)){
-    const results=await Promise.all(plans.map(({choice})=>choice?fetchShard(choice):null));
+    const results=await Promise.all(plans.map(async plan=>{
+      if(!plan.choice)return null;
+      const cards=await fetchShard(plan.choice);
+      if(gen===fillGeneration&&Array.isArray(cards)){
+        plan.pool=shuffled(cards.filter(a=>a?.src==='wiki'));
+        // Show one eligible card while slower topics load. Keep its place
+        // in the mix so feedSeen skips it without giving its topic two turns.
+        if(onOpening&&!articles.length&&!queue.length){
+          const first=plan.pool.find(canQueue);
+          if(first)onOpening(first);
+        }
+      }
+      return cards;
+    }));
     if(gen!==fillGeneration)return [];
     if(!retried&&results.some(cards=>cards?.missing))return renew();
     for(let i=0;i<plans.length;i++){
@@ -1267,7 +1284,6 @@ async function fetchLibraryBatch(gen,retried=false){
       if(!Array.isArray(cards)&&!cards?.missing)continue;
       record(plan.choice,cards);
       if(!Array.isArray(cards))continue;
-      plan.pool=shuffled(cards.filter(a=>a?.src==='wiki'));
       buffers.set(plan.index,plan.pool);
     }
     if(!plans.some(p=>p.pool))return unavailable();
@@ -1353,7 +1369,7 @@ async function fetchLibraryTravel(gen,retried=false){
     let rows=null;
     if(places.length){
       if(!(manifest.places>0))return null;
-      const files=await Promise.all(places.map(place=>libraryJSON(`${LIBRARY_ROOT}${lang}/${manifest.base}places/${placeHash(place,manifest.places)}.json`,6000)));
+      const files=await Promise.all(places.map(place=>libraryFile(`${LIBRARY_ROOT}${lang}/${manifest.base}places/${placeHash(place,manifest.places)}.json`)));
       if(gen!==fillGeneration)return [];
       if(!retried&&files.some(file=>file?.missing))return await libraryRenewed(library,gen)?fetchLibraryTravel(gen,true):[];
       // A failed index download would turn into a short, finished result:
@@ -1429,7 +1445,7 @@ async function fetchLibraryTravel(gen,retried=false){
   for(let tries=0;tries<3;tries++){
     const shard=libraryShard(library,set,count,false);
     if(shard<0){travelExhausted=true;return [];}
-    const cards=await libraryJSON(`${LIBRARY_ROOT}${lang}/${manifest.base}${set}/${shard}.json`,6000);
+    const cards=await libraryFile(`${LIBRARY_ROOT}${lang}/${manifest.base}${set}/${shard}.json`);
     if(gen!==fillGeneration)return [];
     if(!Array.isArray(cards)){
       if(cards?.missing&&!retried)return await libraryRenewed(library,gen)?fetchLibraryTravel(gen,true):[];
@@ -1631,11 +1647,12 @@ function fillQueue() {
     const topical=curMode==='wiki'&&(curTopics.size>0||helpOnly());
     const useWorker=curMode==='wiki'||!travelFilters.place&&!travelFilters.style;
     const direct=curMode==='wiki'?fetchWikiRandom:fetchVoyage;
+    const onOpening=card=>{if(acceptSupply([card],gen,false))ensureFeedAhead();};
     let requests=0;
     try {
       while(gen===fillGeneration&&queue.length<QUEUE_TARGET&&requests++<5){
         let added=0;
-        const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen):null;
+        const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen,false,onOpening):null;
         if(gen!==fillGeneration)return;
         if(shelf){
           // A draw across several topics or Help types arrives already interleaved.
@@ -1999,6 +2016,7 @@ function resetFeed() {
   travelOffset=0;travelExhausted=false;travelInvalid=false;travelSuggestion='';travelContinuing=false;travelRetries=0;libraryExhausted=false;libraryTravel.key='';
   fillGeneration++;pendingDeepGeneration=-1;
   supplyControllers.forEach(controller=>controller.abort());
+  imageCardId='';imageMoves=0;imageTargets=[];
   articles=[];queue=[];feedSeen.clear();supplyTask=null;
   pendingWorkerBatch=null;supplyUnreachable=false;lateSupplyTasks.clear();restoreWorkerCooldown();
   clearTimeout(refillTimer);refillTimer=null;refillAttempts=0;clearTimeout(reserveTimer);

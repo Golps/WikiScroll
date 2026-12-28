@@ -20,7 +20,7 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
   const ctx={
     Math:math, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, requests, rendered, workers,
     curMode:mode, curLang:lang, curTopics:new Set(topics), travelFilters:{}, depthLevel:3,
-    fillGeneration:1, fillBudget:null, supplyTask:null, QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
+    fillGeneration:1, fillBudget:null, supplyTask:null, supplyControllers:new Set(), QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
     queue:q, articles:rendered, feedSeen:new Set(), refillAttempts:0,
     _viewedIds:new Set(),savedKey:a=>lang==='en'?a.id:lang+':'+a.id,
     workerCooldownUntil:0, apiCooldownUntil:0, pendingWorkerBatch:null,
@@ -331,4 +331,26 @@ test('one chosen help type still reads a single shard',async()=>{
   const {ctx,requests}=harness({lang:'en',topics:[],types:['sources'],sets:{'help-en-sources-3':2}});
   assert.equal((await ctx.draw(1)).length,100);
   assert.equal(shardRequests(requests).length,1);
+});
+
+test('a slow topic cannot block the first eligible card or cause it to appear twice',async()=>{
+  for(const slow of ['arts','food']){
+    let resume;
+    const waiting=new Promise(resolve=>resume=resolve);
+    const {ctx,rendered,queue}=harness({respond:async({key,placeholder})=>{
+      if(key.includes('-'+slow+'-'))await waiting;
+      const cards=placeholder();
+      cards[0].mature=true;
+      return cards;
+    }});
+    const filling=ctx.runFill();
+    await new Promise(resolve=>setImmediate(resolve));
+    const opening=rendered[0];
+    resume();await filling;
+    assert.ok(opening,'show a ready card before the last shard answers');
+    assert.ok(!opening.mature);
+    assert.equal(rendered[0],opening);
+    assert.equal([...rendered,...queue].filter(a=>a.id===opening.id).length,1);
+    assert.deepEqual(new Set(topicsOf(rendered.slice(0,3))),new Set(['arts','food','history']));
+  }
 });

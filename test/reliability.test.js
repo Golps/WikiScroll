@@ -60,6 +60,22 @@ test('429 cooldown applies to already queued jobs and honors long Retry-After va
  }finally{globalThis.fetch=oldFetch;}
 });
 
+test('late rate limits and maxlag cannot shorten an existing host cooldown',async t=>{
+ let now=100000;
+ t.mock.method(Date,'now',()=>now);
+ const responses=[];
+ t.mock.method(globalThis,'fetch',()=>new Promise(resolve=>responses.push(resolve)));
+ const cooldowns=new Map(),host='en.wikipedia.org',url='https://'+host+'/w/api.php';
+ const requests=Array.from({length:3},()=>createWork(env,{},createNetwork(cooldowns)).upstream(url));
+ await new Promise(setImmediate);
+ responses[0](new Response(null,{status:429,headers:{'Retry-After':'120'}}));await requests[0];
+ now+=1000;
+ responses[1](new Response(null,{status:503,headers:{'Retry-After':'10'}}));await requests[1];
+ const network=createNetwork(cooldowns),after503=network.delay(host);
+ responses[2](Response.json({error:{code:'maxlag'}}));await requests[2];
+ assert.deepEqual([after503,network.delay(host)],[119000,119000]);
+});
+
 test('every cold topic/depth/help combination stays under the combined operation budget',async()=>{
  const oldCache=globalThis.caches;globalThis.caches={default:cache()};
  const counts=[];

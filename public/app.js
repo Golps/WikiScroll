@@ -767,7 +767,7 @@ function fetchOne(url) {
     if (r.status === 429) {
       const value = r.headers.get('Retry-After') || '';
       const delay = /^\d+(\.\d+)?$/.test(value) ? Number(value)*1000 : Date.parse(value)-Date.now();
-      apiCooldownUntil = Date.now() + (Number.isFinite(delay) ? Math.max(1000,delay) : 30000);
+      apiCooldownUntil = Math.max(apiCooldownUntil, Date.now() + (Number.isFinite(delay) ? Math.max(1000,delay) : 30000));
       return null;
     }
     return r.ok ? r.json() : null;

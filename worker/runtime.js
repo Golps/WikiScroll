@@ -57,6 +57,13 @@ export function createNetwork(cooldowns = new Map(), strikes = new Map()) {
   });
   const delay = host => Math.max(0, (cooldowns.get(host) || 0) - Date.now());
   const recovered = host => strikes.delete(host);
+  // Requests already in flight can finish in any order. A shorter pause
+  // must never override another response's Retry-After for the same host.
+  function extendCooldown(host, ms) {
+    const now = Date.now(), until = Math.max(cooldowns.get(host) || 0, now + ms);
+    cooldowns.set(host, until);
+    return until - now;
+  }
   // Returns the pause in ms once the host has failed BREAKER_STRIKES times in a row.
   function strike(host) {
     const count = (strikes.get(host) || 0) + 1;
@@ -64,8 +71,7 @@ export function createNetwork(cooldowns = new Map(), strikes = new Map()) {
     if (strikes.size > 256) strikes.delete(strikes.keys().next().value);
     if (count < BREAKER_STRIKES) return 0;
     const ms = Math.min(BREAKER_MAX_MS, BREAKER_MS * 2 ** (count - BREAKER_STRIKES));
-    cooldowns.set(host, Math.max(cooldowns.get(host) || 0, Date.now() + ms));
-    return ms;
+    return extendCooldown(host, ms);
   }
   return {
     schedule, delay,
@@ -84,8 +90,8 @@ export function createNetwork(cooldowns = new Map(), strikes = new Map()) {
           return await Promise.race([timeout, (async () => {
             const response = await fetch(url, {headers: {'User-Agent': 'WikiScroll/4.0 (https://wikiscroll.com; contact@wikiscroll.com)'}, signal: controller.signal, redirect: 'manual'});
             if (response.status === 429 || response.status === 503 && response.headers.has('Retry-After')) {
-              const ms = retryDelay(response.headers.get('Retry-After'));
-              cooldowns.set(host, Date.now() + ms); work.fail('upstream_rate_limited', ms);
+              const ms = extendCooldown(host, retryDelay(response.headers.get('Retry-After')));
+              work.fail('upstream_rate_limited', ms);
               console.warn('Upstream paused', host, response.status, Math.round(ms / 1000) + 's');
               await response.body?.cancel().catch(() => {}); return null;
             }
@@ -97,8 +103,8 @@ export function createNetwork(cooldowns = new Map(), strikes = new Map()) {
             const data = await response.json();
             recovered(host);
             if (data?.error) {
-              const ms = data.error.code === 'maxlag' ? 5000 : 30000;
-              if (data.error.code === 'maxlag' || data.error.code === 'ratelimited') cooldowns.set(host, Date.now() + ms);
+              let ms = data.error.code === 'maxlag' ? 5000 : 30000;
+              if (data.error.code === 'maxlag' || data.error.code === 'ratelimited') ms = extendCooldown(host, ms);
               work.fail('upstream_unavailable', ms); return null;
             }
             return data;

@@ -10,8 +10,8 @@ const pull = source.slice(source.indexOf('// ── PULL TO REFRESH'), source.in
 const navigationStart = source.indexOf('(function() {', source.indexOf('// ── SWIPE GESTURES'));
 const navigation = source.slice(navigationStart, source.indexOf('// ── MAP EXPLORER', navigationStart));
 
-function harness(count, height = 700, anims = null, reduced = false, touch = false) {
-  const handlers = {document: new Map(), window: new Map(), feed: new Map(), coach: new Map()};
+function harness(count, height = 700, anims = null, reduced = false, touch = false, viewport = false) {
+  const handlers = {document: new Map(), window: new Map(), feed: new Map(), coach: new Map(), viewport: new Map()};
   const listen = scope => (type, callback) => {
     const list = handlers[scope].get(type) || [];
     list.push(callback); handlers[scope].set(type, list);
@@ -95,6 +95,7 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
     fillGeneration: 0, swipeEnabled: true, ambientEnabled: true,
   });
   if (touch) context.window.ontouchstart = null;
+  if (viewport) context.window.visualViewport = {scale: 1, addEventListener: listen('viewport')};
   if (reduced) context.window.matchMedia = context.matchMedia = () => ({matches:true});
   vm.runInContext(savedKeys + geometry + pull + navigation, context);
   function dispatch(scope, type, event = {}) {
@@ -212,6 +213,34 @@ test('visible article selection follows real offsets across gaps, empty feeds an
   assert.equal(h.context.getCurrentFeedCard(), null);
 });
 
+test('an end card owns the Tab order and cannot act on the previous article', () => {
+  const h = harness(3), end = h.cards.at(-1);
+  delete end.dataset.id;
+  h.feed.querySelectorAll = selector => selector === '.card' ? h.cards : h.cards.filter(card => card.dataset.id);
+  const atlas = fs.readFileSync(new URL('../public/atlas.js', import.meta.url), 'utf8');
+  const start = atlas.indexOf('function syncCardFocus(');
+  vm.runInContext(atlas.slice(start, atlas.indexOf('\n{', start)), h.context);
+  for (const card of h.cards) {
+    card.button = {tabIndex: 0, matches: () => false, removeAttribute() { this.tabIndex = 0; }};
+    card.querySelectorAll = () => [card.button];
+  }
+  const actions = [];
+  h.context.articles[1].src = 'how';
+  h.context.openAmbient = h.context.openMap = h.context.doShare = h.context.window.open = () => actions.push('opened');
+  h.feed.scrollTop = end.offsetTop;
+  h.context.syncCardFocus();
+  assert.deepEqual(h.cards.map(card => card.button.tabIndex), [-1, -1, 0]);
+  for (const key of ['l', 'r', 's', 'm', ' ', 'ArrowLeft', 'ArrowRight']) assert.equal(h.key(key).prevented, false, key);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(h.likes, []);
+  h.key('ArrowUp'); h.step();
+  assert.equal(h.feed.scrollTop, h.cards[1].offsetTop);
+  h.context.syncCardFocus();
+  assert.deepEqual(h.cards.map(card => card.button.tabIndex), [-1, 0, -1]);
+  h.key('l');
+  assert.deepEqual(h.likes, ['w2']);
+});
+
 test('a sideways swipe at the top never arms a second, delayed pull to refresh', () => {
   for (const sign of [-1, 1]) {
     const h = harness(4), touch = finger(h);
@@ -242,6 +271,33 @@ test('a second drag during a flight and an interrupted pull cannot refresh', () 
     assert.equal(h.refreshes, 0, interrupt);
     assert.equal(h.indicator.classList.contains('ready'), false, interrupt);
     assert.equal(h.indicator.classList.contains('loading'), false, interrupt);
+  }
+});
+
+test('panning a magnified page cannot refresh the feed, even if zoom changes during a pull', () => {
+  for (const phase of ['pan', 'start', 'move', 'end', 'delay', 'resize']) {
+    const h = harness(3, 700, null, false, true, true), touch = finger(h);
+    const viewport = h.context.window.visualViewport;
+    viewport.scale = phase === 'pan' || phase === 'start' ? 2 : 1;
+    touch('start');
+    viewport.scale = phase === 'pan' || phase === 'move' ? 2 : 1;
+    touch('move', 220, 410);
+    viewport.scale = phase === 'pan' || phase === 'end' ? 2 : 1;
+    touch('end', 220, 410);
+    viewport.scale = ['pan', 'delay', 'resize'].includes(phase) ? 2 : 1;
+    if (phase === 'resize') {
+      h.dispatch('viewport', 'resize');
+      viewport.scale = 1;
+      h.dispatch('viewport', 'resize');
+    }
+    h.step(700);
+    assert.equal(h.refreshes, 0, phase);
+    assert.equal(h.indicator.classList.contains('loading'), false, phase);
+    viewport.scale = 1;
+    h.dispatch('viewport', 'resize');
+    touch('start'); touch('move', 220, 410); touch('end', 220, 410);
+    h.step(600);
+    assert.equal(h.refreshes, 1, phase);
   }
 });
 

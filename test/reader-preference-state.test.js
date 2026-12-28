@@ -24,6 +24,7 @@ function readingFeed(articles, queue, place = '') {
   });
   vm.runInContext(
     section('const MATURE_TEXT_RE', '// Data reserve') +
+    section('// The Worker answers one topic per request', '// The starter pool') +
     section('function applyReadingPreferences(', 'function setAmbient('), context
   );
   return {cards, current, context, calls};
@@ -41,6 +42,20 @@ test('tightening mature preferences preserves the current card and clears upcomi
   assert.deepEqual(Array.from(context.articles, a => a.id), ['w1', 'w2', 'w5']);
   assert.deepEqual(Array.from(context.queue, a => a.id), ['w7']);
   assert.equal(calls.refills, 1);
+});
+
+test('a second topic arriving after a preference change cannot deal filtered cards from the first', () => {
+  const {context} = readingFeed([], []);
+  Object.assign(context, {
+    curMode: 'wiki', curTopics: new Set(['food', 'history']), fillGeneration: 1, feedSeen: new Set(),
+    refillAttempts: 0, validReserveArticle: () => true, shuffled: xs => xs, helpOnly: () => false, persistFeedReserve() {},
+  });
+  const batch = Array.from({length: 4}, (_, i) => ({id: 'w' + i, topic: 'food', mature: i === 2 ? 1 : 0}));
+  context.acceptWorkerSupply(batch, 1, 'food');
+  assert.equal(context.queue.length, 2, 'two more cards are waiting for the other topic');
+  context.setMature(false);
+  context.acceptWorkerSupply([{id: 'w4', topic: 'history'}], 1, 'history');
+  assert.deepEqual(Array.from(context.queue, a => a.id).sort(), ['w0', 'w1', 'w3', 'w4']);
 });
 
 test('disabling photoless guides excludes them from the queue and rendered cards except for explicit place searches', () => {

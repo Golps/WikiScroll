@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const webmcp = fs.readFileSync(new URL('../public/webmcp.js', import.meta.url), 'utf8');
 const part = (from,to) => source.slice(source.indexOf(from), source.indexOf(to,source.indexOf(from)));
-const saveCode = part('function lsGet(', '// ── HELPERS') + part('function toggleLike(', 'function updateBadge(');
+const saveCode = part('const TRIP_STYLES=', 'let travelFilters =') + part('function lsGet(', '// ── HELPERS') + part('function toggleLike(', 'function updateBadge(');
 const page = {id:'w8', src:'wiki', title:'Example', url:'https://en.wikipedia.org/wiki/Example'};
 
 function device() {
@@ -24,7 +24,17 @@ function device() {
       const tx = {objectStore: () => ({
         getAll() {
           const read = {result:[...db.values()]};
+          settings.afterRead?.();
           queueMicrotask(() => read.onsuccess());
+          return read;
+        },
+        get(key) {
+          const read = {result:db.get(key)};
+          queueMicrotask(() => {
+            const count = writes.length;
+            read.onsuccess();
+            if (writes.length === count) tx.oncomplete?.();
+          });
           return read;
         },
         put(item) { writes.push(ok => { if (ok) db.set(item.id,item); ok ? tx.oncomplete?.() : tx.onabort?.(); }); },
@@ -113,6 +123,50 @@ test('an unavailable IndexedDB mirror cannot undo a local deletion after reload'
   assert.equal(await next.toggle(),true);
   await d.finish(true);
   assert.ok((await d.open()).saved(),'explicitly saving again still works');
+});
+
+test('removing a legacy save while IndexedDB is unavailable survives repeated reloads', async()=>{
+  const d = device(), spanish = {...page, url:'https://es.wikipedia.org/wiki/Ejemplo'};
+  d.local.set('ws_liked',JSON.stringify([spanish]));
+  d.db.set('w8',spanish);
+  d.settings.idb = false;
+  const h = await d.open();
+  assert.equal(await h.context.removeLike('es:w8'),true);
+  d.settings.idb = true;
+  assert.equal((await d.open()).context.liked.has('es:w8'),false);
+  await d.finish(false);
+  assert.ok(d.local.has('ws_unliked:es:w8'),'keep the marker if cleanup fails');
+  await d.open();
+  await d.finish(true);
+  assert.equal(d.local.has('ws_unliked:es:w8'),false);
+  assert.equal(d.db.has('w8'),false);
+  assert.equal((await d.open()).context.liked.has('es:w8'),false);
+});
+
+test('a legacy Spanish removal never deletes a new English row with the same page ID', async()=>{
+  const d = device();
+  d.db.set('w8',{...page,url:'https://es.wikipedia.org/wiki/Ejemplo'});
+  d.local.set('ws_unliked:es:w8','true');
+  d.local.set('ws_liked',JSON.stringify([page]));
+  d.local.set('ws_collections',JSON.stringify([{name:'English',ids:['w8']}]));
+  d.settings.afterRead = () => { d.db.set('w8',page); };
+  await d.open();
+  assert.deepEqual(d.db.get('w8'),page);
+  assert.deepEqual(JSON.parse(d.local.get('ws_collections'))[0].ids,['w8']);
+  assert.equal(d.local.has('ws_unliked:es:w8'),false);
+});
+
+test('an interrupted migration keeps the removal marker until both copies are gone', async()=>{
+  const d = device(), spanish = {...page,url:'https://es.wikipedia.org/wiki/Ejemplo'};
+  d.db.set('w8',spanish);
+  d.db.set('es:w8',{...spanish,id:'es:w8'});
+  d.local.set('ws_unliked:es:w8','true');
+  await d.open();
+  await d.finish(true);
+  assert.ok(d.local.has('ws_unliked:es:w8'));
+  await d.finish(true);
+  assert.equal(d.local.has('ws_unliked:es:w8'),false);
+  assert.equal(d.db.size,0);
 });
 
 test('WebMCP reports failure when both stores are unavailable',async()=>{

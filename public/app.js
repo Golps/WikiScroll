@@ -129,7 +129,9 @@ function loadPersistedState() {
   collections = (lsGet('ws_collections') || []).filter(c => c && Array.isArray(c.ids));
   const retarget = moved => {
     if (!moved.size) return false;
-    collections.forEach(c => { c.ids = [...new Set(c.ids.map(id => moved.get(id) ?? id))]; });
+    // A stale mirror must not move a current English save to another edition.
+    const target = id => liked.has(id) ? id : moved.get(id) ?? id;
+    collections.forEach(c => { c.ids = [...new Set(c.ids.map(target))]; });
     return true;
   };
   const savedLikes = lsGet('ws_liked');
@@ -143,19 +145,30 @@ function loadPersistedState() {
   const hydration = IDB.getAll().then(items => {
     refreshSavedState(['ws_liked', 'ws_collections']);
     let changed = false;
-    const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values());
+    const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values()), removals = new Map();
     out.forEach(a => {
       // A removal made while IndexedDB was unavailable beats its old mirror.
       // Finish the deletion when the database is available again.
       if (!liked.has(a.id) && lsGet('ws_unliked:' + a.id)) {
-        Promise.resolve(IDB.delete(a.id)).then(ok => { if (ok) clearRemoval(a.id); });
+        removals.set(a.id, []);
         return;
       }
       if (rekeyed.has(a.id)) Promise.resolve(IDB.put(a)).then(ok => {
-        if (ok) moved.forEach((key, old) => { if (key === a.id) IDB.delete(old); });
+        if (ok) moved.forEach((key, old) => { if (key === a.id) IDB.delete(old, key); });
       });
       if (!liked.has(a.id)) { liked.set(a.id, a); changed = true; }
     });
+    // Interrupted migrations can leave both w8 and es:w8 for the same article.
+    // Keep its removal marker until all of its actual storage keys are gone.
+    if (removals.size) {
+      for (const row of items) {
+        const key = moved.get(row?.id) ?? row?.id;
+        removals.get(key)?.push(IDB.delete(row.id, key));
+      }
+      for (const [key, writes] of removals) {
+        Promise.all(writes).then(results => { if (results.every(Boolean)) clearRemoval(key); });
+      }
+    }
     if (retarget(moved)) saveCollections();
     if (changed) { saveLiked(); updateBadge(); }
   });
@@ -310,7 +323,13 @@ const IDB = (() => {
   })).catch(() => false);
   return {
     put:    a  => tx('readwrite', s => s.put(a)),
-    delete: id => tx('readwrite', s => s.delete(id)),
+    delete: (id, key = id) => tx('readwrite', s => {
+      if (id === key) return s.delete(id);
+      // An English save can reuse a legacy key since getAll. Check the
+      // current row and remove it within the same transaction.
+      const read = s.get(id);
+      read.onsuccess = () => { if (read.result && savedKey(read.result) === key) s.delete(id); };
+    }),
     getAll: () => open().then(d => new Promise((res) => {
         const req = d.transaction('articles','readonly').objectStore('articles').getAll();
         req.onsuccess = () => res(req.result || []);
@@ -529,7 +548,7 @@ function renderHistory(opening = false) {
       const [value, unit] = ago < 3600000 ? [Math.floor(ago/60000), 'minute'] : ago < 86400000 ? [Math.floor(ago/3600000), 'hour'] : [Math.floor(ago/86400000), 'day'];
       try { timeStr = new Intl.RelativeTimeFormat(curLang, {numeric: 'auto', style: 'short'}).format(-value, unit); } catch { timeStr = value + unit[0] + ' ago'; }
     }
-    return `<button type="button" class="hi${h.src==='wiki'?'':' voyage'}" data-url="${esc(h.url)}">
+    return `<button type="button" class="hi${h.src==='wiki'?'':' voyage'}" data-url="${esc(h.url)}" data-key="${esc(key)}">
       ${image && /^https:\/\//i.test(image) ? `<span class="saved-image"><img src="${esc(image)}" alt="" loading="lazy" decoding="async" data-fallback="parent"></span>` : ''}
       <div class="hi-src${h.src==='wiki'?'':' voyage'}">${uiIcon(h.src==='wiki'?'sources':'map')}<span>${h.src==='wiki'?'Wikipedia':'Wikivoyage'}</span></div>
       <div class="hi-time">${timeStr}</div>
@@ -691,9 +710,9 @@ function selectDepthPages(pages,depth,lang='en') {
 }
 async function fetchWikiRandom() {
   const requestGen=fillGeneration,lang=curLang,api=`https://${lang}.wikipedia.org/w/api.php?action=query&format=json&origin=*`;
-  const data=await fetchOne(api+'&generator=random&grnnamespace=0&grnlimit=20&prop=pageviews%7Cextracts%7Cpageimages%7Cdescription&pvipdays=14&exintro=1&exchars=800&explaintext=1&exlimit=max&pilicense=any&piprop=thumbnail&pithumbsize=640&pilimit=max');
+  const data=await fetchOne(api+'&generator=random&grnnamespace=0&grnlimit=20&prop=pageviews%7Cextracts%7Cpageimages%7Cdescription%7Cpageprops&ppprop=disambiguation&pvipdays=14&exintro=1&exchars=800&explaintext=1&exlimit=max&pilicense=any&piprop=thumbnail&pithumbsize=640&pilimit=max');
   if(requestGen!==fillGeneration||!data?.query?.pages)return [];
-  const renderable=Object.values(data.query.pages).filter(p=>p?.thumbnail?.source&&isValidTitle(p.title)&&stripHtml(p.extract||'').length>=MIN_EXTRACT&&!/^topics referred to by the same term$/i.test(p.description||''));
+  const renderable=Object.values(data.query.pages).filter(p=>p?.thumbnail?.source&&isValidTitle(p.title)&&!isDisambiguationPage(p)&&stripHtml(p.extract||'').length>=MIN_EXTRACT);
   // Views arrive for only five pages per request; complete up to ten more.
   const missing=renderable.filter(p=>!p.pageviews).slice(0,10);
   await Promise.all(Array.from({length:Math.ceil(missing.length/5)},async(_,i)=>{
@@ -748,7 +767,7 @@ function fetchOne(url) {
     if (r.status === 429) {
       const value = r.headers.get('Retry-After') || '';
       const delay = /^\d+(\.\d+)?$/.test(value) ? Number(value)*1000 : Date.parse(value)-Date.now();
-      apiCooldownUntil = Date.now() + (Number.isFinite(delay) ? Math.max(1000,delay) : 30000);
+      apiCooldownUntil = Math.max(apiCooldownUntil, Date.now() + (Number.isFinite(delay) ? Math.max(1000,delay) : 30000));
       return null;
     }
     return r.ok ? r.json() : null;
@@ -757,9 +776,14 @@ function fetchOne(url) {
 
 // ── ARTICLE VALIDATORS ────────────────────────────────────────────────────
 function isValidTitle(t) { return t && !BAD_TITLE_RE.test(t.trim()); }
-function wikiPageToArticle(p, lang='en') {
-  const desc = typeof p.description === 'string' ? stripHtml(p.description).slice(0,160) : '';
-  return { id:'w'+p.pageid, src:'wiki', title:p.title, body:stripHtml(p.extract||''), img:p.thumbnail.source, url:`https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`, ...(desc ? {desc} : {}) };
+function isDisambiguationPage(p) {
+  return Object.hasOwn(p.pageprops || {}, 'disambiguation') || /^topics referred to by the same term$/i.test(p.description || '');
+}
+function wikiPageToArticle(p, lang='en', src='wiki') {
+  const guide = src === 'how';
+  const desc = typeof p.description === 'string' ? stripHtml(p.description).replace(/\s+/g,' ').trim().slice(0,160) : '';
+  return { id:(guide?'v':'w')+p.pageid, src, title:p.title, body:stripHtml(p.extract||''), img:p.thumbnail?.source||'',
+    url:`https://${lang}.${guide?'wikivoyage':'wikipedia'}.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`, ...(desc ? {desc} : {}) };
 }
 
 // ── FETCH FUNCTIONS ────────────────────────────────────────────────────────
@@ -777,19 +801,16 @@ async function fetchVoyage() {
     // Random fallback — ONE Action API call for 20 candidates. The previous
     // REST approach fired 16 parallel requests per call (up to 80 per fill),
     // which tripped Wikimedia's per-IP rate limiting and killed the feed.
-    const url = [`https://${lang}.wikivoyage.org/w/api.php`,'?action=query','&generator=random','&grnnamespace=0','&grnlimit=20','&prop=extracts%7Cpageimages','&exintro=1','&exchars=600','&explaintext=1','&exlimit=max','&pilicense=any&piprop=thumbnail','&pithumbsize=640','&pilimit=max','&format=json','&origin=*'].join('');
+    const url = [`https://${lang}.wikivoyage.org/w/api.php`,'?action=query','&generator=random','&grnnamespace=0','&grnlimit=20','&prop=extracts%7Cpageimages%7Cdescription%7Cpageprops','&ppprop=disambiguation','&exintro=1','&exchars=600','&explaintext=1','&exlimit=max','&pilicense=any&piprop=thumbnail','&pithumbsize=640','&pilimit=max','&format=json','&origin=*'].join('');
     const data = await fetchOne(url);
     if(requestGen!==fillGeneration)return [];
     if (data?.query?.pages) {
       const good = Object.values(data.query.pages).filter(p => {
-        if (!Number.isSafeInteger(p.pageid) || p.pageid<1 || !isValidTitle(p.title)) return false;
+        if (!Number.isSafeInteger(p.pageid) || p.pageid<1 || !isValidTitle(p.title) || isDisambiguationPage(p)) return false;
         const s = stripHtml(p.extract||'').slice(0,500);
         // Same phrasebook and topic titles as worker/travel.js (this direct fallback has no categories).
         return s.length >= 40 && !/^(?:travel topics?|itineraries|Культурное наследие|Природные памятники)(?:[ :/]|$)/i.test(p.title) && !/\bphrasebooks?\b|^Sprachführer\b|^Guías? de conversación\b|^Guides? linguistiques?\b|^שיחו[ןנ]|^Frasari[oi]?\b|会話集$|^Taalgids\b|^Rozmówki\b|^Guias? de conversação\b|разговорник|会话手册|會話手冊/iu.test(p.title) && !/^Guía de \p{Ll}/u.test(p.title);
-      }).slice(0,20).map(p => ({
-        id:'v'+p.pageid, src:'how', title:p.title, body:stripHtml(p.extract||''), img:p.thumbnail?.source||'',
-        url:`https://${lang}.wikivoyage.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,
-      }));
+      }).slice(0,20).map(p => wikiPageToArticle(p, lang, 'how'));
       if (good.length) return good;
     }
   }
@@ -1959,11 +1980,14 @@ function resetFeed() {
 }
 
 // ── PULL TO REFRESH ──────────────────────────────────────────────────────
+// When magnified, a drag pans the page for both the pager and pull-to-refresh.
+const feedZoomed = () => window.visualViewport?.scale > 1.05;
 {
   const feed = document.getElementById('feed');
   const ptr = document.getElementById('ptrIndicator');
   let ptrStartX = 0, ptrStartY = 0, ptrActive = false, ptrDist = 0, ptrTimer = null;
   const PTR_THRESHOLD = 80;
+  const pullBlocked = () => feedMotionLocked || feed.scrollTop > 5 || feedZoomed();
 
   function dismissPull() {
     if (!ptrActive && ptrTimer === null) return;
@@ -1977,10 +2001,11 @@ function resetFeed() {
 
   feed.addEventListener('touchcancel', dismissPull, {passive:true});
   window.addEventListener('feed-reset', dismissPull);
+  window.visualViewport?.addEventListener('resize', () => { if (feedZoomed()) dismissPull(); });
   feed.addEventListener('touchstart', ev => {
     // A delayed refresh must never replace a newer interaction or source.
     dismissPull();
-    if (feedMotionLocked || feedAdrift() || feed.scrollTop > 5 || ev.touches.length !== 1) return;
+    if (pullBlocked() || feedAdrift() || ev.touches.length !== 1) return;
     ptrStartX = ev.touches[0].clientX;
     ptrStartY = ev.touches[0].clientY;
     ptrActive = true;
@@ -1989,7 +2014,7 @@ function resetFeed() {
 
   feed.addEventListener('touchmove', ev => {
     if (!ptrActive) return;
-    if (feedMotionLocked || feed.scrollTop > 5 || ev.touches.length !== 1) return dismissPull();
+    if (pullBlocked() || ev.touches.length !== 1) return dismissPull();
     const dx = Math.abs(ev.touches[0].clientX - ptrStartX);
     const dy = ev.touches[0].clientY - ptrStartY;
     // The feed sees this move before the document's horizontal swipe handler.
@@ -2008,13 +2033,13 @@ function resetFeed() {
   feed.addEventListener('touchend', ev => {
     if (!ptrActive) return;
     dismissPull();
-    if (ev.touches.length || feedMotionLocked || feed.scrollTop > 5 || ptrDist < PTR_THRESHOLD) return;
+    if (ev.touches.length || pullBlocked() || ptrDist < PTR_THRESHOLD) return;
     ptr.classList.add('loading');
     // Hold spinner briefly then refresh
     ptrTimer = setTimeout(() => {
       ptrTimer = null;
       ptr.classList.remove('loading');
-      if (feedMotionLocked || feed.scrollTop > 5) return;
+      if (pullBlocked()) return;
       resetFeed();
       toast('Feed refreshed');
     }, 600);
@@ -2268,6 +2293,8 @@ function removeLike(key) {
     // If the mirror is offline, remember this deletion before removing the
     // local copy. An old IDB row must not bring the article back on reload.
     if (!removed && !lsSet('ws_unliked:' + key, true)) return likeFailed();
+    // Another tab may have saved or removed articles while IndexedDB was busy.
+    refreshSavedState(['ws_liked']);
     const next = new Map(liked); next.delete(key);
     if (saveLiked(next) === false) {
       // A save made only in IndexedDB may have no local copy to remove.
@@ -2701,6 +2728,8 @@ function setDimImages(value) {
 function filterUpcoming(hidden) {
   const queued = queue.length;
   queue = queue.filter(a => !hidden(a));
+  // A faster topic may still have cards waiting for the others to catch up.
+  for (const pool of workerMix.pools.values()) pool.cards = pool.cards.filter(a => !hidden(a));
   const current = getCurrentFeedCard();
   const removed = new Set();
   for (let card = current?.nextElementSibling; card; ) {
@@ -2834,8 +2863,8 @@ document.getElementById('desktopHistoryBtn').addEventListener('click', openHisto
 document.getElementById('hpClose').addEventListener('click', closeAllPanels);
 document.getElementById('historyList').addEventListener('click', ev => {
   const hi = ev.target.closest('.hi'); if (!hi?.dataset.url) return;
-  // Offline, a saved article opens from its offline copy, as in Saved Articles.
-  const saved = !navigator.onLine && [...liked.values()].find(a => a.url === hi.dataset.url);
+  // Imports use ?curid= links while history can hold the article's title URL.
+  const saved = !navigator.onLine && liked.get(hi.dataset.key);
   if (saved) openAmbient({article: saved});
   else window.open(hi.dataset.url, '_blank', 'noopener');
 });
@@ -3005,7 +3034,11 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   const isCard = el => !!el?.classList?.contains('card');
   const neighbor = (card, direction) => direction > 0 ? card.nextElementSibling : card.previousElementSibling;
   const pageCards = () => Array.from(feed.querySelectorAll('.card'));
-  const curCard = () => getCurrentFeedCard();
+  // End cards are pages too. Never target the nearest article behind them.
+  const curCard = () => {
+    const card = getCurrentFeedCard('.card');
+    return card?.dataset.id ? card : null;
+  };
 
   // A swipe save ticks the header count where it is on screen (desktop). On
   // phones the count lives in the menu, so nothing flashes there.
@@ -3799,7 +3832,6 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     feed.addEventListener(type, listener, options);
     coach?.addEventListener(type, listener, options);
   }
-  const zoomed = () => window.visualViewport?.scale > 1.05;
 
   // Only pair completed, stationary taps on the same card, using the original
   // start-to-start window.
@@ -3821,7 +3853,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     const now = eventTime(ev), down = listOf(ev.touches), t = motionTime(nextFrame());
     clearTimeout(pressTimer);
     finishLost(down, now);
-    if (feedInputBlocked() || zoomed()) return clearTaps();
+    if (feedInputBlocked() || feedZoomed()) return clearTaps();
     const card = ev.target.closest?.('.card');
     let s;
     for (const point of listOf(ev.changedTouches)) {
@@ -4112,7 +4144,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   // feed. A magnified page gets native panning back to move around.
   const touchPages = 'ontouchstart' in window && !!window.visualViewport;
   function syncTouchPages() {
-    const magnified = zoomed();
+    const magnified = feedZoomed();
     if (touchPages) feed.classList.toggle('touch-pages', !magnified);
     if (magnified) { pauseTaps(); settleNow(); }
   }
@@ -4307,14 +4339,6 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     }
     if (keysWait() && ['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','PageDown','PageUp','Home','End',' '].includes(ev.key)) { ev.preventDefault(); return; }
 
-    if (ev.key === ' ') {
-      if(!ambientEnabled)return;
-      ev.preventDefault();
-      const card = curCard();
-      if (card) openAmbient(card);
-      return;
-    }
-
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
       // A held key pages at a pace the eye can follow.
@@ -4326,6 +4350,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     const card = curCard(); if (!card) return;
     const id = card.dataset.id;
     switch (ev.key) {
+      case ' ': if (ambientEnabled) { ev.preventDefault(); openAmbient(card); } break;
       case 'ArrowLeft':  ev.preventDefault(); flyByKey(-1); break;
       case 'ArrowRight': ev.preventDefault(); flyByKey(1); break;
       case 'l': case 'L': toggleLike(id); break;

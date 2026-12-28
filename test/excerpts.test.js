@@ -73,9 +73,9 @@ test('moving or reinserting an excerpt preserves its original text and observes 
   assert.equal(body.dataset.fullExcerpt, 'Original complete article excerpt');
 });
 
-const ambientCode = source.slice(source.indexOf('// Ambient mode shows'), source.indexOf('// Dismiss only genuine backdrop clicks'));
+const ambientCode = source.slice(source.indexOf('function chooseExcerpt('), source.indexOf('// Dismiss only genuine backdrop clicks'));
 // Simulated layout: the ambient panel holds 200 characters of excerpt.
-function ambient() {
+function ambient(curLang = 'en', intl = Intl) {
   let open = false, onChange;
   const excerpt = {textContent: ''};
   const content = {clientHeight: 400, get scrollHeight() { return 200 + excerpt.textContent.length; }};
@@ -83,7 +83,7 @@ function ambient() {
   vm.runInNewContext(ambientCode, {
     document: {getElementById: id => id === 'ambientOverlay' ? overlay : excerpt},
     MutationObserver: class { constructor(callback) { onChange = callback; } observe() {} },
-    addEventListener() {}, Intl, curLang: 'en',
+    addEventListener() {}, Intl: intl, curLang,
   });
   return {excerpt, show(text) { excerpt.textContent = text; open = true; onChange(); }, close() { open = false; onChange(); }};
 }
@@ -110,6 +110,18 @@ test('ambient mode shortens an unusually long first sentence at a word boundary'
   view.show('An extraordinarily long opening sentence ' + 'that keeps going '.repeat(30) + 'until it ends.');
   assert.ok(view.excerpt.textContent.length <= 200 && view.excerpt.textContent.endsWith('…'));
   assert.doesNotMatch(view.excerpt.textContent, /\s…$/);
+});
+
+test('ambient mode shows a readable prefix when the opening has no spaces', () => {
+  for (const [lang, text] of [['ja', 'この地域には多くの山と川があり'.repeat(24)], ['zh', '这里的河流流经很多城市'.repeat(28)]]) {
+    for (const intl of [Intl, {}]) {
+      const view = ambient(lang, intl);
+      view.show(text + '。');
+      const shown = view.excerpt.textContent;
+      assert.ok(shown.length > 100 && shown.length <= 201 && shown.endsWith('…'), lang);
+      assert.ok(text.startsWith(shown.slice(0, -1)), 'preserves the original text');
+    }
+  }
 });
 
 test('cards never end on a fragment cut off at the source length limit', () => {

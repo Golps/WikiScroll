@@ -16,6 +16,16 @@ test('client honors global 429 cooldown without a second fetch',async()=>{
   assert.equal(calls,1);
   assert.ok(vm.runInContext('apiCooldownUntil-Date.now()',context)>179000);
 });
+test('overlapping direct requests preserve the longest Retry-After deadline',async()=>{
+  let now=100000,calls=0;
+  const c=vm.createContext({Date:{now:()=>now},AbortController,setTimeout,clearTimeout,fillGeneration:0,supplyControllers:new Set(),
+    fetch:async()=>new Response(null,{status:429,headers:{'Retry-After':++calls===1?'120':'5'}})});
+  vm.runInContext(network,c);
+  const url='https://en.wikipedia.org/w/api.php';
+  await Promise.all([c.fetchOne(url),c.fetchOne(url)]);
+  now+=6000;await c.fetchOne(url);assert.equal(calls,2);
+  now+=114000;await c.fetchOne(url);assert.equal(calls,3);
+});
 test('shared client fill budget stops nested fetches at five requests',async()=>{
   let calls=0;
   const context=vm.createContext({Date,AbortController,setTimeout,clearTimeout,fillGeneration:0,supplyControllers:new Set(),fetch:async()=>{calls++;return Response.json({ok:true});}});

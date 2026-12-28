@@ -60,6 +60,22 @@ test('429 cooldown applies to already queued jobs and honors long Retry-After va
  }finally{globalThis.fetch=oldFetch;}
 });
 
+test('late rate limits and maxlag cannot shorten an existing host cooldown',async t=>{
+ let now=100000;
+ t.mock.method(Date,'now',()=>now);
+ const responses=[];
+ t.mock.method(globalThis,'fetch',()=>new Promise(resolve=>responses.push(resolve)));
+ const cooldowns=new Map(),host='en.wikipedia.org',url='https://'+host+'/w/api.php';
+ const requests=Array.from({length:3},()=>createWork(env,{},createNetwork(cooldowns)).upstream(url));
+ await new Promise(setImmediate);
+ responses[0](new Response(null,{status:429,headers:{'Retry-After':'120'}}));await requests[0];
+ now+=1000;
+ responses[1](new Response(null,{status:503,headers:{'Retry-After':'10'}}));await requests[1];
+ const network=createNetwork(cooldowns),after503=network.delay(host);
+ responses[2](Response.json({error:{code:'maxlag'}}));await requests[2];
+ assert.deepEqual([after503,network.delay(host)],[119000,119000]);
+});
+
 test('every cold topic/depth/help combination stays under the combined operation budget',async()=>{
  const oldCache=globalThis.caches;globalThis.caches={default:cache()};
  const counts=[];
@@ -237,7 +253,7 @@ test('independent invocation queues still share Wikimedia Retry-After cooldowns'
 });
 
 test('cooldown recovery reads eight cache slots, deduplicates, excludes expired/partial cards and never fetches',async()=>{
- const store=cache(),base=new Request('https://wikiscroll.com/api/topics?v=8&topic=help&lang=en&depth=3&batch=60');
+ const store=cache(),base=new Request('https://wikiscroll.com/api/topics?v=9&topic=help&lang=en&depth=3&batch=60');
  let reads=0;const original=globalThis.fetch;globalThis.fetch=()=>{throw Error('cache recovery must not fetch upstream');};
  try{
   for(const [slot,body] of [[60,{articles:[{id:'w1'},{id:'w2'}]}],[61,{articles:[{id:'w1'},{id:'w3'}]}],[62,{articles:[{id:'w4'}],partial:true}],[63,{articles:[{id:'w5'}],cached_at:new Date(Date.now()-86400001).toISOString()}],[0,{articles:[{id:'w6'}]}]]){

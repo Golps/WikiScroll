@@ -1568,9 +1568,20 @@ async function noteWorkerCooldown(response,gen,key,payload){
  if(code==='upstream_rate_limited'&&pendingWorkerBatch&&key===workerSourceKey(pendingWorkerBatch.params.get('mode'),pendingWorkerBatch.params.get('lang'))){pendingWorkerBatch.cacheRecovery=true;pendingWorkerBatch.cachedScan??=0;}
  return {delay,code};
 }
+// During a cooldown, only cache recovery can complete a topic rotation.
+// A late upstream pause may have no pending foreground request to scan.
+function shouldDrainWorkerMix(){
+  if(!mixingWorkerTopics())return false;
+  const now=Date.now();
+  if(now<workerGlobalCooldownUntil)return true;
+  const canScan=pendingWorkerBatch?.cacheRecovery&&(pendingWorkerBatch.cachedScan||0)<8;
+  return !canScan&&now<(workerOutages.get(workerSourceKey())||0);
+}
 async function fetchWorkerBatch(gen) {
   lastWorkerTopic='';
   if(Date.now()<workerCooldownUntil){
+    // A global limit also applies to cache scans from an earlier upstream pause.
+    if(pendingWorkerBatch&&Date.now()<workerGlobalCooldownUntil)pendingWorkerBatch.cacheRecovery=false;
     if(pendingWorkerBatch?.cacheRecovery&&articles.length)return fetchCachedSupply(pendingWorkerBatch,gen);
     // A feed opened or switched during a known outage (a new depth or filter
     // on the same source) gets the outage stand-ins without another request.
@@ -1684,7 +1695,15 @@ function collectLateSupply(pending,gen) {
         if(!data.partial)return;
       }catch{return;}finally{clearTimeout(timer);supplyControllers.delete(controller);}
     }
-  })().finally(()=>{lateSupplyTasks.delete(token);if(active()&&queue.length<QUEUE_MIN)scheduleRefill();});
+  })().finally(()=>{
+    lateSupplyTasks.delete(token);
+    if(!active())return;
+    // A background reply can be the last request before a long cooldown.
+    if(Date.now()<workerCooldownUntil&&gen!==pausedFeedGeneration&&shouldDrainWorkerMix()){
+      if(dealWorkerTopics(gen,true))ensureFeedAhead();
+    }
+    if(queue.length<QUEUE_MIN)scheduleRefill();
+  });
 }
 function fillQueue() {
   const gen=fillGeneration,active=()=>gen===fillGeneration&&gen!==pausedFeedGeneration;
@@ -1714,7 +1733,8 @@ function fillQueue() {
           const cached=mixingWorkerTopics()&&articles.length&&Date.now()<workerCooldownUntil&&pendingWorkerBatch?.cacheRecovery?pendingWorkerBatch:null;
           const batch=await fetchWorkerBatch(gen);
           if(!active())return;
-          const drain=cached&&(!cached.cacheRecovery||cached.cachedScan>=8||cached.cachedScan%curTopics.size===0);
+          const drain=Date.now()<workerCooldownUntil&&shouldDrainWorkerMix()||
+            cached&&(!cached.cacheRecovery||cached.cachedScan>=8||cached.cachedScan%curTopics.size===0);
           added=acceptWorkerSupply(batch,gen,lastWorkerTopic,drain);
           // Mixed topics: cards can wait for a topic not asked yet, so ask it next.
           if(!added&&mixingWorkerTopics()&&(lastWorkerTopic||cached?.cacheRecovery&&cached.cachedScan<8))continue;

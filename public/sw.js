@@ -1,5 +1,5 @@
-const CACHE='wikiscroll-atlas-v214';
-const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=27','/i18n.js?v=61','/features.js?v=84','/webmcp.js?v=5','/','/app.js?v=188','/atlas.js?v=64','/manifest.json',/* ASTRO_STYLES */];
+const CACHE='wikiscroll-atlas-v216';
+const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=27','/i18n.js?v=61','/features.js?v=84','/webmcp.js?v=5','/','/app.js?v=189','/atlas.js?v=64','/manifest.json',/* ASTRO_STYLES */];
 const DICTIONARIES=['/translations/es.js?v=25','/translations/fr.js?v=25','/translations/de.js?v=25','/translations/it.js?v=25','/translations/pt.js?v=25','/translations/ru.js?v=25','/translations/ja.js?v=25','/translations/zh.js?v=25','/translations/ar.js?v=25','/translations/hi.js?v=25','/translations/ko.js?v=25','/translations/nl.js?v=25','/translations/pl.js?v=25','/translations/he.js?v=25'];
 const DIGESTS={/* SHELL_DIGESTS */};
 // Wikimedia serves article images from both hosts (thumb.wikimedia.org since 2026).
@@ -113,6 +113,10 @@ async function checkPage(url,response){
   const html=await response.clone().text();
   const other=[...html.matchAll(/(?:src|href)="(\/(?:_astro\/[^"]+|[^"?]+\.(?:js|css)\?v=\d+))"/g)].find(([,file])=>!SHELL.includes(file));
   if(!response.ok||other)throw Error(url+(other?' is from another release: '+other[1]:' answered '+response.status));
+  // A 200 error page, the other route or a truncated shell can have no
+  // unfamiliar assets. Require this page's entry script and complete body.
+  const entry=SHELL.find(file=>file.startsWith(url==='/'?'/app.js?v=':'/about-page.js?v='));
+  if(!entry||!html.includes(`src="${entry}"`)||!html.includes('</body>'))throw Error(url+' is incomplete');
 }
 async function cacheShell(cache){
   const pages=await Promise.all(SHELL.filter(url=>url.endsWith('/')).map(async url=>{

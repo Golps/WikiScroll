@@ -11,7 +11,7 @@ import {capFor, createBuckets, packSet, SHARD_SIZE} from './build-library.mjs';
 
 const set = 'topic-en-science-3';
 const modes = {
-  reference: {maxPendingChars: 0}, // Write every line, keep every bucket.
+  reference: {maxPendingBytes: 0}, // Write every line, keep every bucket.
   batched: {},
   optimized: {limitFor: capFor},
 };

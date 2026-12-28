@@ -517,12 +517,13 @@ function bucketPicker(set, limit, random) {
   };
 }
 
-// Batch complete NDJSON lines. Bound pending text across all the open gzip
-// streams as well as per stream, since a build can have thousands of them.
-const BATCH_CHARS = 16 * 1024, MAX_PENDING_CHARS = 8 * 1024 * 1024;
-export function createBuckets(dir, {limitFor = () => Infinity, random = Math.random, maxPendingChars = MAX_PENDING_CHARS} = {}) {
+// Batch complete NDJSON lines. Cap reserved buffer space across the thousands
+// of streams a build can open. Large lines and unbuffered streams write directly.
+const BATCH_BYTES = 8 * 1024, MAX_PENDING_BYTES = 8 * 1024 * 1024;
+export function createBuckets(dir, {limitFor = () => Infinity, random = Math.random, maxPendingBytes = MAX_PENDING_BYTES} = {}) {
+  const capacity = Math.min(BATCH_BYTES, maxPendingBytes);
   const pickers = new Map();
-  let pendingChars = 0;
+  let allocatedBytes = 0;
   const streams = new Map(), counts = Object.fromEntries(SETS.map(set => [set, 0]));
   const open = (set, bucket) => {
     const key = set + '/' + bucket;
@@ -530,7 +531,7 @@ export function createBuckets(dir, {limitFor = () => Infinity, random = Math.ran
       fs.mkdirSync(path.join(dir, set), {recursive: true});
       const gzip = zlib.createGzip({level: 1, windowBits: 12, memLevel: 6}), file = fs.createWriteStream(path.join(dir, set, bucket + '.ndjson.gz'));
       gzip.pipe(file);
-      streams.set(key, {gzip, file, pending: ''});
+      streams.set(key, {gzip, file, pending: null, size: 0});
     }
     return streams.get(key);
   };
@@ -543,20 +544,26 @@ export function createBuckets(dir, {limitFor = () => Infinity, random = Math.ran
       if (index < 0) return;
       const stream = open(set, index);
       const line = JSON.stringify(card) + '\n';
-      if (stream.pending.length + line.length < BATCH_CHARS && pendingChars + line.length <= maxPendingChars) {
-        stream.pending += line;
-        pendingChars += line.length;
-        return;
+      const bytes = Buffer.byteLength(line);
+      if (stream.pending && stream.size + bytes > capacity) {
+        // gzip may retain the chunk after write returns. Never reuse it.
+        const batch = stream.pending.subarray(0, stream.size);
+        allocatedBytes -= stream.pending.length;
+        stream.pending = null;
+        stream.size = 0;
+        if (!stream.gzip.write(batch)) await once(stream.gzip, 'drain');
       }
-      const batch = stream.pending + line;
-      pendingChars -= stream.pending.length;
-      stream.pending = '';
-      if (!stream.gzip.write(batch)) await once(stream.gzip, 'drain');
+      if (!stream.pending && bytes <= capacity && allocatedBytes + capacity <= maxPendingBytes) {
+        stream.pending = Buffer.allocUnsafe(capacity);
+        allocatedBytes += capacity;
+      }
+      if (stream.pending) stream.size += stream.pending.write(line, stream.size);
+      else if (!stream.gzip.write(line)) await once(stream.gzip, 'drain');
     },
     async close() {
       await Promise.all([...streams.values()].map(stream => {
-        stream.gzip.end(stream.pending);
-        stream.pending = '';
+        stream.gzip.end(stream.pending?.subarray(0, stream.size));
+        stream.pending = null;
         return once(stream.file, 'close');
       }));
       streams.clear();

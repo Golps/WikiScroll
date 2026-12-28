@@ -76,17 +76,22 @@ test('batched writes keep sets separate and flush the final Unicode lines on clo
   assert.equal(contents(dir, 'how-en-city', bucketsFor('how-en-city') / 2), '{"id":"v1"}\n');
 });
 
-test('all bucket streams share the pending text budget and reuse it after a flush', async t => {
+test('streams share a byte budget and release space before oversized direct writes', async t => {
   const dir = temporaryDirectory(t);
-  const card = {id:'w1'}, line = JSON.stringify(card) + '\n';
+  const card = {id:'東京'}, line = JSON.stringify(card) + '\n';
+  const large = {id:'🌊'.repeat(30)};
   const writes = t.mock.method(zlib.Gzip.prototype, 'write');
-  const buckets = createBuckets(dir, {random: () => 0, maxPendingChars: 2 * line.length});
-  const calls = [];
-  for (const set of [topic, combo, combo, topic]) {
-    await buckets.add(set, card);
-    calls.push(writes.mock.callCount());
-  }
+  const buckets = createBuckets(dir, {random: () => 0, maxPendingBytes: 2 * Buffer.byteLength(line)});
+  await buckets.add(topic, card);
+  await buckets.add(topic, card);
+  assert.equal(writes.mock.callCount(), 0, 'two whole UTF-8 lines fit exactly');
+  await buckets.add(combo, card);
+  assert.equal(writes.mock.callCount(), 1, 'a second stream writes directly while the budget is full');
+  await buckets.add(topic, large);
+  assert.equal(writes.mock.callCount(), 3, 'flush the prefix before the oversized line');
+  await buckets.add(combo, card);
+  assert.equal(writes.mock.callCount(), 3, 'the second stream can now buffer');
   await buckets.close();
-  assert.deepEqual(calls, [0, 0, 1, 1], 'line three forces a flush and frees space for line four');
-  for (const set of [topic, combo]) assert.equal(contents(dir, set), line.repeat(2));
+  assert.equal(contents(dir, topic), line.repeat(2) + JSON.stringify(large) + '\n');
+  assert.equal(contents(dir, combo), line.repeat(2));
 });

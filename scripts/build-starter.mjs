@@ -184,11 +184,16 @@ export async function libraryPool(fetchJSON = libraryJSON, lang = 'en', {root = 
   const taken = new Set(), sets = {}, target = targetFor(lang);
   for (const set of setsFor(lang)) {
     const src = set.startsWith('how') ? 'how' : 'wiki', cards = [];
+    let unreadable = false;
     for (const shard of shuffle([...Array(Math.max(0, manifest.sets[set] | 0)).keys()])) {
       if (cards.length >= target) break;
       const batch = await fetchJSON(`${base}${manifest.base}${set}/${shard}.json`);
-      for (const card of Array.isArray(batch) ? batch : []) if (validCard(card, src, lang) && !taken.has(card.id)) { taken.add(card.id); cards.push(card); }
+      if (!Array.isArray(batch)) { unreadable = true; continue; }
+      for (const card of batch) if (validCard(card, src, lang) && !taken.has(card.id)) { taken.add(card.id); cards.push(card); }
     }
+    // A failed download cannot establish that a travel set is too small.
+    // Keep this edition's previous pool and retry the build next time.
+    if (unreadable && cards.length < minimumFor(lang)) return null;
     sets[set] = cards.slice(0, target);
   }
   return {sets, build: manifest.build};

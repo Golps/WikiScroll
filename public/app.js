@@ -938,7 +938,7 @@ function restoreOutageReserve() {
   for(const [key,saved] of Object.entries(stored)){
     const [version,mode,lang]=key.split('|');
     if(key===current||version!=='topics-v5'||mode!==curMode||lang!==curLang||!(Date.now()-saved?.at<7*864e5)||!Array.isArray(saved.items))continue;
-    for(const a of saved.items)if(validReserveArticle(a)&&(!curTopics.size||curTopics.has(a.topic)))items.push(a);
+    for(const a of saved.items)if(validReserveArticle(a)&&(curMode!=='wiki'||!curTopics.size||curTopics.has(a.topic)))items.push(a);
   }
   return items;
 }
@@ -946,12 +946,15 @@ function acceptSupply(batch,gen,randomize=true) {
   if(gen!==fillGeneration)return 0;
   let added=0;
   for(const a of randomize?shuffled(batch||[]):batch||[]) {
-    if(!validReserveArticle(a)||feedSeen.has(a.id)||hiddenMature(a)||hiddenImageless(a))continue;
-    if(curMode==='wiki'&&helpOnly()&&!matchesHelpTypes(a))continue;
+    if(!canQueue(a))continue;
     feedSeen.add(a.id);queue.push(a);added++;
   }
   if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
   return added;
+}
+function canQueue(a) {
+  return validReserveArticle(a)&&!feedSeen.has(a.id)&&!hiddenMature(a)&&!hiddenImageless(a)
+    &&(curMode!=='wiki'||!helpOnly()||matchesHelpTypes(a));
 }
 // The Worker answers one topic per request (/api/topics). With several topics
 // selected, each answer waits in its topic's pool and the pools are dealt in
@@ -998,15 +1001,15 @@ function dealWorkerTopics(gen){
 function acceptWorkerSupply(batch,gen,asked=''){
   if(gen!==fillGeneration)return 0;
   if(!mixingWorkerTopics())return acceptSupply(batch,gen);
-  const pools=workerMixPools(gen);
+  const pools=workerMixPools(gen),askedPool=pools.get(asked),before=askedPool?.cards.length;
   for(const a of shuffled(batch||[])){
     const pool=pools.get(a?.topic);
-    if(!pool||!validReserveArticle(a)||feedSeen.has(a.id)||hiddenMature(a)||hiddenImageless(a))continue;
-    if(helpOnly()&&!matchesHelpTypes(a))continue;
+    if(!pool||!canQueue(a))continue;
     feedSeen.add(a.id);pool.cards.push(a);
   }
-  const pool=pools.get(asked);
-  if(pool)pool.dryUntil=(batch||[]).some(a=>a?.topic===asked)?0:Date.now()+WORKER_MIX_DRY_MS;
+  // Duplicates and filtered results cannot advance the mix. Let the other
+  // topics keep serving cards until this one has something new to offer.
+  if(askedPool)askedPool.dryUntil=askedPool.cards.length>before?0:Date.now()+WORKER_MIX_DRY_MS;
   return dealWorkerTopics(gen);
 }
 // The starter pool (scripts/build-starter.mjs) is grouped by source, language
@@ -1456,8 +1459,9 @@ function startStartupFallback(gen,outage=false) {
       // gate still holds these cards until the link resolves or is dismissed.
       const needsFeed=()=>gen===fillGeneration&&!articles.some(a=>!a.sharedOpening);
       if(!needsFeed())return;
-      let backup=restoreFeedReserve(),standIn=false;
-      if(!backup.length&&outage){backup=restoreOutageReserve();standIn=true;}
+      // Preferences may have changed since this reserve was written.
+      let backup=restoreFeedReserve().filter(canQueue),standIn=false;
+      if(!backup.length&&outage){backup=restoreOutageReserve().filter(canQueue);standIn=true;}
       if(!backup.length)backup=await loadStarterLibrary(gen,outage);
       if(standIn)backup=backup.map(a=>({...a,outage:true}));
       if(!needsFeed())return;

@@ -154,6 +154,24 @@ test('Only these articles rejects untagged supply while Off and Show tags leave 
  }
 });
 
+test('an all-filtered or duplicate topic batch does not strand readable cards in another topic', async () => {
+  for (const duplicates of [false, true]) {
+    const h=harness();
+    h.context.crypto=crypto;
+    h.run("curTopics=new Set(['tech','arts']);workerBatch=0;fetchWorkerBatch=liveFetchWorkerBatch;");
+    let next=100;
+    h.context.fetch=async path=>{
+      const topic=new URL(path,'https://example.org').searchParams.get('topic');
+      const cards=topic==='arts'?batch(40,next+=40):[duplicates?article(1):{...article(1),mature:1}];
+      return Response.json({articles:cards.map(a=>({...a,topic}))});
+    };
+    await h.run('fillQueue()');
+    const ids=[...h.state().queue,...h.state().articles];
+    assert.ok(ids.length>=40,'serve the other topic when this one has nothing new');
+    assert.equal(ids.filter(id=>id==='w1').length,duplicates?1:0);
+  }
+});
+
 test('a cached reserve restores only the exact source, language, and preference context', () => {
   const h=harness();h.add(batch(25));h.run('ensureFeedAhead()');h.select(5);h.persist();
   assert.equal(h.run('restoreFeedReserve().length'),20);
@@ -337,6 +355,18 @@ async function outageOpening(settings,reserves={}){
 }
 const shown=h=>[...h.state().articles,...h.state().queue];
 const reserve=(key,items)=>({[key]:{at:Date.now(),items}});
+test('an unusable reserve does not prevent a safe offline opening',async()=>{
+  const h=harness();h.context.navigator.onLine=false;
+  h.storage.set('ws_feed_reserves',JSON.stringify(reserve(h.run('feedContextKey()'),[{...article(1),mature:1}])));
+  const f=h.run('startStartupFallback(fillGeneration)');await h.fire(0);await f;
+  assert.equal(h.starterRequests,1);
+  assert.ok(shown(h).length>0&&!shown(h).includes('w1'));
+  const travel=await outageOpening("curMode='how';curTopics.add('arts');",
+    reserve('topics-v5|how|en|3||{"place":"Japan","style":""}',batch(10,1,'how')));
+  assert.equal(travel.starterRequests,0,'Wikipedia topics do not filter Wikivoyage reserves');
+  assert.equal(shown(travel).length,10);
+});
+
 test('an outage shows cards at every discovery depth, not only Balanced',async()=>{
   for(const depth of [1,2,3,4,5]){
     const h=await outageOpening(`depthLevel=${depth};`);

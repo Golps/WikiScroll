@@ -139,11 +139,11 @@ export async function topicPages(topic,lang,depth,upstream,{help=false,helpTypes
   chosen=chosen.concat(pages.filter(p=>!taken.has(p.pageid)&&averageViews(p,lag)!==null).sort((a,b)=>distance(a)-distance(b)).slice(0,8-chosen.length));
  }
  state.chosen=chosen;
- // Optional tags on an ordinary topic feed take the scheduler's low-priority
- // lane. Cards are offered through `early` as soon as their text is ready;
- // the returned (and cached) batch waits for the tags.
+ // Queue text before optional tags can take the free slots. The reader
+ // gets the text through `early`; the cached batch waits for the tags.
+ const texts=completeExtracts(chosen,ids=>query(lang,extractParams(ids)));
  const tags=!needy&&HELP_LANGS.has(lang)?completeNeeds(lang,chosen,params=>query(lang,params,{optional:true})):null;
- await completeExtracts(chosen,ids=>query(lang,extractParams(ids)));
+ await texts;
  if(chosen.some(p=>p.extractMissing))sourceFailed=true;
  state.incomplete=chosen.some(p=>p.extractMissing)||(needy&&sourceFailed);
  if(tags&&!state.incomplete){const ready=readyArticles(chosen,topic,lang);if(ready.length)early?.(ready);}

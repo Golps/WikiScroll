@@ -1365,8 +1365,14 @@ body.light .hi-body, .light .hi-time {
 .map-container #mapCanvas {
   z-index: 0;
   touch-action: none;
+  background: #0e0e0e;
   width: 100%;
   height: 100%;
+}
+
+/* The land colour of each theme's tiles, for the moment before they arrive. */
+body.light .map-container #mapCanvas {
+  background: #fbf8f3;
 }
 
 .map-hdr {

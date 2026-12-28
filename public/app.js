@@ -4408,9 +4408,11 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
 // ── MAP EXPLORER (Wikivoyage) ─────────────────────────────────────────────
 // Browser-visible key; domain restrictions are managed by the owner in CARTO.
 const CARTO_BASEMAP_KEY = document.querySelector('meta[name="carto-basemap-key"]')?.content || '';
+// Always the double-size tiles: the map rests between whole zoom levels, where
+// single-size ones would be stretched and their labels blurred.
 function cartoTileURL(isDark,key=CARTO_BASEMAP_KEY) {
   const style=isDark?'dark_all':'voyager';
-  return 'https://{s}.basemaps.cartocdn.com/rastertiles/'+style+'/{z}/{x}/{y}{r}.png?key='+encodeURIComponent(key);
+  return 'https://{s}.basemaps.cartocdn.com/rastertiles/'+style+'/{z}/{x}/{y}@2x.png?key='+encodeURIComponent(key);
 }
 let mapInstance = null;
 let mapTiles = null;
@@ -4479,11 +4481,124 @@ function showMap(canvas, center, zoom) {
     mapInstance.setView(center, zoom, { animate: false });
     return;
   }
-  mapInstance = L.map(canvas, { zoomControl: false, attributionControl: true, scrollWheelZoom: true, zoomSnap: 1, wheelPxPerZoomLevel: 120 }).setView(center, zoom);
+  mapInstance = L.map(canvas, { zoomControl: false, attributionControl: true, scrollWheelZoom: false, zoomSnap: 0, minZoom: 1 }).setView(center, zoom);
   mapTiles = L.tileLayer(tiles, {
-    detectRetina:true, maxZoom: 19, subdomains: 'abcd', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    maxZoom: 19, subdomains: 'abcd', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
   }).addTo(mapInstance);
   L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
+  smoothMapZoom(mapInstance, mapTiles, canvas);
+}
+
+// Leaflet turns every bit of wheel movement into a jump of a whole zoom level and
+// ignores whatever arrives while that jump is animated, so a trackpad pinch
+// stutters. Here every way to zoom moves one target, and the map glides to it a
+// little each frame, holding still the place under the pointer. It draws through
+// the same internal calls as Leaflet's own touch pinch (1.9.4, pinned above).
+function smoothMapZoom(map, tiles, canvas) {
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  let frame = 0, last = 0, goal = 0, ease = 0, point = null, place = null, lastTiles = 0;
+  const clamp = zoom => Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), zoom));
+  const zoomNow = () => frame ? goal : map.getZoom();
+
+  // Whole pixels at rest keep the tiles sharp. While they are scaled, rounding
+  // would make them tremble.
+  const rounded = tiles._setZoomTransform;
+  tiles._setZoomTransform = function (level, center, zoom) {
+    if (!frame) return rounded.call(this, level, center, zoom);
+    const origin = map.project(center, zoom).subtract(map.getSize().divideBy(2)).add(map._getMapPanePos());
+    const scale = map.getZoomScale(zoom, level.zoom);
+    L.DomUtil.setTransform(level.el, level.origin.multiplyBy(scale).subtract(origin), scale);
+  };
+
+  const draw = zoom => {
+    const center = map.unproject(map.project(place, zoom).subtract(point).add(map.getSize().divideBy(2)), zoom);
+    map._move(center, zoom, { pinch: true, round: false });
+  };
+  const finish = () => {
+    cancelAnimationFrame(frame); frame = 0;
+    map._move(map.getCenter(), map.getZoom(), { pinch: true, round: false });
+    map._moveEnd(true);
+  };
+  const tick = now => {
+    // The first frame has no previous one; a long gap must not become a leap.
+    const passed = last ? Math.min(now - last, 50) : 16;
+    last = now;
+    const zoom = map.getZoom(), left = goal - zoom;
+    const done = Math.abs(left) < .002 || !ease;
+    draw(done ? goal : zoom + left * (1 - Math.exp(-passed / ease)));
+    if (done) { finish(); return; }
+    // Fill the edges on the way out instead of only at the end.
+    if (now - lastTiles > 120) { lastTiles = now; tiles._update(); }
+    frame = requestAnimationFrame(tick);
+  };
+  // `at` is the spot in the map that stays where it is; `ms` is how closely the
+  // map follows the target.
+  const zoomTo = (zoom, at, ms) => {
+    if (map._animatingZoom) map._onZoomTransitionEnd();
+    // A pointer that stays put keeps its place, so rounding can't add up.
+    if (!frame || !point.equals(at)) { point = at; place = map.containerPointToLatLng(at); }
+    goal = clamp(zoom); ease = ms;
+    if (frame) return;
+    if (Math.abs(goal - map.getZoom()) < 1e-6) return;
+    stopMap.call(map);
+    last = lastTiles = 0;
+    map._moveStart(true, false);
+    frame = requestAnimationFrame(tick);
+  };
+  // Leaflet stops whatever moves before a drag, a touch pinch or a new view.
+  const stopMap = map._stop;
+  map._stop = function () { if (frame) finish(); return stopMap.call(this); };
+
+  // Buttons, keys and double-clicks go to the next whole level. Pressing again on
+  // the way there adds another.
+  const step = (by, at = map.getSize().divideBy(2)) => {
+    if (!by) return map;
+    const from = zoomNow();
+    zoomTo(by > 0 ? Math.floor(from + .01) + by : Math.ceil(from - .01) + by, at, reduced?.matches ? 0 : 80);
+    return map;
+  };
+  map.zoomIn = (by = 1) => step(by);
+  map.zoomOut = (by = 1) => step(-by);
+  map.setZoom = zoom => step(zoom - map.getZoom());
+  map.setZoomAround = (at, zoom) => step(zoom - map.getZoom(), at);
+
+  // Listening on the way down reaches the place's label too, which keeps the wheel
+  // to itself.
+  canvas.addEventListener('wheel', ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (!ev.deltaY || map.dragging?.moving()) return;
+    const by = mapWheelZoom(ev);
+    zoomTo(zoomNow() + by, map.mouseEventToContainerPoint(ev), ev.ctrlKey ? 30 : 70);
+  }, { passive: false, capture: true });
+
+  // Safari on a Mac reports a trackpad pinch as gesture events. On touch screens
+  // it sends them as well, and there Leaflet's touch pinch does the work.
+  let touches = 0, startZoom = 0;
+  ['touchstart', 'touchend', 'touchcancel'].forEach(type => canvas.addEventListener(type, ev => { touches = ev.touches.length; }, { passive: true, capture: true }));
+  canvas.addEventListener('gesturestart', () => { startZoom = zoomNow(); }, true);
+  canvas.addEventListener('gesturechange', ev => {
+    if (touches || !(ev.scale > 0)) return;
+    mapUserMoved = true;
+    zoomTo(startZoom + Math.log2(ev.scale), map.mouseEventToContainerPoint(ev), 30);
+  }, true);
+}
+
+// Zoom levels for one wheel event, never more than one. Browsers report a trackpad
+// pinch as a wheel with Ctrl held, at 100 times the logarithm of the fingers'
+// spread, so the map can follow them exactly. A notch of a mouse wheel is a whole
+// level, and a two-finger scroll moves a level per 180 pixels.
+function mapWheelZoom(ev) {
+  const cap = levels => Math.max(-1, Math.min(1, levels));
+  if (ev.deltaMode) return cap(-ev.deltaY / (ev.deltaMode === 1 ? 3 : 1));
+  if (ev.ctrlKey) return cap(-ev.deltaY / (100 * Math.LN2));
+  const size = Math.abs(ev.deltaY), ticks = Math.abs(ev.wheelDeltaY || 0);
+  // On a Mac, a mouse wheel counts in multiples of this odd number and starts with
+  // a single one, too little to notice.
+  if (size % 4.000244140625 === 0) return -Math.sign(ev.deltaY) * cap(Math.max(.25, size / 180));
+  // Elsewhere a notch is 120 ticks, divided by the screen's scale in some browsers.
+  // Trackpads on a Mac report exactly three ticks per pixel.
+  const whole = size >= 30 && ticks > 0 && (ticks % 120 === 0 || Math.round(ticks * devicePixelRatio) % 120 === 0);
+  return whole && Math.abs(ticks - size * 3) > 1 ? -Math.sign(ev.deltaY) : cap(-ev.deltaY / 180);
 }
 
 async function openMap(article) {
@@ -4565,6 +4680,7 @@ async function openMap(article) {
 
 function closeMap() {
   mapRequest++;
+  mapInstance?._stop();
   document.getElementById('mapOverlay').classList.remove('open');
   document.getElementById('feed').focus();
 }
@@ -4574,7 +4690,7 @@ document.getElementById('mapOverlay').addEventListener('click', ev => {
 });
 
 // Prevent browser zoom on map (trackpad pinch-to-zoom sends wheel+ctrlKey)
-const mapContainer = document.querySelector('.map-container');
+const mapContainer = document.getElementById('mapOverlay');
 ['pointerdown', 'wheel', 'keydown'].forEach(type => document.getElementById('mapCanvas').addEventListener(type, () => { mapUserMoved = true; }, { passive: true }));
 mapContainer.addEventListener('wheel', ev => {
   if (ev.ctrlKey) ev.preventDefault();

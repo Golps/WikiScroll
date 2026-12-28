@@ -412,3 +412,20 @@ test('optional topic tags never hold back ready cards; the cached batch carries 
   assert.ok((await stored.clone().json()).articles.every(a=>a.needs?.includes('citations')));
  });
 });
+
+test('missing readership still releases usable cards without starting optional tags',async()=>{
+ const {topicPages}=await freshTopics();
+ const candidates=Array.from({length:8},(_,i)=>({pageid:i+1,ns:0,title:'Example '+i,branch:'Branch '+i}));
+ const state={candidates:[candidates]};let tags=0;
+ const cards=await topicPages('tech','en',3,async address=>{
+  const p=new URL(address).searchParams,prop=p.get('prop');
+  if(prop==='pageviews')return null;
+  if(prop==='categories')tags++;
+  return {query:{pages:Object.fromEntries(candidates.map((page,i)=>[page.pageid,{
+   ...page,extract:'A long enough introduction for this card. '.repeat(3),...(i<5?{pageviews:{a:25}}:{})
+  }]))}};
+ },{state});
+ assert.equal(cards.length,5);
+ assert.equal(state.incomplete,true);
+ assert.equal(tags,0,'a batch that cannot enter the cache needs no optional enrichment');
+});

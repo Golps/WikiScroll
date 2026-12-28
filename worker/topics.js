@@ -142,10 +142,11 @@ export async function topicPages(topic,lang,depth,upstream,{help=false,helpTypes
  // Queue text before optional tags can take the free slots. The reader
  // gets the text through `early`; the cached batch waits for the tags.
  const texts=completeExtracts(chosen,ids=>query(lang,extractParams(ids)));
- const tags=!needy&&HELP_LANGS.has(lang)?completeNeeds(lang,chosen,params=>query(lang,params,{optional:true})):null;
+ const tags=!sourceFailed&&!needy&&HELP_LANGS.has(lang)?completeNeeds(lang,chosen,params=>query(lang,params,{optional:true})):null;
  await texts;
  if(chosen.some(p=>p.extractMissing))sourceFailed=true;
- state.incomplete=chosen.some(p=>p.extractMissing)||(needy&&sourceFailed);
+ // Required category, metadata and readership failures stay retryable. Optional tags do not set sourceFailed.
+ state.incomplete=sourceFailed;
  if(tags&&!state.incomplete){const ready=readyArticles(chosen,topic,lang);if(ready.length)early?.(ready);}
  if(tags)await tags;
  supply?.remember(pages,lang);

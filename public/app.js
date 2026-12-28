@@ -4570,7 +4570,7 @@ function smoothMapZoom(map, tiles, canvas) {
     if (map._animatingZoom) map._onZoomTransitionEnd();
     // A pointer that stays put keeps its place, so rounding can't add up.
     if (!frame || !point.equals(at)) { point = at; place = map.containerPointToLatLng(at); }
-    goal = clamp(zoom); ease = ms;
+    goal = clamp(zoom); ease = reduced?.matches ? 0 : ms;
     if (frame) return;
     if (Math.abs(goal - map.getZoom()) < 1e-6) return;
     stopMap.call(map);
@@ -4587,7 +4587,7 @@ function smoothMapZoom(map, tiles, canvas) {
   const step = (by, at = map.getSize().divideBy(2)) => {
     if (!by) return map;
     const from = zoomNow();
-    zoomTo(by > 0 ? Math.floor(from + .01) + by : Math.ceil(from - .01) + by, at, reduced?.matches ? 0 : 80);
+    zoomTo(by > 0 ? Math.floor(from + .01) + by : Math.ceil(from - .01) + by, at, 80);
     return map;
   };
   map.zoomIn = (by = 1) => step(by);
@@ -4600,6 +4600,8 @@ function smoothMapZoom(map, tiles, canvas) {
   canvas.addEventListener('wheel', ev => {
     ev.preventDefault(); ev.stopPropagation();
     if (!ev.deltaY || map.dragging?.moving()) return;
+    // The wheel stops here in capture, before the opening panel's other listeners.
+    mapUserMoved = true;
     const by = mapWheelZoom(ev);
     zoomTo(zoomNow() + by, map.mouseEventToContainerPoint(ev), ev.ctrlKey ? 30 : 70);
   }, { passive: false, capture: true });
@@ -4724,7 +4726,7 @@ document.getElementById('mapOverlay').addEventListener('click', ev => {
 
 // Prevent browser zoom on map (trackpad pinch-to-zoom sends wheel+ctrlKey)
 const mapContainer = document.getElementById('mapOverlay');
-['pointerdown', 'wheel', 'keydown'].forEach(type => document.getElementById('mapCanvas').addEventListener(type, () => { mapUserMoved = true; }, { passive: true }));
+['pointerdown', 'keydown'].forEach(type => document.getElementById('mapCanvas').addEventListener(type, () => { mapUserMoved = true; }, { passive: true }));
 mapContainer.addEventListener('wheel', ev => {
   if (ev.ctrlKey) ev.preventDefault();
 }, { passive: false });

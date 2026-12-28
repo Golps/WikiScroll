@@ -101,7 +101,7 @@ const UA = 'WikiScroll-card-library/1.0 (https://wikiscroll.com; contact@wikiscr
 const IMAGE = /\.(jpe?g|png|gif|svg|webp)$/i;
 const BAD_TITLE = /^(list of|lists of|index of|outline of|timeline of|glossary of|comparison of)\b/i;
 const strip = s => String(s ?? '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-const shuffle = values => { const a = [...values]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const shuffle = (values, random) => { const a = [...values]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const fromTitle = title => String(title).replace(/_/g, ' ');
 const inBand = (views, [low, high]) => views !== null && views >= low && views <= high;
 
@@ -495,10 +495,34 @@ export function fillGuidePhoto(card, doc, gaps) {
 // each bucket is shuffled in memory. Millions of cards never sit in memory at once.
 // Capped sets keep a sample, so fewer buckets do; that keeps open files and
 // compressor memory bounded across hundreds of sets.
-const capFor = set => /-help-/.test(set) ? COMBO_CAP : set.startsWith('topic-') || set.startsWith('help-') ? SLICE_CAP : Infinity;
+export const capFor = set => /-help-/.test(set) ? COMBO_CAP : set.startsWith('topic-') || set.startsWith('help-') ? SLICE_CAP : Infinity;
 const styleSet = set => /^how-[a-z]+-[a-z]+$/.test(set);
 export const bucketsFor = set => styleSet(set) ? 8 : capFor(set) === Infinity ? BUCKETS : 16;
-export function createBuckets(dir) {
+// packSet reads buckets in order, carrying partial shards forward. Once a
+// prefix contains enough cards to fill the sample, no later bucket can be
+// read. Keep accepting the entire last needed bucket because it is shuffled.
+function bucketPicker(set, limit, random) {
+  const width = bucketsFor(set);
+  const sizes = new Uint32Array(width);
+  let end = width, kept = 0;
+  return () => {
+    // Always draw across the original range, even for cards we discard.
+    const index = Math.floor(random() * width);
+    if (limit === Infinity) return index;
+    if (index >= end) return -1;
+    sizes[index]++;
+    kept++;
+    while (end > 1 && kept - sizes[end - 1] >= limit) kept -= sizes[--end];
+    return index;
+  };
+}
+
+// Batch complete NDJSON lines. Bound pending text across all the open gzip
+// streams as well as per stream, since a build can have thousands of them.
+const BATCH_CHARS = 16 * 1024, MAX_PENDING_CHARS = 8 * 1024 * 1024;
+export function createBuckets(dir, {limitFor = () => Infinity, random = Math.random, maxPendingChars = MAX_PENDING_CHARS} = {}) {
+  const pickers = new Map();
+  let pendingChars = 0;
   const streams = new Map(), counts = Object.fromEntries(SETS.map(set => [set, 0]));
   const open = (set, bucket) => {
     const key = set + '/' + bucket;
@@ -506,19 +530,36 @@ export function createBuckets(dir) {
       fs.mkdirSync(path.join(dir, set), {recursive: true});
       const gzip = zlib.createGzip({level: 1, windowBits: 12, memLevel: 6}), file = fs.createWriteStream(path.join(dir, set, bucket + '.ndjson.gz'));
       gzip.pipe(file);
-      streams.set(key, {gzip, file});
+      streams.set(key, {gzip, file, pending: ''});
     }
-    return streams.get(key).gzip;
+    return streams.get(key);
   };
   return {
     counts,
     async add(set, card) {
       counts[set]++;
-      const stream = open(set, Math.floor(Math.random() * bucketsFor(set)));
-      if (!stream.write(JSON.stringify(card) + '\n')) await once(stream, 'drain');
+      if (!pickers.has(set)) pickers.set(set, bucketPicker(set, limitFor(set), random));
+      const index = pickers.get(set)();
+      if (index < 0) return;
+      const stream = open(set, index);
+      const line = JSON.stringify(card) + '\n';
+      if (stream.pending.length + line.length < BATCH_CHARS && pendingChars + line.length <= maxPendingChars) {
+        stream.pending += line;
+        pendingChars += line.length;
+        return;
+      }
+      const batch = stream.pending + line;
+      pendingChars -= stream.pending.length;
+      stream.pending = '';
+      if (!stream.gzip.write(batch)) await once(stream.gzip, 'drain');
     },
     async close() {
-      await Promise.all([...streams.values()].map(({gzip, file}) => { gzip.end(); return once(file, 'close'); }));
+      await Promise.all([...streams.values()].map(stream => {
+        stream.gzip.end(stream.pending);
+        stream.pending = '';
+        return once(stream.file, 'close');
+      }));
+      streams.clear();
     }
   };
 }
@@ -534,7 +575,7 @@ async function readBucket(file) {
 // Shards hold SHARD_SIZE cards; leftovers carry into the next bucket and a
 // partial last shard is dropped unless it is the only one. A cap keeps a
 // random sample: buckets are already random, so the first cards are.
-export async function packSet(bucketDir, set, outDir, shardSize = SHARD_SIZE, cap = Infinity) {
+export async function packSet(bucketDir, set, outDir, shardSize = SHARD_SIZE, cap = Infinity, random = Math.random) {
   let carry = [], count = 0, bytes = 0, cards = 0;
   // Validate the cards while they are in memory, before writing the shard.
   // An unused set may have zero shards, but a published shard must be usable.
@@ -550,7 +591,7 @@ export async function packSet(bucketDir, set, outDir, shardSize = SHARD_SIZE, ca
     count++; bytes += body.length; cards += list.length;
   };
   for (let bucket = 0, total = bucketsFor(set); bucket < total && cards + shardSize <= cap; bucket++) {
-    const mixed = shuffle([...carry, ...await readBucket(path.join(bucketDir, set, bucket + '.ndjson.gz'))]);
+    const mixed = shuffle([...carry, ...await readBucket(path.join(bucketDir, set, bucket + '.ndjson.gz'))], random);
     let i = 0;
     for (; i + shardSize <= mixed.length && cards + shardSize <= cap; i += shardSize) await write(mixed.slice(i, i + shardSize));
     carry = mixed.slice(i);
@@ -560,7 +601,7 @@ export async function packSet(bucketDir, set, outDir, shardSize = SHARD_SIZE, ca
 }
 
 export async function buildLibrary({lines, props, dailyTotal, levels, reach = new Map(), photoTitles = new Set(), voyage = null, outDir, tmpDir, build, source = {}}) {
-  const buckets = createBuckets(tmpDir), stats = {pages: 0, cards: 0, unknown: 0, guides: 0, guideBanners: 0, guideWikipedia: 0, guidesWithout: 0};
+  const buckets = createBuckets(tmpDir, {limitFor: capFor}), stats = {pages: 0, cards: 0, unknown: 0, guides: 0, guideBanners: 0, guideWikipedia: 0, guidesWithout: 0};
   // The caller finds the gaps before opening stdin, whose lines would otherwise be dropped meanwhile.
   const gaps = voyage ? voyage.gaps ?? await guidePhotoGaps(voyage) : new Map();
   let read = cirrusReader();

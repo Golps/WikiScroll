@@ -181,3 +181,90 @@ test('a twelve-topic pause releases the last cached cards even before a full rot
     assert.equal(h.run('new Set(queue.map(a => a.id)).size'), queued.length);
   }
 });
+
+test('a Worker limit releases buffered topics without requesting more until the exact retry', async () => {
+  for (const limit of ['plain', 'work', 'partial']) {
+    const h = harness(), requests = [];
+    h.run('let clock=1000; Date=class extends Date { static now(){return clock;} }; workerBatch=0;');
+    const cards = (topic, start) => Array.from({length:12}, (_, i) => ({id:'w'+(start+i), src:'wiki', topic}));
+    const paused = limit === 'partial' ? 0 : 1;
+    h.run('globalThis').fetch = async path => {
+      const p = new URL(path, 'https://wikiscroll.com').searchParams, topic = p.get('topic');
+      const index = requests.push(p) - 1;
+      if (index === paused) {
+        const headers = {'Retry-After':'60'};
+        if (limit === 'plain') return new Response('Please try again shortly.', {status:429, headers});
+        if (limit === 'work') return Response.json({code:'work_rate_limited', articles:[]}, {status:429, headers});
+        return Response.json({code:'work_rate_limited', partial:true, articles:cards(topic, 1)}, {headers});
+      }
+      return Response.json({articles:cards(topic, index*12+1)});
+    };
+    await h.run('fillQueue()');
+    h.run('clock+=59999');
+    await h.run('fillQueue()');
+    assert.equal(requests.length, paused+1, limit);
+    assert.equal(h.topicsQueued().length, 12, limit);
+    assert.equal(h.run('new Set(queue.map(a=>a.id)).size'), 12);
+    h.run('clock++');
+    await h.run('fillQueue()');
+    assert.equal(requests[paused+1].toString(), requests[paused].toString());
+    const resumed = h.topicsQueued().slice(12, 42);
+    assert.equal(new Set(resumed).size, 3);
+    assert.ok(longestRun(resumed) <= 2, resumed.join(','));
+  }
+});
+
+test('a partial Worker limit stops an earlier upstream cache scan', async () => {
+  const h = harness(), requests = [];
+  h.run('let clock=1000; Date=class extends Date { static now(){return clock;} }; articles.push({id:"w1"});');
+  h.run('globalThis').fetch = async path => {
+    const p = new URL(path, 'https://wikiscroll.com').searchParams;
+    requests.push(p);
+    if (p.has('cached')) return Response.json({cached_only:true, articles:[]});
+    if (requests.length === 1) return Response.json({code:'upstream_rate_limited'}, {status:503, headers:{'Retry-After':'3'}});
+    return Response.json({partial:true, code:'work_rate_limited', articles:[{id:'w2', src:'wiki', topic:p.get('topic')}]},
+      {headers:{'Retry-After':'60'}});
+  };
+  await h.run('fillQueue()');
+  const before = requests.length;
+  assert.ok(before > 1 && before < 9);
+  h.run('clock+=3000');
+  await h.run('fillQueue()');
+  assert.equal(requests[before].toString(), requests[0].toString());
+  assert.equal(requests.length, before+1);
+  assert.equal(h.topicsQueued().length, 1);
+});
+
+test('a late limit releases the mix after a foreground request finishes or while it overlaps', async () => {
+  const topics = ['space','arts','history','food','tech','music','science'];
+  for (const overlap of [false, true]) for (const code of ['work_rate_limited','upstream_rate_limited']) {
+    const h = harness({topics}), late = Promise.withResolvers(), next = Promise.withResolvers();
+    const sent = Promise.withResolvers(), expected = new Set();
+    let calls = 0;
+    h.run('globalThis').fetch = async path => {
+      const topic = new URL(path, 'https://wikiscroll.com').searchParams.get('topic');
+      const n = ++calls;
+      // Three identical partials move the original request to a background lane.
+      if (n === 4) await late.promise;
+      if (n === 5) { sent.resolve(); if (overlap) await next.promise; }
+      if (n === 4 && !overlap) return Response.json({code, articles:[]},
+        {status:code==='work_rate_limited'?429:503, headers:{'Retry-After':'60'}});
+      const articles = Array.from({length:12}, (_, i) => ({id:'w'+(n<=3?i:100*n+i), src:'wiki', topic}));
+      for (const a of articles) expected.add(a.id);
+      return n === 4 ? Response.json({partial:true, code, articles}, {headers:{'Retry-After':'60'}})
+        : Response.json({partial:n<=3, articles});
+    };
+    const filling = h.run('fillQueue()');
+    await sent.promise;
+    if (!overlap) await filling;
+    late.resolve();
+    await new Promise(setImmediate);
+    next.resolve();
+    await filling;
+    assert.equal(h.run('lateSupplyTasks.size'), 0);
+    assert.equal(calls, overlap ? 5 : 6);
+    const ids = JSON.parse(h.run('JSON.stringify(queue.map(a=>a.id))'));
+    assert.equal(ids.length, expected.size, code+' overlap='+overlap);
+    assert.deepEqual(new Set(ids), expected);
+  }
+});

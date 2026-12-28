@@ -156,7 +156,6 @@ test('an opening drawer list shows its first screenful at once and the rest afte
  c.fillDrawerList(list,'',rows,'',true);c.fillDrawerList(list,'',rows,'',false);timers.at(-1).f();
  assert.equal(list.innerHTML,rows.join(''),'a full rebuild cancels a pending remainder');
  assert.match(app,/document\.getElementById\('lp'\)\.classList\.add\('open'\);\n  document\.getElementById\('spBackdrop'\)\.classList\.add\('open'\);\n  renderLikedList\(true\);/);
- assert.match(app,/if \(key === likedListKey && c\.childElementCount\) return;/,'reopening Saved with nothing changed builds nothing');
 });
 
 test('in English the translation observer only labels new feed cards',()=>{

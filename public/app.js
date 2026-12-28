@@ -574,14 +574,16 @@ function renderHistory(opening = false) {
 // Building every card before the slide starts made Saved and History taps
 // feel slow on phones.
 const drawerListRest = new WeakMap();
-function fillDrawerList(c, head, rows, tail, opening) {
+function fillDrawerList(c, head, rows, tail, opening, renderRow = row => row) {
   clearTimeout(drawerListRest.get(c));
+  // Delay formatting Saved rows as well as inserting their HTML.
+  const batch = (from, to) => rows.slice(from, to).map(renderRow).join('');
   const first = opening ? 8 : rows.length;
-  c.innerHTML = head + rows.slice(0, first).join('') + (first < rows.length ? '' : tail);
+  c.innerHTML = head + batch(0, first) + (first < rows.length ? '' : tail);
   // The rest goes in small batches so a long library never blocks a frame.
   const more = (from, wait) => drawerListRest.set(c, setTimeout(() => {
     const to = from + 12;
-    c.insertAdjacentHTML('beforeend', rows.slice(from, to).join('') + (to < rows.length ? '' : tail));
+    c.insertAdjacentHTML('beforeend', batch(from, to) + (to < rows.length ? '' : tail));
     if (to < rows.length) more(to, 0);
   }, wait));
   if (first < rows.length) more(first, 400);
@@ -2379,7 +2381,7 @@ function updateTopicBadge() {
 
 // Saved Articles rebuilds its list only when what it shows has changed, so
 // reopening the drawer costs nothing.
-let likedListKey = '';
+let likedListKey = '', likedListItems = [];
 function renderLikedList(opening = false) {
   const heading=document.getElementById('collectionHeading');
   if(heading){const collection=activeCollection===null?null:collections[activeCollection];heading.textContent=collection?.name||'';heading.hidden=!collection;}
@@ -2387,16 +2389,20 @@ function renderLikedList(opening = false) {
   renderCollectionShare();
   const c = document.getElementById('likedList');
   let items = [...liked.values()].reverse();
-  const key = [activeCollection, JSON.stringify(collections), !navigator.onLine, deletedCollection ? 1 : 0,
-    items.map(a => a.id + '\u0001' + a.title + '\u0001' + (a.img || '')).join('\u0002')].join('\u0003');
-  if (key === likedListKey && c.childElementCount) return;
-  likedListKey = key;
-  clearTimeout(drawerListRest.get(c));
   // Filter by active collection
   if (activeCollection !== null && collections[activeCollection]) {
     const ids = new Set(collections[activeCollection].ids);
     items = items.filter(a => ids.has(a.id));
   }
+  // Each save is a new copy. An import and a feed card can have the same
+  // ID, title and image but different links and introductions.
+  const offline = !navigator.onLine;
+  const key = JSON.stringify([activeCollection, collections, offline, !!deletedCollection]);
+  if (key === likedListKey && c.childElementCount && items.length === likedListItems.length &&
+      items.every((article, index) => article === likedListItems[index])) return;
+  likedListKey = key;
+  likedListItems = items;
+  clearTimeout(drawerListRest.get(c));
   if (!items.length) {
     const msg = activeCollection !== null
       ? 'No articles in this collection yet. Add some from the "All" tab.'
@@ -2410,8 +2416,12 @@ function renderLikedList(opening = false) {
     c.insertAdjacentHTML('afterbegin', undoNotice());
     return;
   }
-  const offline = !navigator.onLine;
-  const row = a => {
+  const tail = activeCollection !== null ? `<div style="text-align:center;margin-top:12px;"><button class="li-btn" id="deleteCollBtn">Delete this collection</button></div>` : '';
+  fillDrawerList(c, undoNotice(), items, tail, opening, savedRowRenderer(activeCollection, collections, offline));
+}
+// Later batches belong to the same tab and collection list as the first.
+function savedRowRenderer(activeCollection, collections, offline) {
+  return a => {
     const inColls = collections.filter(col => col.ids.includes(a.id)).map(col => col.name);
     const collLabel = inColls.length ? `<div style="font-size:11px;color:var(--accent);margin-bottom:8px;"> ${esc(inColls.join(', '))}</div>` : '';
     const voyage = a.src !== 'wiki';
@@ -2423,15 +2433,13 @@ function renderLikedList(opening = false) {
       <div class="li-ttl" dir="auto">${esc(a.title)}</div>
       <div class="li-body" dir="auto">${esc(a.body.slice(0,130))}</div>
       <div class="li-acts">
-        <button class="li-btn" data-read="${esc(a.url)}">${atlasIcon.arrow}<span>Read</span></button>
+        <button class="li-btn" data-read="${esc(a.id)}">${atlasIcon.arrow}<span>Read</span></button>
         <button class="li-btn" data-share-url="${esc(a.url)}" data-share-title="${esc(a.title)}" data-share-id="${esc(a.id)}">${atlasIcon.share}<span>Share</span></button>
         <button class="li-btn" data-collect="${esc(a.id)}" title="Save to collection">${atlasIcon.bookmark}<span>Collect</span></button>
         <button class="li-btn" ${activeCollection !== null ? `data-uncollect="${esc(a.id)}" aria-label="Remove from this collection" title="Remove from this collection"` : `data-unlike="${esc(a.id)}"`}><svg class="atlas-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><span>Remove</span></button>
       </div>
     </div>`;
   };
-  const tail = activeCollection !== null ? `<div style="text-align:center;margin-top:12px;"><button class="li-btn" id="deleteCollBtn">Delete this collection</button></div>` : '';
-  fillDrawerList(c, undoNotice(), items.map(row), tail, opening);
 }
 function undoNotice() {
   return deletedCollection ? `<div class="coll-undo" role="status"><span>Collection deleted</span><button class="li-btn" id="undoDeleteBtn">Undo</button></div>` : '';
@@ -2439,8 +2447,10 @@ function undoNotice() {
 document.getElementById('likedList').addEventListener('click', ev => {
   const btn = ev.target.closest('.li-btn'); if (!btn) return;
   if (btn.dataset.read) {
-    if (!navigator.onLine) { const a = [...liked.values()].find(a => a.url === btn.dataset.read); if(a) openAmbient({article:a}); }
-    else window.open(btn.dataset.read,'_blank','noopener');
+    const article = liked.get(btn.dataset.read);
+    if (!article) return;
+    if (!navigator.onLine) openAmbient({article});
+    else window.open(article.url,'_blank','noopener');
   }
   else if (btn.dataset.collect) openCollectionChooser(btn.dataset.collect);
   else if (btn.dataset.unlike)   removeLike(btn.dataset.unlike);

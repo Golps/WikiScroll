@@ -724,6 +724,105 @@ test('a photo can be tapped once its article has all but landed, and a swipe can
   }
 });
 
+function finalArticle(kind, reduced = false) {
+  const h = harness(2, 700, [], reduced, true), end = h.cards[1];
+  h.context.articles.pop();
+  delete end.dataset.id;
+  end.classList.add(kind === 'library' ? 'library-end' : 'travel-end');
+  h.context.travelExhausted = kind === 'travel';
+  h.feed.querySelector = selector => selector === '.travel-end' && kind !== 'library' ? end : null;
+  h.feed.querySelectorAll = selector => selector === '.card' ? h.cards : [h.cards[0]];
+  return h;
+}
+
+test('saving the final guide or library article confirms the save before advancing to the end card', () => {
+  for (const kind of ['travel', 'library']) for (const reduced of [false, true]) {
+    for (const gesture of ['swipe', 'key', 'skip']) {
+      const h = finalArticle(kind, reduced);
+      if (gesture === 'swipe') stroke(h, h.cards[0], [[20, 40, 0], [20, 90, 0], [20, 140, 0]]);
+      else h.key(gesture === 'key' ? 'ArrowRight' : 'ArrowLeft');
+      h.step(1500);
+      assert.deepEqual(h.likes, gesture === 'skip' ? [] : ['w1'], kind + ' ' + gesture);
+      assert.equal(h.context.getCurrentFeedCard('.card'), h.cards[1]);
+      assert.equal(h.locked, false);
+    }
+  }
+});
+
+test('the last article stays put during a pending or failed save and while more guides load', async () => {
+  for (const kind of ['travel', 'library']) for (const success of [false, true]) {
+    const h = finalArticle(kind), write = Promise.withResolvers();
+    h.context.toggleLike = id => write.promise.then(ok => {
+      if (ok) h.context.liked.set(id, {});
+      return ok;
+    });
+    h.key('ArrowRight');
+    h.step(1200);
+    assert.equal(h.feed.scrollTop, 0);
+    write.resolve(success);
+    await new Promise(setImmediate);
+    h.step(1200);
+    assert.equal(h.feed.scrollTop, success ? 700 : 0);
+  }
+  const h = finalArticle('loading');
+  h.key('ArrowRight');
+  h.step(1200);
+  assert.deepEqual(h.likes, []);
+  assert.equal(h.feed.scrollTop, 0);
+});
+
+test('a confirmed IndexedDB-only swipe advances without submitting the same save again', async () => {
+  for (const kind of ['article', 'travel', 'library']) {
+    const h = kind === 'article' ? harness(2, 700, [], false, true) : finalArticle(kind);
+    const write = Promise.withResolvers();
+    let puts = 0;
+    // Use the real save path. A copy held only in IndexedDB is deliberately
+    // eligible for a new explicit save, even though this one just succeeded.
+    Object.assign(h.context, {
+      refreshSavedState() {}, saveLiked: () => false, clearRemoval: () => true, showLike() {},
+      IDB: {put() { return ++puts === 1 ? write.promise : new Promise(() => {}); }},
+    });
+    vm.runInContext(source.slice(source.indexOf('function saveArticle('), source.indexOf('function likeFailed(')), h.context);
+    stroke(h, h.cards[0], [[20, 40, 0], [20, 90, 0], [20, 140, 0]]);
+    h.step(1200);
+    assert.equal(h.feed.scrollTop, 0);
+    write.resolve(true);
+    await new Promise(setImmediate);
+    h.step(1200);
+    assert.equal(puts, 1, kind);
+    assert.ok(h.context.liked.has('w1'));
+    assert.equal(h.context.getCurrentFeedCard('.card'), h.cards[1]);
+  }
+});
+
+test('leaving the tab or paging away and back supersedes a pending swipe without cancelling the save', async () => {
+  for (const interruption of ['hidden', 'page']) {
+    const h = harness(3, 700, [], false, true), write = Promise.withResolvers();
+    h.context.toggleLike = id => write.promise.then(ok => {
+      if (ok) h.context.liked.set(id, {});
+      return ok;
+    });
+    h.key('ArrowRight');
+    h.step(1200);
+    if (interruption === 'hidden') {
+      h.context.document.hidden = true;
+      h.dispatch('document', 'visibilitychange');
+      h.context.document.hidden = false;
+      h.dispatch('document', 'visibilitychange');
+    } else {
+      h.key('ArrowDown'); h.step(1200);
+      assert.equal(h.feed.scrollTop, 700);
+      h.key('ArrowUp'); h.step(1200);
+    }
+    assert.equal(h.feed.scrollTop, 0);
+    write.resolve(true);
+    await new Promise(setImmediate);
+    h.step(1200);
+    assert.ok(h.context.liked.has('w1'));
+    assert.equal(h.feed.scrollTop, 0, interruption);
+  }
+});
+
 test('a swipe at an empty tail retains the current card and asks for supply', () => {
   const h = harness(1);
   h.key('ArrowLeft');
@@ -1264,6 +1363,40 @@ test('native controls and browser shortcuts keep their keyboard behavior', () =>
     assert.equal(ev.prevented, false);
     assert.equal(h.current(), 'w1');
     assert.deepEqual(h.likes, []);
+  }
+});
+
+test('holding a save, skip or article shortcut acts once until a fresh press', () => {
+  for (const reduced of [false, true]) for (const key of ['l', 's', 'r', 'm', 'ArrowLeft', 'ArrowRight']) {
+    const h = harness(8, 700, [], reduced), actions = [];
+    for (const article of h.context.articles) article.src = 'how';
+    h.context.openMap = h.context.doShare = h.context.window.open = () => actions.push(key);
+    h.key(key); h.step(600);
+    for (let i = 0; i < 18; i++) {
+      const event = h.dispatch('document', 'keydown', {key, repeat: true});
+      if (key.startsWith('Arrow')) assert.ok(event.prevented);
+      h.step(33);
+    }
+    h.step(1200);
+    const save = key === 'l' || key === 'ArrowRight';
+    assert.deepEqual(h.likes, save ? ['w1'] : [], key);
+    assert.deepEqual(actions, ['s', 'r', 'm'].includes(key) ? [key] : [], key);
+    assert.equal(h.current(), key.startsWith('Arrow') ? 'w2' : 'w1', key);
+    h.key(key); h.step(1200);
+    if (save) assert.equal(h.likes.length, 2, 'a fresh press still works');
+    if (key.startsWith('Arrow')) assert.equal(h.current(), 'w3');
+  }
+});
+
+test('holding Space neither dismisses nor reopens Ambient Mode', () => {
+  const h = harness(3), ambient = h.overlay('ambientOverlay', false);
+  h.context.openAmbient = () => h.overlay('ambientOverlay');
+  for (const open of [true, false]) {
+    assert.ok(h.key(' ').prevented);
+    h.step(600);
+    const repeat = h.dispatch('document', 'keydown', {key: ' ', repeat: true});
+    assert.ok(repeat.prevented);
+    assert.equal(ambient.classList.contains('open'), open);
   }
 });
 

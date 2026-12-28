@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {placeIndex} from '../scripts/build-library.mjs';
+import {roots,topicResponse} from '../worker/topics.js';
+import {TOPICS,cardSets,topicCategories,placeIndex} from '../scripts/build-library.mjs';
 import {HELP_TYPES,availableHelpTypes} from '../worker/needs.js';
 
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -538,6 +539,58 @@ test('topic, Help and their combination read their own prebuilt sets', async () 
   h.shards.length=0;h.change("curTopics=new Set();helpTypes=['sources'];");filling=h.run('fillQueue()');await settle();await filling;
   assert.equal(h.shards[0],'help-en-sources-3/0');
   assert.equal(h.requests.length,0);
+});
+
+test('the reader delivers each eligible builder card once across topic widths and shard failures',async()=>{
+  // Use the builder's actual set names and Help tags. Rotate which topic survives
+  // and whether its shard is in the first or last group of three.
+  const reach=topicCategories(new Map()),levels=new Map();
+  for(let width=1;width<=TOPICS.length;width++)for(const scenario of ['healthy','opening','refill']){
+    const topics=TOPICS.slice(0,width);
+    if(scenario==='refill')topics.reverse();
+    const depth=1+(width-1)%5,views=[600,200,80,40,3][depth-1];
+    const label=scenario+' at width '+width+', depth '+depth;
+    const survivors=new Set(scenario==='healthy'?topics:[TOPICS[width-1]]);
+    const shards=new Map(),expected=new Set();
+    for(const [i,topic] of topics.entries()){
+      const doc={category:[roots[topic][0],'All articles needing additional references']};
+      const cards=batch(8,100+i*10);
+      cards.push(article(99),{...article(500+i),mature:1});
+      for(const card of cards){
+        if(survivors.has(topic)&&!card.mature)expected.add(card.id);
+        for(const [set,tagged] of cardSets(doc,card,views,{reach,levels})){
+          if(tagged.topic!==topic||!set.endsWith('-'+depth)||!set.includes('-help-'))continue;
+          if(!shards.has(set))shards.set(set,[]);
+          shards.get(set).push(tagged);
+        }
+      }
+    }
+    const h=harness({librarySets:Object.fromEntries([...shards.keys()].map(set=>[set,1]))});
+    h.context.TOPIC_MAP={};
+    h.context.selected=topics;
+    h.run("curTopics=new Set(selected);helpMode='only';depthLevel="+depth+";showLibraryEnd=()=>{}");
+    if(scenario==='refill'){
+      h.add([{...article(1),topic:topics[0],needs:['citations']}]);h.run('ensureFeedAhead()');
+      expected.add('w1');
+    }
+    const original=h.context.fetch,reads=[];
+    h.context.workerRequest=async()=>[];
+    h.context.fetch=(url,opts)=>{
+      if(url.endsWith('current.json'))return opts.cache==='reload'?new Response('{'):original(url,opts);
+      const cards=shards.get(url.split('/').at(-2)),topic=cards[0].topic;
+      if(survivors.has(topic)){
+        // Each good shard succeeds once, so discarding a response loses cards.
+        const retry=reads.includes(topic);
+        reads.push(topic);
+        return retry?new Response(null,{status:503}):Response.json(cards);
+      }
+      const status=[404,503,429,200][TOPICS.indexOf(topic)%4];
+      return new Response('{',{status});
+    };
+    for(let i=0;i<4&&shown(h).length<expected.size;i++)await h.run('fillQueue()');
+    assert.deepEqual(shown(h).sort(),[...expected].sort(),label);
+    assert.deepEqual(reads.sort(),[...survivors].sort(),label);
+  }
 });
 
 test('a thin library setting borrows the nearest depth instead of the live API', async () => {
@@ -1159,6 +1212,64 @@ test('a late answer during Help changes cannot overwrite the next offline reserv
   assert.deepEqual(shown(h),images.map(a=>a.id));
   h.add([{...article(999),needs:['images'],topic:'food'}]);h.persist();
   assert.equal(h.run('restoreFeedReserve().at(-1).id'),'w999','the next generation can save');
+});
+
+test('overlapping Help filters isolate in-flight topic shards on either side of a reset',async()=>{
+  for(const timing of ['during debounce','after refill']){
+    const sets=Object.fromEntries(['food','geo'].flatMap(t=>['sources','images'].map(type=>[`topic-en-${t}-help-${type}-3`,1])));
+    const h=harness({librarySets:sets}),old=Promise.withResolvers(),ready=Promise.withResolvers();
+    deferredChanges(h);
+    const original=h.context.fetch;
+    h.context.fetch=async(url,opts)=>{
+      if(url.endsWith('current.json'))return original(url,opts);
+      const sources=url.includes('-sources-'),topic=url.includes('-geo-')?'geo':'food';
+      if(sources){ready.resolve();await old.promise;}
+      // A card can qualify for both draws. Filtering by needs cannot detect a stale reply.
+      const start=(sources?1:1001)+(topic==='geo'?200:0);
+      return Response.json(batch(60,start).map(a=>({...a,topic,needs:['citations','images']})));
+    };
+    const first=h.run("helpMode='only';curTopics=new Set(['food','geo']);fillQueue()");
+    await ready.promise;
+    h.run("setHelpTypes(['images'])");
+    if(timing==='during debounce'){
+      old.resolve();await first;
+      assert.equal(shown(h).length,0,'do not paint or queue the outgoing draw during debounce');
+    }
+    await h.fire(250);
+    await h.run('fillQueue()');
+    old.resolve();await first;await h.fire(200);
+    const ids=shown(h),expected=[...batch(60,1001),...batch(60,1201)].map(a=>a.id);
+    assert.deepEqual([...ids].sort(),expected.sort(),timing);
+    assert.deepEqual(Array.from(h.run('restoreFeedReserve()'),a=>a.id),ids,timing);
+  }
+});
+
+test('a late Worker cache hit cannot refill the feed under a different Help filter',async()=>{
+  const h=harness(),hold=Promise.withResolvers(),ready=Promise.withResolvers(),hits=[];
+  deferredChanges(h);
+  h.run("helpMode='only';curTopics=new Set(['food','arts']);fetchWorkerBatch=liveFetchWorkerBatch;workerBatch=0");
+  const cards=(topic,start)=>batch(20,start).map(a=>({...a,topic,needs:['citations','images']}));
+  // Start mid-feed so the real topic handler uses the regular cache.
+  const seed=()=>{h.add(cards('food',1).slice(0,17));h.run('ensureFeedAhead()');};
+  seed();
+  const work={cache:{async match(key){
+    const params=new URL(key.url).searchParams;
+    hits.push(params.get('needs'));
+    const articles=cards(params.get('topic'),100*hits.length);
+    if(hits.length===1){ready.resolve();await hold.promise;}
+    return Response.json({cached_at:new Date().toISOString(),articles});
+  }}};
+  h.context.fetch=path=>topicResponse(new URL(path,'https://wikiscroll.com'),{},{},{langs:new Set(['en']),work});
+  const filling=h.run('fillQueue()');await ready.promise;
+  h.run("setHelpTypes(['images'])");
+  hold.resolve();await filling;
+  assert.deepEqual(hits,['sources']);
+  assert.deepEqual(h.state().queue,[]);
+  await h.fire(250);h.nodes.length=0;
+  seed();await h.run('fillQueue()');
+  assert.ok(hits.length>1&&hits.slice(1).every(type=>type==='images'));
+  const {queue}=h.state();
+  assert.ok(queue.length>0&&queue.every(id=>Number(id.slice(1))>=200));
 });
 
 test('waiting for a mode switch frame cannot save Wiki cards under Travel',async()=>{

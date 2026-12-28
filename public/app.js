@@ -115,7 +115,7 @@ function feedKey(id) { const a = articles.find(x => x.id === id); return a ? sav
 // Another tab can delete an IndexedDB-only save without changing localStorage.
 // Keep these copies readable, but never publish them in unrelated writes. Track
 // the object so a fresh read or an explicit save of the same ID can replace it.
-const idbOnly = new WeakSet();
+const idbOnly = new WeakSet(), pendingRekeys = new Set();
 function isLocalSave(a) { return !!a && !idbOnly.has(a); }
 // Saves from before language-aware keys: re-key them, and point collections
 // at the new keys. Idempotent, so it runs on every start.
@@ -158,9 +158,14 @@ function loadPersistedState() {
         removals.set(a.id, []);
         return;
       }
-      if (rekeyed.has(a.id)) Promise.resolve(IDB.put(a)).then(ok => {
-        if (ok) moved.forEach((key, old) => { if (key === a.id) IDB.delete(old, key); });
-      });
+      if (rekeyed.has(a.id)) {
+        pendingRekeys.add(a.id);
+        Promise.resolve(IDB.put(a)).then(async ok => {
+          if (!ok) return;
+          for (const [old, key] of moved) if (key === a.id && !await IDB.delete(old, key)) return;
+          pendingRekeys.delete(a.id);
+        });
+      }
       if (!liked.has(a.id)) { liked.set(a.id, a); recovered.push(a); }
     });
     // Interrupted migrations can leave both w8 and es:w8 for the same article.
@@ -1577,6 +1582,11 @@ function shouldDrainWorkerMix(){
   const canScan=pendingWorkerBatch?.cacheRecovery&&(pendingWorkerBatch.cachedScan||0)<8;
   return !canScan&&now<(workerOutages.get(workerSourceKey())||0);
 }
+// An outage can return a complete cache window with HTTP 200 and Retry-After.
+function workerAnswerPaused(data){
+  return data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)
+    ||data.cached_only&&['upstream_rate_limited','upstream_timeout','upstream_unavailable'].includes(data.code);
+}
 async function fetchWorkerBatch(gen) {
   lastWorkerTopic='';
   if(Date.now()<workerCooldownUntil){
@@ -1626,9 +1636,11 @@ async function fetchWorkerBatch(gen) {
     }
     const data=await response.json();
     if(gen!==fillGeneration)return [];
-    if(data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)){
+    if(workerAnswerPaused(data)){
       const pause=await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);
       if(pause?.delay>=30000)pending.startedAt+=pause.delay;
+      // /api/articles already scanned the first eight slots for this request.
+      if(data.cached_only){pending.cacheRecovery=true;pending.cachedScan=1;}
       return Array.isArray(data.articles)?data.articles:[];
     }
     if(data.partial&&topical){
@@ -1691,7 +1703,7 @@ function collectLateSupply(pending,gen) {
         const data=await response.json();
         if(!active())return;
         acceptWorkerSupply(data.articles,gen);ensureFeedAhead();
-        if(data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)){await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);return;}
+        if(workerAnswerPaused(data)){await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);return;}
         if(!data.partial)return;
       }catch{return;}finally{clearTimeout(timer);supplyControllers.delete(controller);}
     }
@@ -2419,7 +2431,10 @@ function removeLike(key) {
   return waitForLike(key, IDB.delete(key), removed => {
     // If the mirror is offline, remember this deletion before removing the
     // local copy. An old IDB row must not bring the article back on reload.
-    if (!removed && !lsSet('ws_unliked:' + key, true)) return likeFailed();
+    // Deleting the current key cannot remove an older row or a rekey
+    // that is still being written. Retry that cleanup at the next load.
+    const mark = !removed || pendingRekeys.has(key);
+    if (mark && !lsSet('ws_unliked:' + key, true)) return likeFailed();
     // Another tab may have saved or removed articles while IndexedDB was busy.
     refreshSavedState(['ws_liked']);
     const next = new Map(liked); next.delete(key);
@@ -2428,7 +2443,7 @@ function removeLike(key) {
       const stored = lsGet('ws_liked', false);
       if (stored !== null && (!Array.isArray(stored) || stored.some(a => a?.url && savedKey(a) === key))) {
         if (removed) IDB.put(old);
-        else clearRemoval(key);
+        if (mark) clearRemoval(key);
         return likeFailed();
       }
     }
@@ -3283,6 +3298,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   }
 
   // ── WHAT MOVES ──
+  let saveGesture = 0; // A later page turn or leaving the tab supersedes an async swipe.
   let rest = null;    // the article the feed is heading for or resting on; null when nothing moves
   let feedY = null;   // spring: how far below its place `rest` still is
   let aside = null;   // {card, next, rise, spring}: an article pulled aside, with the next one rising behind it
@@ -3608,6 +3624,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   // Settle on `target`, from scroll position `now` moving at `speed` (px/ms).
   const MAX_SPEED = 4;
   function glide(target, now, speed, t) {
+    if (target !== rest) saveGesture++;
     const returning = flightOf(target);
     if (returning) endFlight(returning);
     for (const f of flights) if (f.end <= t) endFlight(f);
@@ -3756,8 +3773,8 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   // Save (dir 1) or skip (dir -1) the article: it leaves to the side while the
   // next one glides in. `desk` is for keys, a trackpad and the mouse, which
   // name the action on the plate.
-  function fly(dir, speed = 0, desk = false) {
-    if (!openMotion()) return;
+  function fly(dir, speed = 0, desk = false, confirmedCard = null) {
+    if (!openMotion() || (confirmedCard && rest !== confirmedCard)) return;
     const card = rest, t = motionTime(nextFrame());
     if (!card.dataset?.id) return springBack(0, t);
     if (runway(card) < 2) ensureFeedAhead(RUNWAY);
@@ -3770,16 +3787,18 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
       next = next.nextElementSibling;
     }
     if (!next) return springBack(speed, t);
-    // A right swipe confirms the save before letting this card go.
-    if (dir > 0) {
-      const id = card.dataset.id, generation = fillGeneration;
+    // Resume the same gesture after an async save. Reissuing saveArticle
+    // would start another write when only IndexedDB has room for this card.
+    if (dir > 0 && !confirmedCard) {
+      const id = card.dataset.id, generation = fillGeneration, gesture = ++saveGesture;
       const saved = saveArticle(articles.find(a => a.id === id));
       if (saved === false) return springBack(speed, t);
       if (saved?.then) {
         springBack(speed, t);
         saved.then(ok => {
-          if (ok && generation === fillGeneration && card.dataset.id === id && !held && !strokes.size && card.isConnected &&
-              card === curCard() && !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, desk);
+          if (ok && gesture === saveGesture && generation === fillGeneration && card.dataset.id === id &&
+              !held && !strokes.size && card.isConnected && card === curCard() &&
+              !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, desk, card);
         });
         return;
       }
@@ -4287,7 +4306,9 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     clearTimeout(pruneTimer);
   });
   window.addEventListener('feed-reset', cancelMotion);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) settleNow(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { saveGesture++; settleNow(); }
+  });
 
   // The pager owns vertical touch movement, so the browser never pans the
   // feed. A magnified page gets native panning back to move around.

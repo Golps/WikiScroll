@@ -1419,3 +1419,74 @@ test('a late Wikipedia outage cannot trigger a Travel starter while the source s
   assert.equal(h.run("workerOutages.get('wiki|en')>Date.now()"),true);
   await frame();
 });
+
+test('recovered random cards honor Retry-After and continue at the next cache window', async () => {
+  for (const mode of ['wiki','how']) for (const code of ['upstream_rate_limited','upstream_unavailable','upstream_timeout']) {
+    const h=harness(), sent=[];h.context.crypto=crypto;
+    h.run(`curMode='${mode}';workerBatch=61;fetchWorkerBatch=liveFetchWorkerBatch;
+      let now=10000;Date=class extends Date {static now(){return now;}}`);
+    h.context.fetch=async path=>{
+      const p=new URL(path,'https://wikiscroll.com').searchParams;
+      sent.push(p);
+      if (sent.length===1) return Response.json({articles:batch(6,1,mode),cached_only:true,code},
+        {headers:{'Retry-After':'180'}});
+      if (p.has('cached')) return Response.json({articles:batch(6,100*sent.length,mode),cached_only:true});
+      return Response.json({articles:[]});
+    };
+    for (let i=0;i<5;i++) await h.run('fillQueue()');
+    h.run('now+=179999');
+    await h.run('fillQueue()');
+    assert.equal(h.directCalls,0);
+    assert.deepEqual(sent.map(p=>Number(p.get('batch'))),[61,5,13,21,29,37,45,53]);
+    assert.ok(sent[0].has('draw'));
+    assert.ok(sent.slice(1).every(p=>p.get('cached')==='1'&&!p.has('draw')));
+    const ids=[...h.state().articles,...h.state().queue];
+    assert.equal(new Set(ids).size,48);
+    assert.equal(ids.length,48);
+    h.run('now++');
+    await h.run('fetchWorkerBatch(fillGeneration)');
+    assert.equal(sent[8].toString(),sent[0].toString());
+  }
+});
+
+test('a late recovered random batch still pauses live requests to its source', async () => {
+  const h=harness(), sent=[];
+  h.run('fetchWorkerBatch=liveFetchWorkerBatch;let now=10000;Date=class extends Date {static now(){return now;}}');
+  h.context.fetch=async path=>{
+    sent.push(path);
+    return Response.json({articles:batch(6),cached_only:true,code:'upstream_rate_limited'},{headers:{'Retry-After':'180'}});
+  };
+  h.run("collectLateSupply({context:feedContextKey(),params:new URLSearchParams({mode:'wiki',lang:'en',batch:'1'})},fillGeneration)");
+  await new Promise(setImmediate);
+  h.run('now+=179999');
+  await h.run('fillQueue()');
+  assert.equal(h.state().articles.length,6);
+  assert.equal(sent.length,1);
+  assert.equal(h.directCalls,0);
+});
+
+test('empty cache windows preserve the deadline without pausing other editions or normal replies', async () => {
+  const h=harness(), sent=[];
+  h.context.crypto=crypto;
+  h.run("fetchWorkerBatch=liveFetchWorkerBatch;let now=10000;Date=class extends Date {static now(){return now;}}");
+  h.context.fetch=async path=>{
+    const p=new URL(path,'https://wikiscroll.com').searchParams;
+    sent.push(p);
+    if (sent.length===1) return Response.json({articles:batch(6),cached_only:true,code:'upstream_rate_limited'},
+      {headers:{'Retry-After':'180'}});
+    return p.has('cached') ? Response.json({articles:[],cached_only:true}) : Response.json({articles:batch(6)});
+  };
+  await h.run('fillQueue()');
+  h.run('now+=45000');
+  for (let i=0;i<9;i++) await h.run('fillQueue()');
+  assert.equal(sent.length,8);
+  assert.ok(sent.slice(1).every(p=>p.has('cached')));
+  assert.equal(h.directCalls,0);
+  h.change("curLang='de';restoreWorkerCooldown()");
+  await h.run('fetchWorkerBatch(fillGeneration)');
+  assert.equal(sent[8].get('lang'),'de');
+  assert.equal(h.run('pendingWorkerBatch'),null);
+  assert.equal(h.run('workerCooldownUntil'),0);
+  h.change("curLang='en';restoreWorkerCooldown()");
+  assert.equal(h.run('workerCooldownUntil-now'),135000);
+});

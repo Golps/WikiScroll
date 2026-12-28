@@ -144,6 +144,23 @@ test('a refresh resamples only languages whose library build changed and keeps t
  assert.ok(!fs.readdirSync(out).some(name=>name.startsWith('how-de-')),'dropped sets leave no orphan shards');
  fs.rmSync(out,{recursive:true});
 });
+test('a failed travel shard preserves the previous pool and leaves the same build retryable',async t=>{
+ const out=fs.mkdtempSync(path.join(os.tmpdir(),'pool-')),log=()=>{};
+ t.after(()=>fs.rmSync(out,{recursive:true,force:true}));
+ const read=name=>fs.readFileSync(path.join(out,name),'utf8');
+ const builds=()=>JSON.parse(read('index.json')).builds;
+ await refresh(out,{fetchJSON:fakeLibrary({}),log});
+ const before=read('how-de-000.json');
+ const next=fakeLibrary({de:'20261101',fr:'20261101'});
+ await refresh(out,{fetchJSON:url=>url.includes('/how-de/')?null:next(url),log});
+ assert.equal(builds().fr,'20261101');
+ assert.equal(builds().de,'20261025');
+ assert.equal(read('how-de-000.json'),before);
+ await refresh(out,{fetchJSON:next,log});
+ assert.equal(builds().de,'20261101');
+ assert.match(read('how-de-000.json'),/20261101_/);
+});
+
 test('the pool covers exactly the reader’s library and Wikivoyage languages',()=>{
  const app=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const list=name=>JSON.parse(app.match(new RegExp(`const ${name}\\s*=\\s*new Set\\((\\[[^\\]]+\\])`))[1].replace(/'/g,'"'));

@@ -139,7 +139,20 @@ export function createPlaceResolver() {
  const get=(map,key)=>{const entry=map.get(key);return entry&&Date.now()-entry.time<TTL?entry.value:undefined;};
  const api=(lang,params)=>`https://${lang}.wikivoyage.org/w/api.php?`+new URLSearchParams({action:'query',format:'json',prop:'pageprops',ppprop:'geocrumb-is-in|disambiguation',...params});
  const remember=(lang,p)=>{if(p.pageid>0){const raw=p.pageprops?.['geocrumb-is-in'];put(parents,lang+'|'+p.pageid,raw&&/^\d+$/.test(raw)?Number(raw):null);}};
+ function belongs(lang,page,target,missing){
+  if(!target)return null;
+  let id=page.pageid,steps=0;const visited=new Set();
+  while(id&&!visited.has(id)){
+   if(id===target)return true;visited.add(id);
+   const parent=get(parents,lang+'|'+id);
+   if(parent===undefined){missing?.add(id);return 'pending';}
+   if(parent===null)return steps?false:null;
+   id=parent;steps++;
+  }
+  return false;
+ }
  return {
+  belongs,
   async resolve(lang,places,query){
    const result=new Map(),missing=[];
    for(const place of places){const id=get(identities,lang+'|'+fold(place));if(id!==undefined)result.set(place,id);else missing.push(place);}
@@ -157,30 +170,18 @@ export function createPlaceResolver() {
    }
    return result;
   },
-  async annotate(lang,pages,targets,query){
-   for(const p of pages)remember(lang,p);
+  async annotate(lang,searches,identities,query){
+   for(const {pages} of searches)for(const p of pages)remember(lang,p);
    for(let hop=0;hop<5;hop++){
     const missing=new Set();
-    for(const p of pages){let id=p.pageid;const visited=new Set();
-     while(id&&!visited.has(id)&&!targets.has(id)){visited.add(id);const parent=get(parents,lang+'|'+id);if(parent===undefined){missing.add(id);break;}id=parent;}
-    }
+    // Paris can finish the Paris search while the France search still needs
+    // its region. Batch the missing parents for all destinations together.
+    for(const {place,pages} of searches)for(const p of pages)belongs(lang,p,identities.get(place),missing);
     if(!missing.size)break;
     const data=await query(api(lang,{pageids:[...missing].slice(0,50).join('|')}));
     if(!data?.query?.pages)break;
     for(const p of Object.values(data.query.pages))remember(lang,p);
    }
-  },
-  belongs(lang,page,target){
-   if(!target)return null;
-   let id=page.pageid,steps=0;const visited=new Set();
-   while(id&&!visited.has(id)){
-    if(id===target)return true;visited.add(id);
-    const parent=get(parents,lang+'|'+id);
-    if(parent===undefined)return 'pending';
-    if(parent===null)return steps?false:null;
-    id=parent;steps++;
-   }
-   return false;
   }
  };
 }

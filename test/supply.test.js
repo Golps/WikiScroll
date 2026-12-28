@@ -154,6 +154,24 @@ test('Only these articles rejects untagged supply while Off and Show tags leave 
  }
 });
 
+test('an all-filtered or duplicate topic batch does not strand readable cards in another topic', async () => {
+  for (const duplicates of [false, true]) {
+    const h=harness();
+    h.context.crypto=crypto;
+    h.run("curTopics=new Set(['tech','arts']);workerBatch=0;fetchWorkerBatch=liveFetchWorkerBatch;");
+    let next=100;
+    h.context.fetch=async path=>{
+      const topic=new URL(path,'https://example.org').searchParams.get('topic');
+      const cards=topic==='arts'?batch(40,next+=40):[duplicates?article(1):{...article(1),mature:1}];
+      return Response.json({articles:cards.map(a=>({...a,topic}))});
+    };
+    await h.run('fillQueue()');
+    const ids=[...h.state().queue,...h.state().articles];
+    assert.ok(ids.length>=40,'serve the other topic when this one has nothing new');
+    assert.equal(ids.filter(id=>id==='w1').length,duplicates?1:0);
+  }
+});
+
 test('a cached reserve restores only the exact source, language, and preference context', () => {
   const h=harness();h.add(batch(25));h.run('ensureFeedAhead()');h.select(5);h.persist();
   assert.equal(h.run('restoreFeedReserve().length'),20);
@@ -337,6 +355,18 @@ async function outageOpening(settings,reserves={}){
 }
 const shown=h=>[...h.state().articles,...h.state().queue];
 const reserve=(key,items)=>({[key]:{at:Date.now(),items}});
+test('an unusable reserve does not prevent a safe offline opening',async()=>{
+  const h=harness();h.context.navigator.onLine=false;
+  h.storage.set('ws_feed_reserves',JSON.stringify(reserve(h.run('feedContextKey()'),[{...article(1),mature:1}])));
+  const f=h.run('startStartupFallback(fillGeneration)');await h.fire(0);await f;
+  assert.equal(h.starterRequests,1);
+  assert.ok(shown(h).length>0&&!shown(h).includes('w1'));
+  const travel=await outageOpening("curMode='how';curTopics.add('arts');",
+    reserve('topics-v5|how|en|3||{"place":"Japan","style":""}',batch(10,1,'how')));
+  assert.equal(travel.starterRequests,0,'Wikipedia topics do not filter Wikivoyage reserves');
+  assert.equal(shown(travel).length,10);
+});
+
 test('an outage shows cards at every discovery depth, not only Balanced',async()=>{
   for(const depth of [1,2,3,4,5]){
     const h=await outageOpening(`depthLevel=${depth};`);
@@ -849,4 +879,95 @@ test('two missing destinations keep separate cursors and respect the shared refi
   assert.deepEqual(calls,[['Netherlands','0'],['France','0'],['Netherlands','10']]);
   assert.equal(h.run('travelExhausted'),true);
   assert.deepEqual([...first,...waiting,...last],['Kyoto','Amsterdam','Paris','Nara','Delft']);
+});
+
+// Drive the normal refill loop through fetchVoyage and the real travel search.
+// Track the feed's error/end cards separately from the harness's article nodes.
+function travelFeed(place,style,live){
+  const h=harness({librarySets:{...LIBRARY_SETS,'how-en-heritage':1},places:PLACES});
+  h.change("curMode='how';travelFilters="+JSON.stringify({place,style})+";");
+  const features=fs.readFileSync(new URL('../public/features.js',import.meta.url),'utf8');
+  h.run('let travelInvalid=false,travelOffset=0,travelRetries=0,travelSuggestion="";'+
+    features.slice(features.indexOf('const travelFromLibrary='),features.indexOf('function setTravelFilters('))+
+    source.slice(source.indexOf('function showError('),source.indexOf('// Service messages')));
+  h.context.directRequest=h.run('('+source.slice(source.indexOf('async function fetchVoyage('),source.indexOf('// ── PREFETCH QUEUE'))+')');
+  const fetch=h.context.fetch;
+  h.context.fetch=(url,options)=>url.startsWith('/api/travel?')?live(new URL(url,'https://example.invalid').searchParams):fetch(url,options);
+  const cards=[],doc=h.context.document,feed=doc.getElementById('feed');
+  Object.assign(h.context,{uiIcon:()=>'',openTravelFilters(){},resetFeed(){}});
+  feed.appendChild=card=>cards.push(card);
+  feed.querySelector=selector=>selector==='.card[data-id]'?h.nodes[0]:cards.find(card=>card.className.split(' ').includes(selector.slice(1)));
+  doc.querySelector=selector=>feed.querySelector(selector.replace('#feed ',''));
+  doc.createElement=()=>({
+    remove(){cards.splice(cards.indexOf(this),1);},
+    querySelector(){return {addEventListener(){},append(){}};},
+  });
+  h.cards=cards;
+  return h;
+}
+
+test('an automatic retry replaces the waiting card when travel has no matches or needs clarification',async()=>{
+  for(const reply of [{articles:[],next:null},{ambiguous:'Georgia'}]){
+    let calls=0;
+    const h=travelFeed('Georgia','',()=>++calls===1?new Response(null,{status:502}):Response.json(reply));
+    await h.run('fillQueue()');
+    h.run('showError()');
+    assert.match(h.cards[0].innerHTML,/Waiting for Wikivoyage/);
+    await h.fire(700);
+    assert.equal(calls,2);
+    assert.equal(h.run('travelExhausted && refillTimer===null'),true);
+    assert.deepEqual(h.cards.map(card=>card.className),['card travel-end']);
+    assert.equal(h.run('travelInvalid?.name'),reply.ambiguous);
+  }
+});
+
+test('a Worker cooldown still allows an indexed travel search without a live request',async()=>{
+  for(const style of ['','heritage']){
+    let live=0;
+    const h=travelFeed('Japan',style,()=>{live++;return Response.json({articles:[],next:null});});
+    h.context.pause=new Response(null,{status:503,headers:{'Retry-After':'120'}});
+    await h.run("noteWorkerCooldown(pause,fillGeneration,workerSourceKey(),{code:'upstream_rate_limited'})");
+    await h.run('fillQueue()');
+    assert.equal(live,0);
+    assert.deepEqual(h.state().articles,style?['v2']:['v3','v2']);
+    assert.equal(h.run('workerCooldownUntil>Date.now() && travelExhausted'),true);
+  }
+});
+
+test('a mixed travel refill waits for Retry-After before continuing the missing place',async()=>{
+  const queries=[];
+  const h=travelFeed('Japan, Netherlands','heritage',params=>{
+    queries.push([params.get('place'),params.get('offset')]);
+    return Response.json({articles:[guide(20,'Amsterdam')],next:null});
+  });
+  let now=Date.now();
+  h.context.Date=class extends Date {static now(){return now;}};
+  h.context.pause=new Response(null,{status:429,headers:{'Retry-After':'120'}});
+  await h.run('noteWorkerCooldown(pause,fillGeneration,workerSourceKey())');
+  await h.run('fillQueue()');
+  assert.deepEqual(h.state().articles,['v2']);
+  assert.deepEqual(queries,[]);
+  assert.equal(h.run('travelExhausted'),false);
+  now+=120050;
+  await h.fire(120050);
+  assert.deepEqual(queries,[['Netherlands','0']]);
+  assert.deepEqual(h.state().articles,['v2','v20']);
+  assert.equal(h.run('travelExhausted'),true);
+});
+
+test('a failed style shard follows live retries and later pages without switching back mid-search',async()=>{
+  const offsets=[],pages=[
+    {articles:[guide(51,'Rome')],retry:0,next:null},
+    {articles:[guide(51,'Rome'),guide(52,'Verona')],next:30},
+    {articles:[guide(53,'Venice')],next:null},
+  ];
+  const h=travelFeed('','heritage',params=>{offsets.push(params.get('offset'));return Response.json(pages.shift());});
+  const fetch=h.context.fetch;
+  let draws=0;
+  h.context.fetch=(url,options)=>url.includes('/how-en-heritage/')&&++draws===1?new Response(null,{status:503}):fetch(url,options);
+  await h.run('fillQueue()');
+  assert.deepEqual(offsets,['0','0','30']);
+  assert.equal(draws,1);
+  assert.deepEqual(h.state().articles,['v51','v52','v53']);
+  assert.equal(h.run('travelExhausted'),true);
 });

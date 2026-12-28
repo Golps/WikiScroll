@@ -84,3 +84,33 @@ test('a new feed starts its topic pools again', async () => {
   await h.run('fillQueue()');
   assert.deepEqual(new Set(h.topicsQueued()), new Set(['science', 'music']));
 });
+
+test('a returning Worker topic rejoins the current mix without replaying missed turns', async () => {
+  const empty = ['food'], h = harness({empty, size: 12});
+  h.run('let clock = 0; Date = class extends Date { static now() { return clock; } };');
+  await h.run('fillQueue()');
+  h.run('articles.push(...queue.splice(0, 17))'); // Current card and the next 16.
+  await h.run('fillQueue()');
+  assert.ok(h.topicsQueued().length >= 60);
+  assert.ok(!h.topicsQueued().includes('food'));
+
+  for (const returning of ['food', 'arts']) {
+    empty.length = 0;
+    h.run('clock += 60001; articles.push(...queue.splice(0, queue.length - 59))');
+    await h.run('fillQueue()');
+    const added = h.topicsQueued().slice(59);
+    assert.deepEqual(new Set(added.slice(0, 9)), new Set(['arts', 'history', 'food']), returning);
+    assert.ok(longestRun(added) <= 4, added.join(','));
+
+    if (returning === 'food') {
+      empty.push('arts');
+      h.run('articles.push(...queue.splice(0, queue.length - 59))');
+      await h.run('fillQueue()');
+      assert.ok(!h.topicsQueued().slice(59).includes('arts'));
+    }
+  }
+  // Each nonempty answer contributes 12 distinct cards, including held ones.
+  const ids = h.run('[...articles, ...queue, ...[...workerMixPools().values()].flatMap(p => p.cards)].map(a => a.id)');
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(ids.length, (h.asked.length - 2) * 12);
+});

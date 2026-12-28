@@ -1005,6 +1005,9 @@ function dealWorkerTopics(gen){
     dealing=false;
     for(const pool of pools)if(pool.cards.length&&pool.dealt<floor+WORKER_MIX_LEAD){queue.push(pool.cards.shift());pool.dealt++;added++;dealing=true;}
   }
+  // A dry topic skips these turns. On recovery it rejoins the current
+  // rotation instead of repaying a minute of missed turns in a single run.
+  if(live.length)for(const pool of pools)if(pool.dryUntil>now)pool.dealt=Math.max(pool.dealt,floor);
   if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
   return added;
 }
@@ -1073,7 +1076,7 @@ function loadStarterLibrary(gen,outage=false) {
 const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
-const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,topicPools:new Map(),manifest:null,spentTopics:new Set(),spentWaiting:new Set()};
+const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,failedGroups:0,topicPools:new Map(),manifest:null,spentTopics:new Set(),spentWaiting:new Set()};
 // A filter change discards the queue, including cards fetched but never seen.
 // Keep up to two full 12-topic draws in memory across all languages. A build
 // change or Start over replaces the drawn sets, invalidating those entries.
@@ -1176,11 +1179,11 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
   const newFeed=libraryDraw.gen!==gen;
   if(newFeed){
-    Object.assign(libraryDraw,{gen,draws:0,topicCursor:0,topicVisits:0,manifest:null});
+    Object.assign(libraryDraw,{gen,draws:0,topicCursor:0,topicVisits:0,failedGroups:0,manifest:null});
     libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
   }
   if(libraryDraw.manifest!==manifest.build){
-    libraryDraw.manifest=manifest.build;
+    libraryDraw.manifest=manifest.build;libraryDraw.failedGroups=0;
     libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
   }
   const depths=curMode==='how'?[3]:[1,2,3,4,5].sort((a,b)=>Math.abs(a-depthLevel)-Math.abs(b-depthLevel)||b-a);
@@ -1247,10 +1250,10 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
 
   // Rotate through the selected topics in groups of at most three. Keep only
   // one shard per topic in memory, and do not mark a stale request as consumed.
-  const buffers=libraryDraw.topicPools,spent=[];
+  const buffers=libraryDraw.topicPools,spent=[],remaining=groups.length-libraryDraw.failedGroups;
   const choose=()=>{
     const next=[];
-    for(let i=0;i<groups.length&&next.length<3;i++){
+    for(let i=0;i<remaining&&next.length<3;i++){
       const index=(libraryDraw.topicCursor+i)%groups.length;
       const pool=buffers.get(index);
       const choice=pool?.length?null:pick(groups[index],false);
@@ -1260,8 +1263,12 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     return next;
   };
   const plans=choose();
-  if(!plans.length)return end();
+  if(!plans.length){
+    if(!libraryDraw.failedGroups)return end();
+    libraryDraw.failedGroups=0;return unavailable();
+  }
   noteSpentTopics(spent);
+  let failed=0;
   if(plans.some(plan=>plan.choice)){
     const results=await Promise.all(plans.map(async plan=>{
       if(!plan.choice)return null;
@@ -1288,8 +1295,14 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
       if(!Array.isArray(cards))continue;
       buffers.set(plan.index,plan.pool);
     }
-    if(!plans.some(p=>p.pool))return unavailable();
+    // Only pause after a full rotation fails. Other topics may still
+    // have buffered cards or undrawn shards worth trying.
+    if(!results.some(Array.isArray)&&!plans.some(p=>p.pool?.length)){
+      failed=libraryDraw.failedGroups+plans.length+spent.length;
+    }
   }
+  libraryDraw.failedGroups=failed%groups.length;
+  if(failed===groups.length)return unavailable();
   const opening=libraryDraw.topicVisits<groups.length;
   libraryDraw.topicVisits+=plans.length;
   libraryDraw.topicCursor=(plans.at(-1).index+1)%groups.length;

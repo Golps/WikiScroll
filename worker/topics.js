@@ -9,8 +9,8 @@ import {imageURL,validOpeningDraw,createOpeningCache,cachedWindow} from './suppl
 // this pipeline. Bounds keep category traversal and upstream work finite.
 export const roots={
 space:['Galaxies','Nebulae','Exoplanets','Comets','Asteroids','Observatories','Space probes','Astronomical instruments','Cosmology','Celestial mechanics','Space telescopes','Stellar evolution'],
-architecture:['Architectural styles','Bridges','Landscape architecture','Vernacular architecture','Architectural elements','Building materials','Urban design','Religious architecture','Castles','Sustainable architecture','Industrial architecture','Architectural history'],
-music:['Musical instruments','Music theory','Musical forms','Ethnomusicology','Folk music','Electronic music','Chamber music','Music technology','Musical tuning','Percussion instruments','Music notation','Musicology'],
+architecture:['Architectural styles','Bridges','Landscape architecture','Vernacular architecture','Architectural elements','Building materials','Urban design','Sacral architecture','Castles','Sustainable architecture','Industrial architecture','Architectural history'],
+music:['Musical instruments','Music theory','Musical forms','Ethnomusicology','Folk music','Electronic music','Chamber music','Music technology','Musical tuning','Percussion instruments','Musical notation','Musicology'],
 tech:['Computing','Electrical engineering','Mechanical engineering','Materials science','Telecommunications','Aviation','Spaceflight','Energy technology','Medical technology','Robotics','Optical devices','Manufacturing'],
 science:['Physics','Chemistry','Biology','Astronomy','Earth sciences','Ecology','Mathematics','Neuroscience','Genetics','Microbiology','Scientific instruments','Oceanography'],
 biology:['Genetics','Cell biology','Ecology','Evolutionary biology','Microbiology','Botany','Zoology','Biochemistry','Neuroscience','Marine biology','Mycology','Physiology'],
@@ -18,7 +18,7 @@ sports:['Athletics (track and field)','Water sports','Winter sports','Combat spo
 food:['Food ingredients','Cooking techniques','Fermented foods','Breads','Beverages','Regional cuisines','Spices','Desserts','Food preservation','Street food','Cheeses','Soups'],
 history:['Ancient history','Medieval history','Archaeology','Economic history','Social history','History of science','Maritime history','Diplomatic history','Revolutions','Historical documents','Historical people','Military history'],
 geo:['Islands','Rivers','Mountains','Deserts','Caves','Volcanoes','Glaciers','Wetlands','Landforms','Cartography','Coasts','National parks'],
-arts:['Painting','Sculpture','Architecture','Literature','Classical music','Cinema','Dance','Printmaking','Photography','Folk art','Textile arts','Theatre'],
+arts:['Painting','Sculpture','Architecture','Literature','Classical music','Film','Dance','Printmaking','Photography','Folk art','Textile arts','Theatre'],
 people:['Scientists','Explorers','Philosophers','Inventors','Artists','Writers','Mathematicians','Historians','Engineers','Educators','Composers','Humanitarians']};
 const shuffle=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;};
 const lists=new Map(),pending=new Map(),translatedRoots=new Map(),progress=new Map();
@@ -36,8 +36,8 @@ function readyArticles(chosen,topic,lang){
    ...(desc?{desc}:{}),...(isMature({title:p.title,description:desc,categories:p.categories,lang})?{mature:1}:{})};
  });
 }
-export function diverseDepth(pages,depth,lang='en'){
- const [lo,hi]=scaleBand(bands[depth],lang),groups=new Map(),lag=lagDays(pages);
+export function diverseDepth(pages,depth,lang='en',lag=lagDays(pages)){
+ const [lo,hi]=scaleBand(bands[depth],lang),groups=new Map();
  for(const p of shuffle(pages)){
   const mean=averageViews(p,lag);if(mean===null||mean<lo||mean>hi)continue;
   const list=groups.get(p.branch)||[];list.push(p);groups.set(p.branch,list);
@@ -72,7 +72,7 @@ export async function topicPages(topic,lang,depth,upstream,{help=false,helpTypes
   lists.set(key,{windows,next:data.continue?.cmcontinue,time:Date.now(),uses:0});
   return windows.flat();
  }
- const branches=state.branches ||= topic==='help'?[]:shuffle(roots[topic]).slice(0,6);
+ const branches=state.branches ||= topic==='help'?[]:shuffle(roots[topic]);
  const titles=new Map(branches.map(root=>[root,'Category:'+root]));
  if(!state.candidates&&lang!=='en'&&branches.length){
   const missing=[];
@@ -84,15 +84,28 @@ export async function topicPages(topic,lang,depth,upstream,{help=false,helpTypes
    const d=await query('en',{titles:missing.map(root=>'Category:'+root).join('|'),prop:'langlinks',lllang:lang,lllimit:'max'});
    const pages=Object.values(d?.query?.pages||{});
    for(const root of missing){
-    const title=pages.find(p=>p.title==='Category:'+root)?.langlinks?.[0]?.['*']||null;
+    const page=pages.find(p=>p?.title==='Category:'+root);
+    const title=page?.langlinks?.[0]?.['*']||null;
     titles.set(root,title);
-    if(d){const key=lang+'|'+root;translatedRoots.delete(key);if(translatedRoots.size>=512)translatedRoots.delete(translatedRoots.keys().next().value);translatedRoots.set(key,{title,time:Date.now()});}
+    // An omitted page is not evidence that a translation is unavailable.
+    if(!page){sourceFailed=true;continue;}
+    const key=lang+'|'+root;translatedRoots.delete(key);
+    if(translatedRoots.size>=512)translatedRoots.delete(translatedRoots.keys().next().value);
+    translatedRoots.set(key,{title,time:Date.now()});
    }
   }
  }
- const candidates=state.candidates || (topic==='help'?[await sampleNeedyTitles(lang,params=>query(lang,params),8,8,allowedNeeds)]:await Promise.all(branches.map(async root=>{
-  const title=titles.get(root);if(!title)return [];
-  let entries=await members(title),selected=shuffle(entries.filter(p=>p.ns===0)).slice(0,3);
+ // Resolve the full shuffled list in one lookup before spending any of the
+ // six branch slots. Several English roots can share one local category.
+ const selectedRoots=[],usedTitles=new Set();
+ for(const root of branches){
+  const title=titles.get(root);
+  if(!title||usedTitles.has(title))continue;
+  usedTitles.add(title);selectedRoots.push(root);
+  if(selectedRoots.length===6)break;
+ }
+ const candidates=state.candidates || (topic==='help'?[await sampleNeedyTitles(lang,params=>query(lang,params),8,8,allowedNeeds)]:await Promise.all(selectedRoots.map(async root=>{
+  let entries=await members(titles.get(root)),selected=shuffle(entries.filter(p=>p.ns===0)).slice(0,3);
   for(let level=0;level<(depth>=4?3:2);level++){
    const child=shuffle(entries.filter(p=>p.ns===14))[0];if(!child)break;
    entries=await members(child.title);selected.push(...shuffle(entries.filter(p=>p.ns===0)).slice(0,5));
@@ -127,14 +140,16 @@ export async function topicPages(topic,lang,depth,upstream,{help=false,helpTypes
   pages.push(...accepted);
  }));
  if(pages.length&&pages.every(p=>averageViews(p)===null))sourceFailed=true;
+ // Even a page excluded by Help can confirm that a day's views were published.
+ const lag=lagDays(pages);
  // Maintenance tags for every candidate when filtering by need; otherwise
  // only for the chosen cards (their optional "Needs citations" tag).
  if(needy){await completeNeeds(lang,pages,params=>query(lang,params));if(pages.some(p=>p.needsMissing))sourceFailed=true;pages.splice(0,pages.length,...pages.filter(p=>p.needs?.some(need=>allowedNeeds.includes(need))));}
- let chosen=diverseDepth(pages,depth,lang);
+ let chosen=diverseDepth(pages,depth,lang,lag);
  if(needy&&depth<=2&&chosen.length<8){
   // Articles that need work are rarely famous: rather than an empty Popular
   // feed, take the needy pages closest to the requested readership.
-  const [lo,hi]=scaleBand(bands[depth],lang),lag=lagDays(pages),taken=new Set(chosen.map(p=>p.pageid));
+  const [lo,hi]=scaleBand(bands[depth],lang),taken=new Set(chosen.map(p=>p.pageid));
   const distance=p=>{const v=averageViews(p,lag);return v===null?Infinity:v<lo?Math.log1p(lo)-Math.log1p(v):v>hi?Math.log1p(v)-Math.log1p(hi):0;};
   chosen=chosen.concat(pages.filter(p=>!taken.has(p.pageid)&&averageViews(p,lag)!==null).sort((a,b)=>distance(a)-distance(b)).slice(0,8-chosen.length));
  }

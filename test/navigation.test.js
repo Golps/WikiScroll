@@ -795,6 +795,34 @@ test('a confirmed IndexedDB-only swipe advances without submitting the same save
   }
 });
 
+test('leaving the tab or paging away and back supersedes a pending swipe without cancelling the save', async () => {
+  for (const interruption of ['hidden', 'page']) {
+    const h = harness(3, 700, [], false, true), write = Promise.withResolvers();
+    h.context.toggleLike = id => write.promise.then(ok => {
+      if (ok) h.context.liked.set(id, {});
+      return ok;
+    });
+    h.key('ArrowRight');
+    h.step(1200);
+    if (interruption === 'hidden') {
+      h.context.document.hidden = true;
+      h.dispatch('document', 'visibilitychange');
+      h.context.document.hidden = false;
+      h.dispatch('document', 'visibilitychange');
+    } else {
+      h.key('ArrowDown'); h.step(1200);
+      assert.equal(h.feed.scrollTop, 700);
+      h.key('ArrowUp'); h.step(1200);
+    }
+    assert.equal(h.feed.scrollTop, 0);
+    write.resolve(true);
+    await new Promise(setImmediate);
+    h.step(1200);
+    assert.ok(h.context.liked.has('w1'));
+    assert.equal(h.feed.scrollTop, 0, interruption);
+  }
+});
+
 test('a swipe at an empty tail retains the current card and asks for supply', () => {
   const h = harness(1);
   h.key('ArrowLeft');

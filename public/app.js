@@ -3298,6 +3298,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   }
 
   // ── WHAT MOVES ──
+  let saveGesture = 0; // A later page turn or leaving the tab supersedes an async swipe.
   let rest = null;    // the article the feed is heading for or resting on; null when nothing moves
   let feedY = null;   // spring: how far below its place `rest` still is
   let aside = null;   // {card, next, rise, spring}: an article pulled aside, with the next one rising behind it
@@ -3623,6 +3624,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   // Settle on `target`, from scroll position `now` moving at `speed` (px/ms).
   const MAX_SPEED = 4;
   function glide(target, now, speed, t) {
+    if (target !== rest) saveGesture++;
     const returning = flightOf(target);
     if (returning) endFlight(returning);
     for (const f of flights) if (f.end <= t) endFlight(f);
@@ -3788,14 +3790,15 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     // Resume the same gesture after an async save. Reissuing saveArticle
     // would start another write when only IndexedDB has room for this card.
     if (dir > 0 && !confirmedCard) {
-      const id = card.dataset.id, generation = fillGeneration;
+      const id = card.dataset.id, generation = fillGeneration, gesture = ++saveGesture;
       const saved = saveArticle(articles.find(a => a.id === id));
       if (saved === false) return springBack(speed, t);
       if (saved?.then) {
         springBack(speed, t);
         saved.then(ok => {
-          if (ok && generation === fillGeneration && card.dataset.id === id && !held && !strokes.size && card.isConnected &&
-              card === curCard() && !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, desk, card);
+          if (ok && gesture === saveGesture && generation === fillGeneration && card.dataset.id === id &&
+              !held && !strokes.size && card.isConnected && card === curCard() &&
+              !feedInputBlocked() && liked.has(feedKey(id))) fly(dir, 0, desk, card);
         });
         return;
       }
@@ -4303,7 +4306,9 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     clearTimeout(pruneTimer);
   });
   window.addEventListener('feed-reset', cancelMotion);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) settleNow(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { saveGesture++; settleNow(); }
+  });
 
   // The pager owns vertical touch movement, so the browser never pans the
   // feed. A magnified page gets native panning back to move around.

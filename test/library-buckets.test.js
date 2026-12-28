@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -94,4 +95,60 @@ test('streams share a byte budget and release space before oversized direct writ
   await buckets.close();
   assert.equal(contents(dir, topic), line.repeat(2) + JSON.stringify(large) + '\n');
   assert.equal(contents(dir, combo), line.repeat(2));
+});
+
+test('concurrent shard writes retain shuffle order and level-9 bytes across a cap and carry', async t => {
+  const dir = temporaryDirectory(t);
+  fs.mkdirSync(path.join(dir, topic));
+  const cards = Array.from({length: 19}, (_, i) => ({
+    id: 'w' + i, src: 'wiki', url: 'https://en.wikipedia.org/wiki/Page_' + i, body: '東京 🌊 חוף ' + i,
+  }));
+  for (const [i, group] of [cards.slice(0, 9), cards.slice(9)].entries()) {
+    fs.writeFileSync(path.join(dir, topic, i + '.ndjson.gz'), zlib.gzipSync(group.map(card => JSON.stringify(card)).join('\n') + '\n'));
+  }
+
+  const writeFile = fsp.writeFile;
+  const writes = [];
+  // Delay completion of shard 0 until another shard finishes. The fallback
+  // keeps the negative control finite when tested against a serial packer.
+  const later = Promise.withResolvers();
+  t.mock.method(fsp, 'writeFile', async (file, body) => {
+    const name = path.basename(file);
+    if (name === '0.json') {
+      const timeout = setTimeout(later.resolve, 1000);
+      try { await later.promise; } finally { clearTimeout(timeout); }
+    }
+    await writeFile(file, body);
+    writes.push(name);
+    if (name === '1.json') later.resolve();
+  });
+
+  const out = path.join(dir, 'out');
+  const result = await packSet(dir, topic, out, 2, 13, () => 0.999999);
+  assert.ok(writes.indexOf('1.json') < writes.indexOf('0.json'));
+  assert.deepEqual(fs.readdirSync(path.join(out, topic)).sort(), ['0.json','1.json','2.json','3.json','4.json','5.json']);
+  let bytes = 0;
+  for (let i = 0; i < 6; i++) {
+    const file = fs.readFileSync(path.join(out, topic, i + '.json'));
+    assert.deepEqual(file, zlib.gzipSync(JSON.stringify(cards.slice(2 * i, 2 * i + 2)) + '\n', {level: 9}));
+    bytes += file.length;
+  }
+  assert.deepEqual(result, {count: 6, cards: 12, bytes});
+});
+
+test('a failed shard write settles the current batch before rejecting the pack', async t => {
+  const dir = temporaryDirectory(t), out = path.join(dir, 'out');
+  fs.mkdirSync(path.join(dir, topic));
+  const card = {id: 'w1', src: 'wiki', url: 'https://en.wikipedia.org/wiki/Example'};
+  fs.writeFileSync(path.join(dir, topic, '0.ndjson.gz'), zlib.gzipSync((JSON.stringify(card) + '\n').repeat(8)));
+
+  const finished = [], failure = new Error('fixture disk write failure');
+  t.mock.method(fsp, 'writeFile', async file => {
+    const index = Number(path.basename(file, '.json'));
+    if (index === 1) throw failure;
+    await new Promise(resolve => setImmediate(resolve));
+    finished.push(index);
+  });
+  await assert.rejects(packSet(dir, topic, out, 1, Infinity, () => 0.5), failure);
+  assert.deepEqual(finished.sort(), [0, 2, 3]);
 });

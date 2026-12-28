@@ -1577,6 +1577,11 @@ function shouldDrainWorkerMix(){
   const canScan=pendingWorkerBatch?.cacheRecovery&&(pendingWorkerBatch.cachedScan||0)<8;
   return !canScan&&now<(workerOutages.get(workerSourceKey())||0);
 }
+// An outage can return a complete cache window with HTTP 200 and Retry-After.
+function workerAnswerPaused(data){
+  return data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)
+    ||data.cached_only&&['upstream_rate_limited','upstream_timeout','upstream_unavailable'].includes(data.code);
+}
 async function fetchWorkerBatch(gen) {
   lastWorkerTopic='';
   if(Date.now()<workerCooldownUntil){
@@ -1626,9 +1631,11 @@ async function fetchWorkerBatch(gen) {
     }
     const data=await response.json();
     if(gen!==fillGeneration)return [];
-    if(data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)){
+    if(workerAnswerPaused(data)){
       const pause=await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);
       if(pause?.delay>=30000)pending.startedAt+=pause.delay;
+      // /api/articles already scanned the first eight slots for this request.
+      if(data.cached_only){pending.cacheRecovery=true;pending.cachedScan=1;}
       return Array.isArray(data.articles)?data.articles:[];
     }
     if(data.partial&&topical){
@@ -1691,7 +1698,7 @@ function collectLateSupply(pending,gen) {
         const data=await response.json();
         if(!active())return;
         acceptWorkerSupply(data.articles,gen);ensureFeedAhead();
-        if(data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)){await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);return;}
+        if(workerAnswerPaused(data)){await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);return;}
         if(!data.partial)return;
       }catch{return;}finally{clearTimeout(timer);supplyControllers.delete(controller);}
     }

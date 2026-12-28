@@ -31,16 +31,21 @@ const travelFromLibrary=async generation=>(await fetchLibraryTravel(generation))
 async function fetchFilteredTravel(){
  const generation=fillGeneration,lang=voyageLang();
  if(travelExhausted)return [];
- if(libraryTravel.key)return travelFromLibrary(generation);
- if(travelFilters.style){const cards=await fetchLibraryTravel(generation);if(cards||generation!==fillGeneration)return cards||[];}
  const place=String(travelFilters.place||'').trim().slice(0,80),style=travelFilters.style||'';
+ // Indexed places have independent cursors. A style shard can fail after
+ // setting the key, so keep following any live page or retry it handed off to.
+ if(place&&libraryTravel.key)return travelFromLibrary(generation);
+ if(style&&(place||!travelOffset&&!travelRetries)){
+  const cards=await fetchLibraryTravel(generation);
+  if(cards||generation!==fillGeneration)return cards||[];
+ }
  // A page of results can hold no guides about the place while later pages do,
  // so look a little further before leaving it to the next refill.
  for(let page=0;page<3&&!travelExhausted&&generation===fillGeneration;page++){
   const {data,invalid,fallback}=await travelPage(generation,lang,place,style,travelOffset);
   if(generation!==fillGeneration)return [];
   if(invalid){travelInvalid=true;travelExhausted=true;return [];}
-  if(!data)return fallback?travelFromLibrary(generation):[];
+  if(!data)return fallback&&place?travelFromLibrary(generation):[];
   if(data.ambiguous)return ambiguousTravel(data.ambiguous);
   // An incomplete page (some guides' text was late, or more guides need their
   // opening text than one answer may read: 8, worker/extracts.js) is asked for
@@ -194,23 +199,22 @@ function saveImportedCollection(data) {
  const ids=[],nextLiked=new Map(liked),added=[];
  for(const a of data.items){
   const key=a.lang==='en'?a.id:a.lang+':'+a.id;ids.push(key);
-  if(!nextLiked.has(key)){
+  if(!isLocalSave(nextLiked.get(key))){
    const {lang,...item}=a,saved={...item,id:key,src:a.id[0]==='v'?'how':'wiki',img:a.img||'',url:`https://${lang}.${a.id[0]==='v'?'wikivoyage':'wikipedia'}.org/?curid=${a.id.slice(1)}`};
    nextLiked.set(key,saved);added.push(saved);
   }
  }
- const previous=[...liked.values()];
  if(!saveLiked(nextLiked))return collectionSaveFailed();
  const col={name,ids};
- if(saveCollections([...collections,col])===false){
-  // Restore the previous article snapshot if the second write fails. If the
-  // browser also refuses that rollback, keep the UI honest about the articles
-  // already stored, but never claim that the collection was saved.
-  if(!saveLiked(new Map(previous.map(a=>[a.id,a])))){liked=nextLiked;added.forEach(a=>IDB.put(a));updateBadge();renderLikedList();}
-  return collectionSaveFailed();
- }
- liked=nextLiked;collections.push(col);added.forEach(a=>IDB.put(a));
- updateBadge();activeCollection=collections.length-1;renderLikedList();
+ const saved=saveCollections([...collections,col]);
+ // Until we adopt nextLiked, saveLiked() can restore the previous snapshot.
+ // If rollback also fails, reflect the articles that did reach storage.
+ if(!saved&&saveLiked())return collectionSaveFailed();
+ liked=nextLiked;
+ if(saved){collections.push(col);activeCollection=collections.length-1;}
+ added.forEach(a=>{clearRemoval(a.id);IDB.put(a);});
+ updateBadge();syncSavedButtons();renderLikedList();
+ if(!saved)return collectionSaveFailed();
  toast('Collection saved');return true;
 }
 const importCode=new URL(location.href).searchParams.get('importCollection');

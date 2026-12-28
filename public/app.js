@@ -112,6 +112,11 @@ function wireId(id) { return String(id || '').replace(/^[a-z-]+:/, ''); }
 function savedKey(a) { const id = wireId(a.id), lang = articleLang(a); return lang === 'en' ? id : lang + ':' + id; }
 // The saved copy of a feed card, whatever language the reader saved it in.
 function feedKey(id) { const a = articles.find(x => x.id === id); return a ? savedKey(a) : id; }
+// Another tab can delete an IndexedDB-only save without changing localStorage.
+// Keep these copies readable, but never publish them in unrelated writes. Track
+// the object so a fresh read or an explicit save of the same ID can replace it.
+const idbOnly = new WeakSet();
+function isLocalSave(a) { return !!a && !idbOnly.has(a); }
 // Saves from before language-aware keys: re-key them, and point collections
 // at the new keys. Idempotent, so it runs on every start.
 function migrateSaved(items) {
@@ -144,7 +149,7 @@ function loadPersistedState() {
   // Hydrate from IDB as fallback (e.g. localStorage cleared but IDB survives)
   const hydration = IDB.getAll().then(items => {
     refreshSavedState(['ws_liked', 'ws_collections']);
-    let changed = false;
+    const recovered = [];
     const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values()), removals = new Map();
     out.forEach(a => {
       // A removal made while IndexedDB was unavailable beats its old mirror.
@@ -156,7 +161,7 @@ function loadPersistedState() {
       if (rekeyed.has(a.id)) Promise.resolve(IDB.put(a)).then(ok => {
         if (ok) moved.forEach((key, old) => { if (key === a.id) IDB.delete(old, key); });
       });
-      if (!liked.has(a.id)) { liked.set(a.id, a); changed = true; }
+      if (!liked.has(a.id)) { liked.set(a.id, a); recovered.push(a); }
     });
     // Interrupted migrations can leave both w8 and es:w8 for the same article.
     // Keep its removal marker until all of its actual storage keys are gone.
@@ -170,7 +175,13 @@ function loadPersistedState() {
       }
     }
     if (retarget(moved)) saveCollections();
-    if (changed) { saveLiked(); updateBadge(); }
+    if (recovered.length) {
+      if (!saveLiked()) recovered.forEach(a => idbOnly.add(a));
+      updateBadge();
+      // Cards and the Saved Articles drawer can open before the database responds.
+      syncSavedButtons();
+      if (document.getElementById('lp')?.classList.contains('open')) renderLikedList();
+    }
   });
   const savedTopics = lsGet('ws_topics');
   // Older versions stored Help Wikipedia as a topic; it is now a setting.
@@ -215,7 +226,8 @@ function loadPersistedState() {
 const SHARED_KEYS = ['ws_liked', 'ws_collections', 'ws_history'];
 const storedShared = new Map();
 function readShared(key) { try { return localStorage.getItem(key); } catch { return undefined; } }
-function rememberShared(key) { const raw = readShared(key); if (raw !== undefined) storedShared.set(key, raw); }
+// Remember a blocked first read too, so restoring access triggers a refresh.
+function rememberShared(key) { storedShared.set(key, readShared(key)); }
 function storeShared(key, value) { const ok = lsSet(key, value); if (ok) storedShared.set(key, JSON.stringify(value)); return ok; }
 function sharedChanged(key) { const raw = readShared(key); return raw !== undefined && storedShared.has(key) && raw !== storedShared.get(key); }
 function parseShared(raw) { try { return JSON.parse(raw); } catch { return null; } }
@@ -227,8 +239,7 @@ function refreshSavedState(keys = SHARED_KEYS) {
     if (Array.isArray(stored)) {
       const known = new Set((Array.isArray(before) ? before : []).map(a => a?.id));
       const next = new Map(migrateSaved(stored).out.map(a => [a.id, a]));
-      // A save this copy could keep only in IndexedDB (the local copy was full)
-      // was never in the stored list, so another copy can't have removed it.
+      // Local changes alone cannot tell us whether an IndexedDB-only row still exists.
       for (const [key, a] of liked) if (!known.has(key) && !next.has(key)) next.set(key, a);
       liked = next; saves = true;
     }
@@ -268,7 +279,7 @@ function syncSavedButtons() {
     btn.innerHTML = atlasIcon.bookmark + `<span>${on ? 'Saved' : 'Save'}</span>`;
   }
 }
-function saveLiked(next = liked) { return storeShared('ws_liked', [...next.values()]); }
+function saveLiked(next = liked) { return storeShared('ws_liked', [...next.values()].filter(isLocalSave)); }
 // Topics and settings are shared by every open copy too, while each copy keeps
 // showing its own. Before writing, take up what other copies stored and write
 // over it only what this copy changed since it last read or wrote them, so a
@@ -938,7 +949,7 @@ function restoreOutageReserve() {
   for(const [key,saved] of Object.entries(stored)){
     const [version,mode,lang]=key.split('|');
     if(key===current||version!=='topics-v5'||mode!==curMode||lang!==curLang||!(Date.now()-saved?.at<7*864e5)||!Array.isArray(saved.items))continue;
-    for(const a of saved.items)if(validReserveArticle(a)&&(!curTopics.size||curTopics.has(a.topic)))items.push(a);
+    for(const a of saved.items)if(validReserveArticle(a)&&(curMode!=='wiki'||!curTopics.size||curTopics.has(a.topic)))items.push(a);
   }
   return items;
 }
@@ -946,12 +957,15 @@ function acceptSupply(batch,gen,randomize=true) {
   if(gen!==fillGeneration)return 0;
   let added=0;
   for(const a of randomize?shuffled(batch||[]):batch||[]) {
-    if(!validReserveArticle(a)||feedSeen.has(a.id)||hiddenMature(a)||hiddenImageless(a))continue;
-    if(curMode==='wiki'&&helpOnly()&&!matchesHelpTypes(a))continue;
+    if(!canQueue(a))continue;
     feedSeen.add(a.id);queue.push(a);added++;
   }
   if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
   return added;
+}
+function canQueue(a) {
+  return validReserveArticle(a)&&!feedSeen.has(a.id)&&!hiddenMature(a)&&!hiddenImageless(a)
+    &&(curMode!=='wiki'||!helpOnly()||matchesHelpTypes(a));
 }
 // The Worker answers one topic per request (/api/topics). With several topics
 // selected, each answer waits in its topic's pool and the pools are dealt in
@@ -998,15 +1012,15 @@ function dealWorkerTopics(gen){
 function acceptWorkerSupply(batch,gen,asked=''){
   if(gen!==fillGeneration)return 0;
   if(!mixingWorkerTopics())return acceptSupply(batch,gen);
-  const pools=workerMixPools(gen);
+  const pools=workerMixPools(gen),askedPool=pools.get(asked),before=askedPool?.cards.length;
   for(const a of shuffled(batch||[])){
     const pool=pools.get(a?.topic);
-    if(!pool||!validReserveArticle(a)||feedSeen.has(a.id)||hiddenMature(a)||hiddenImageless(a))continue;
-    if(helpOnly()&&!matchesHelpTypes(a))continue;
+    if(!pool||!canQueue(a))continue;
     feedSeen.add(a.id);pool.cards.push(a);
   }
-  const pool=pools.get(asked);
-  if(pool)pool.dryUntil=(batch||[]).some(a=>a?.topic===asked)?0:Date.now()+WORKER_MIX_DRY_MS;
+  // Duplicates and filtered results cannot advance the mix. Let the other
+  // topics keep serving cards until this one has something new to offer.
+  if(askedPool)askedPool.dryUntil=askedPool.cards.length>before?0:Date.now()+WORKER_MIX_DRY_MS;
   return dealWorkerTopics(gen);
 }
 // The starter pool (scripts/build-starter.mjs) is grouped by source, language
@@ -1456,8 +1470,9 @@ function startStartupFallback(gen,outage=false) {
       // gate still holds these cards until the link resolves or is dismissed.
       const needsFeed=()=>gen===fillGeneration&&!articles.some(a=>!a.sharedOpening);
       if(!needsFeed())return;
-      let backup=restoreFeedReserve(),standIn=false;
-      if(!backup.length&&outage){backup=restoreOutageReserve();standIn=true;}
+      // Preferences may have changed since this reserve was written.
+      let backup=restoreFeedReserve().filter(canQueue),standIn=false;
+      if(!backup.length&&outage){backup=restoreOutageReserve().filter(canQueue);standIn=true;}
       if(!backup.length)backup=await loadStarterLibrary(gen,outage);
       if(standIn)backup=backup.map(a=>({...a,outage:true}));
       if(!needsFeed())return;
@@ -1637,10 +1652,10 @@ function fillQueue() {
           if(!added&&lastWorkerTopic&&mixingWorkerTopics())continue;
         }
         if(gen!==fillGeneration)return;
-        // Filtered travel is served by WikiScroll's own /api/travel, so a pause
-        // after Wikimedia rate-limited the browser's direct calls doesn't apply.
+        // Filtered travel can still use indexed guides during a cooldown.
+        // travelPage checks the Worker's deadline before any live request.
         const ownServer=curMode==='how'&&!useWorker;
-        if(!added&&!topical&&!pendingWorkerBatch&&Date.now()>=workerCooldownUntil&&(ownServer||budget.remaining>0&&Date.now()>=apiCooldownUntil))added=acceptSupply(await direct(),gen,!topical&&!(ownServer&&travelFilters.place));
+        if(!added&&!topical&&!pendingWorkerBatch&&(ownServer||budget.remaining>0&&Date.now()>=workerCooldownUntil&&Date.now()>=apiCooldownUntil))added=acceptSupply(await direct(),gen,!topical&&!(ownServer&&travelFilters.place));
         if(gen!==fillGeneration)return;
         // Render each successful batch immediately, not after a chain of API calls.
         ensureFeedAhead();
@@ -1705,8 +1720,15 @@ function ensureFeedAhead(limit=Infinity) {
 // the reader chooses to continue, the card goes away when new guides arrive.
 function syncTravelEnd() {
   if(libraryExhausted&&!queue.length&&articles.length)showLibraryEnd();
-  const ended=curMode==='how'&&(travelFilters.place||travelFilters.style)&&travelExhausted&&!queue.length&&!supplyTask&&articles.length;
+  const ended=curMode==='how'&&(travelFilters.place||travelFilters.style)&&travelExhausted&&!queue.length&&!supplyTask;
   if(!ended&&!travelContinuing)return;
+  if(ended&&!articles.length){
+    // Boot handles the initial empty result. A later retry must replace only
+    // the waiting card, never a shared article's separate recovery actions.
+    const waiting=document.querySelector('#feed .feed-error');
+    if(!waiting)return;
+    waiting.remove();
+  }
   const end=document.querySelector('#feed .travel-end');
   if(travelContinuing&&end?.nextElementSibling?.matches('.card[data-id]')){end.remove();travelContinuing=false;return;}
   if(ended&&(!end||travelContinuing)){travelContinuing=false;showTravelEnd();}
@@ -1839,12 +1861,14 @@ async function resolveDeepLink(params, gen) {
     if (gen !== fillGeneration) return null;
     if (typeof p?.title === 'string' && p.title.trim() && (!p.fullurl || matches(p.fullurl))) {
       let body = stripHtml(p.extract || '').trim();
-      if (guide && body.length < 30) {
+      // Short CJK guide introductions are also valid in the travel feed.
+      const readable = text => text.length >= (guide && LEAD_CJK.test(text) ? 20 : 30);
+      if (guide && !readable(body)) {
         const full = await sharedPage(domain, pageid, 'prop=extracts&explaintext=1&exsectionformat=wiki&exchars=1200', 6000);
         if (gen !== fillGeneration) return null;
         body = leadFromText(full?.extract);
       }
-      if (body.length >= 30) {
+      if (readable(body)) {
         const desc = typeof p.description === 'string' ? stripHtml(p.description).slice(0,160) : '';
         const url = p.fullurl || `https://${domain}/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`;
         return {article:{id:aid, src, title:p.title, body, img:p.thumbnail?.source || '', url, ...(desc ? {desc} : {})}};
@@ -2183,7 +2207,7 @@ function showError() {
   if (!offline && isHow && travelExhausted && (travelFilters.place || travelFilters.style)) { showTravelEnd(); return; }
   const title=offline?'Nothing loaded':isHow?'Waiting for Wikivoyage':'Waiting for Wikipedia';
   const msg=offline?"You're offline. Reconnect and try again. Your saved articles are still available.":'We’ll retry automatically.';
-  const card = document.createElement('div'); card.className='card'+(offline?'':' feed-waiting');
+  const card = document.createElement('div'); card.className='card feed-error'+(offline?'':' feed-waiting');
   card.innerHTML = `<div class="err"><div class="err-ico">${uiIcon(offline?'offline':(isHow?'map':'sources'))}</div><div class="err-ttl">${title}</div><div class="err-msg">${msg}</div><button class="err-btn">Try again</button>${offline?'':'<p class="feed-waiting-saved">Your saved articles are still available.</p>'}</div>`;
   card.querySelector('.err-btn').addEventListener('click', resetFeed);
   document.getElementById('feed').appendChild(card);
@@ -2242,15 +2266,18 @@ function saveArticle(a) {
   const key = savedKey(a);
   const pending = pendingLikes.get(key);
   if (pending) return pending.then(ok => ok && saveArticle(a));
-  if (liked.has(key)) return true;
+  if (isLocalSave(liked.get(key))) return true;
   const copy = {...a, id:key};
   // Normal saves stay synchronous. When the local snapshot no longer fits,
   // only confirm a save once the IndexedDB transaction has committed.
   const local = saveLiked(new Map(liked).set(key, copy)) !== false;
   const mirror = IDB.put(copy);
   const finish = ok => {
+    // A storage event may already have installed a newer local copy.
+    if (!local && isLocalSave(liked.get(key))) return true;
     if (!ok) return likeFailed();
     if (!clearRemoval(key) && !local && lsGet('ws_unliked:' + key)) return likeFailed();
+    if (!local) idbOnly.add(copy);
     liked.set(key, copy);
     showLike(key, true);
     return true;
@@ -4584,6 +4611,17 @@ function todayData() {
 function loadToday() {
   const md = monthDay(), lang = curLang, key = lang + '|' + md;
   if (todayLoading === key || todayInfo?.md === md && todayInfo?.lang === lang) return;
+  // A tab can outlive the date on its badges. Clear the old explanation
+  // immediately, even if the new day's request fails or has no matches.
+  if (todayInfo) {
+    todayInfo = null;
+    document.querySelectorAll('#feed .card.is-today').forEach(card => {
+      card.querySelector('.today-badge')?.remove();
+      card.classList.remove('is-today', 'today-revealed');
+    });
+    const dialog = document.getElementById('todayDialog');
+    if (dialog?.open) dialog.close();
+  }
   todayLoading = key;
   fetch(`/api/today?lang=${lang}&md=${md}`).then(r => r.ok ? r.json() : null).then(data => {
     if (!data || typeof data.matches !== 'object' || !Array.isArray(data.seeds) || lang !== curLang || md !== monthDay()) return;
@@ -4657,7 +4695,9 @@ function decorateToday(card) {
     badge.setAttribute('aria-haspopup', 'dialog');
     badge.setAttribute('aria-controls', 'todayDialog');
     badge.title = 'Why today?';
-    badge.addEventListener('click', () => openTodayExplanation(article, match));
+    badge.addEventListener('click', () => {
+      if (todayData()?.matches?.[id] === match) openTodayExplanation(article, match);
+    });
   }
   badge.innerHTML = '<span class="today-pill"><span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span></span>';
   badge.querySelector('.today-label').textContent = TODAY_LABELS[match.k];
@@ -4734,7 +4774,7 @@ function trackScrollView(defer = false) {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) flushViews();
-  else requestAnimationFrame(() => trackScrollView());
+  else { loadToday(); requestAnimationFrame(() => trackScrollView()); }
 });
 let _scrollTick = false;
 document.getElementById('feed').addEventListener('scroll', () => {

@@ -214,10 +214,10 @@ test('travel resolves geographic ancestry instead of confusing Elba with North E
  const query=async address=>{const p=new URL(address).searchParams;return {query:{pages:p.has('titles')?Object.fromEntries(p.get('titles').split('|').map(t=>[roots[t].pageid,roots[t]])):{8:{pageid:8,pageprops:{'geocrumb-is-in':'4'}}}}};};
  const ids=await resolver.resolve('en',['Elba'],query);
  const pages=[{pageid:2,title:'Portoferraio',pageprops:{'geocrumb-is-in':'1'}},{pageid:3,title:'North Elba',pageprops:{'geocrumb-is-in':'99'}},{pageid:99,title:'New York'}];
- await resolver.annotate('en',pages,new Set([1]),query);
+ await resolver.annotate('en',[{place:'Elba',pages}],ids,query);
  assert.equal(resolver.belongs('en',pages[0],ids.get('Elba')),true);assert.equal(resolver.belongs('en',pages[1],ids.get('Elba')),false);
  const jp=await resolver.resolve('ja',['京都市'],query),guides=[{pageid:5,title:'京都の地区',pageprops:{'geocrumb-is-in':'8'}},{pageid:6,title:'東京都'}];
- await resolver.annotate('ja',guides,new Set([4]),query);
+ await resolver.annotate('ja',[{place:'京都市',pages:guides}],jp,query);
  assert.equal(resolver.belongs('ja',guides[0],jp.get('京都市')),true);
  assert.equal(placeMention('東京都','京都'),false);assert.equal(isDisambiguation({title:'京都',pageprops:{disambiguation:''}}),true);
  assert.deepEqual(parsePlaces('Côte d’Azur'),["Côte d'Azur"]);

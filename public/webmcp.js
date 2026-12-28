@@ -7,7 +7,8 @@
   const context = document.modelContext || navigator.modelContext;
   if (!context || typeof context.registerTool !== 'function') return;
   const controller = new AbortController();
-  addEventListener('pagehide', () => controller.abort(), {once: true});
+  // History navigation can freeze and resume this same document.
+  addEventListener('pagehide', event => { if (!event?.persisted) controller.abort(); });
 
   // Tool results as MCP text content (what current implementations read).
   const result = data => ({content: [{type: 'text', text: JSON.stringify(data)}]});

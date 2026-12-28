@@ -38,6 +38,7 @@ function harness(initial = [{name: 'First', ids: ['w1']}]) {
       removeItem: key => { removed.push(key); stored.delete(key); },
     },
     collections: copy(initial), liked: new Map([['w1', {id: 'w1', title: 'Already saved'}]]), activeCollection: 0,
+    articles: [], atlasIcon: {bookmark: ''},
     toast: message => messages.push(message), renderLikedList: () => renders++, updateBadge: () => badges++,
     setTimeout: () => 1, clearTimeout() {}, IDB: {put: value => offline.push(copy(value))},
     cloneUiTemplate: () => dialog, window: {},
@@ -51,6 +52,7 @@ function harness(initial = [{name: 'First', ids: ['w1']}]) {
   run(section(app, '// Saves, collections and history are shared', 'function saveLiked('));
   run(section(app, 'function saveLiked(', '\n'));
   run(section(app, 'function saveCollections(', '\n'));
+  run(section(app, 'function clearRemoval(', 'function showLike('));
   run(section(app, 'function collectionSaveFailed(', '// ── DEPTH ENGINE'));
   run(section(features, 'function saveImportedCollection(', 'const importCode='));
   return {context, run, stored, messages, writes, removed, offline, nodes, dialog,
@@ -216,16 +218,31 @@ test('import fails without mutation or success when the article snapshot cannot 
   assert.deepEqual(h.read('ws_liked'), [{id: 'w1', title: 'Already saved'}]);
 });
 
+function mountCard(h, lang = 'en') {
+  h.context.articles.push({id: article.id, url: `https://${lang}.wikipedia.org/wiki/Example`});
+  const button = {className: 'act', innerHTML: '<span>Save</span>'};
+  button.classList = {contains: name => button.className.split(' ').includes(name)};
+  h.nodes.set('lb-' + article.id, button);
+  return button;
+}
+
 test('import rolls back article storage if collection write fails, then retries without duplicates', () => {
   const h = harness(); h.context.data = {name: 'Shared', items: [article]};
+  const button = mountCard(h);
+  h.stored.set('ws_unliked:w12', 'true');
   h.fail(key => key === 'ws_collections');
   assert.equal(h.run('saveImportedCollection(data)'), false);
+  assert.equal(button.innerHTML, '<span>Save</span>');
+  assert.ok(h.stored.has('ws_unliked:w12'));
   assert.deepEqual(h.read('ws_liked'), [{id: 'w1', title: 'Already saved'}]);
   assert.deepEqual([...h.context.liked.keys()], ['w1']);
   assert.equal(h.context.collections.length, 1); assert.equal(h.offline.length, 0);
   assert.deepEqual(h.messages, [error]);
   h.fail(() => false);
   assert.equal(h.run('saveImportedCollection(data)'), true);
+  assert.equal(button.innerHTML, '<span>Saved</span>');
+  assert.ok(button.classList.contains('liked'));
+  assert.equal(h.stored.has('ws_unliked:w12'), false);
   assert.deepEqual(h.read('ws_collections')[1], {name: 'Shared', ids: ['w12']});
   assert.deepEqual(h.read('ws_liked').map(a => a.id), ['w1', 'w12']);
   assert.equal(h.offline.length, 1); assert.equal(h.context.activeCollection, 1);
@@ -234,8 +251,12 @@ test('import rolls back article storage if collection write fails, then retries 
 
 test('if rollback is also refused, imported articles remain visible but no collection success is claimed', () => {
   const h = harness(); h.context.data = {name: 'Shared', items: [article]};
+  const button = mountCard(h);
+  h.stored.set('ws_unliked:w12', 'true');
   h.fail((key, value) => key === 'ws_collections' || (key === 'ws_liked' && JSON.parse(value).length === 1));
   assert.equal(h.run('saveImportedCollection(data)'), false);
+  assert.equal(button.innerHTML, '<span>Saved</span>');
+  assert.equal(h.stored.has('ws_unliked:w12'), false);
   assert.deepEqual([...h.context.liked.keys()], ['w1', 'w12']);
   assert.deepEqual(h.read('ws_liked').map(a => a.id), ['w1', 'w12']);
   assert.equal(h.context.collections.length, 1); assert.deepEqual(h.messages, [error]);
@@ -246,6 +267,18 @@ test('if rollback is also refused, imported articles remain visible but no colle
   assert.deepEqual(h.read('ws_collections')[1], {name: 'Shared', ids: ['w12']});
   assert.equal(h.offline.length, 1, 'retained article already has its offline mirror');
   assert.deepEqual(h.messages, [error, 'Collection saved']);
+});
+
+test('a reimport clears only its own removal marker and leaves another edition’s card untouched', () => {
+  const h = harness(), button = mountCard(h);
+  h.stored.set('ws_unliked:w12', 'true');
+  h.stored.set('ws_unliked:es:w12', 'true');
+  h.context.data = {name: 'Shared', items: [{...article, lang: 'es'}]};
+  assert.equal(h.run('saveImportedCollection(data)'), true);
+  assert.equal(h.stored.has('ws_unliked:es:w12'), false);
+  assert.ok(h.stored.has('ws_unliked:w12'));
+  assert.equal(button.innerHTML, '<span>Save</span>');
+  assert.equal(button.classList.contains('liked'), false);
 });
 
 test('successful import keeps language-specific keys, old saves, and unique collection names', () => {

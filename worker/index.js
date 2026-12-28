@@ -298,7 +298,7 @@ async function handle(request,env,ctx,work) {
         const lang=voyageLang(requested);
         // Many readers ask for the same destination and style: complete result
         // pages are shared from the edge cache for an hour, before any upstream work.
-        const key=new Request(`${url.origin}/api/travel?v=13&lang=${lang}&place=${encodeURIComponent(places.map(fold).join('|'))}&style=${style}&offset=${cursor.map(c=>c??'-').join('.')}`),cache=work.cache;
+        const key=new Request(`${url.origin}/api/travel?v=14&lang=${lang}&place=${encodeURIComponent(places.map(fold).join('|'))}&style=${style}&offset=${cursor.map(c=>c??'-').join('.')}`),cache=work.cache;
         expireJobs(travelPending);
         try{const hit=await cache?.match(key);if(hit)return json(await hit.json(),200,{'X-Cache':'HIT'});}catch{}
         if(travelPending.has(key.url))return replay(await travelPending.get(key.url));
@@ -321,7 +321,7 @@ async function handle(request,env,ctx,work) {
         const identityTask=(async()=>{
           if(!places.length)return new Map();
           const identities=await placesResolver.resolve(lang,places,upstream);
-          if(![...identities.values()].includes('ambiguous'))await placesResolver.annotate(lang,found,new Set([...identities.values()].filter(Boolean)),upstream);
+          if(![...identities.values()].includes('ambiguous'))await placesResolver.annotate(lang,searches,identities,upstream);
           return identities;
         })();
         // Guides whose introduction misses the budget are left out of this page.
@@ -342,12 +342,12 @@ async function handle(request,env,ctx,work) {
           if(p.voyageImagePending||!guideReadable(strip(p.extract)))return false;
           if(!s.place)return true;
           const belongs=placesResolver.belongs(lang,p,identities.get(s.place));
-          if(belongs==='pending'||!identities.has(s.place)){p.locationMissing=true;return false;}
-          delete p.locationMissing;
+          // A guide is shared across searches, but its location check is per place.
+          if(belongs==='pending'||!identities.has(s.place)){s.locationMissing=true;return false;}
           return belongs===null?namesPlace(p,s.place):belongs;
         }));
         const body={articles:interleave(ready).map(p=>article(p,lang,'how')),next:formatCursor(searches.map(s=>s.next))};
-        const unfinished=s=>s.pages.some(p=>typeof p.extract!=='string'||p.extractMissing||p.locationMissing||p.voyageImagePending);
+        const unfinished=s=>s.locationMissing||s.pages.some(p=>typeof p.extract!=='string'||p.extractMissing||p.voyageImagePending);
         let complete=!searches.some(unfinished);
         // Some guides' text did not arrive in time: moving on would skip them for
         // good (and could end the feed early). "retry" keeps each unfinished

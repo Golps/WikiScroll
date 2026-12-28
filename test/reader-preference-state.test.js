@@ -24,7 +24,7 @@ function readingFeed(articles, queue, place = '') {
   });
   vm.runInContext(
     section('const MATURE_TEXT_RE', '// Data reserve') +
-    section('// The Worker answers one topic per request', '// The starter pool') +
+    section('function canQueue(', '// The starter pool') +
     section('function applyReadingPreferences(', 'function setAmbient('), context
   );
   return {cards, current, context, calls};

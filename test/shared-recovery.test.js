@@ -87,6 +87,16 @@ test('invalid, removed, wrong-source and wrong-edition copies never silently sub
   }
 });
 
+test('a short Japanese guide that fits a travel card opens through its shared link', async () => {
+  const extract='京都は日本の古都で、美しい寺院と庭園で知られています。';
+  let requests=0;
+  const c=reader('?a=v123&lang=ja',{fetch:async()=>{requests++;return live({extract});}});
+  c.LANGS.push({c:'ja'});c.VOYAGE_LANGS.add('ja');
+  await c.boot();
+  assert.equal(c.articles[0]?.body,extract);
+  assert.equal(requests,1,'no second request for an already readable introduction');
+});
+
 test('network failure falls back to the exact guide, omitted language means English', async () => {
   const guide = {...copy, id:'v123', src:'how', url:'https://en.wikivoyage.org/wiki/Copia'};
   let requested;

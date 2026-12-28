@@ -588,7 +588,7 @@ test('a travel guide without an introduction is found through its opening text',
     assert.match(body.articles[0].body,/^Japón está formado por cuatro islas/);
     assert.deepEqual(asked,['2577'],'only the guide without an introduction reads its full text');
   },cache);
-  assert.ok([...cache.entries.keys()].some(k=>k.includes('/api/travel?v=13')),'a complete page is cached');
+  assert.ok([...cache.entries.keys()].some(k=>k.includes('/api/travel?v=14')),'a complete page is cached');
 });
 test('random and searched Wikivoyage feeds leave out phrasebooks in any language',async()=>{
   const seen=[];
@@ -604,6 +604,53 @@ test('random and searched Wikivoyage feeds leave out phrasebooks in any language
   });
   assert.ok(seen.filter(Boolean).every(c=>c==='Categoria:Frasari')&&seen.includes('Categoria:Frasari'),'both requests ask for the phrasebook category');
 });
+test('a country search follows breadcrumbs through another requested city, even after its page is spent',async()=>{
+  const guide=(id,title,parent)=>page(id,{title,pageprops:{'geocrumb-is-in':String(parent)}});
+  const parents=[];
+  await mocked(async url=>{
+    const p=new URL(url).searchParams;
+    if(p.has('titles'))return data([page(1,{title:'France'}),guide(3,'Paris',2)]);
+    if(p.get('generator')==='search'){
+      if(p.get('gsrsearch')==='"Paris"')return data([guide(5,'Marais',3)]);
+      if(p.get('gsroffset')==='15')return data([guide(6,'Nice',1)]);
+      return Response.json({query:{pages:{4:guide(4,'Montmartre',3)}},continue:{gsroffset:15}});
+    }
+    parents.push(p.get('pageids'));
+    return data([guide(2,'Île-de-France',1)]);
+  },async api=>{
+    const search=async offset=>(await api.fetch(new Request('https://wikiscroll.com/api/travel?place=France,Paris&offset='+offset),env,ctx)).json();
+    const first=await search('0.0');
+    assert.deepEqual(first.articles.map(a=>a.title),['Montmartre','Marais']);
+    assert.deepEqual(parents,['2']);
+    assert.equal(first.retry,undefined);assert.equal(first.next,'15.-');
+    const last=await search(first.next);
+    assert.deepEqual(last.articles.map(a=>a.title),['Nice']);
+    assert.equal(last.next,null);assert.equal(last.retry,undefined);
+  });
+});
+
+test('a shared guide can be ready for the city and still pending for the country',async()=>{
+  const cache=edgeCache();
+  let outage=true;
+  await mocked(async url=>{
+    const p=new URL(url).searchParams;
+    if(p.has('titles'))return data([page(1,{title:'France'}),page(3,{title:'Paris',pageprops:{'geocrumb-is-in':'2'}})]);
+    if(p.get('generator')==='search')return data([page(4,{title:'Montmartre',pageprops:{'geocrumb-is-in':'3'}})]);
+    return outage?new Response(null,{status:500}):data([page(2,{title:'Île-de-France',pageprops:{'geocrumb-is-in':'1'}})]);
+  },async api=>{
+    const search=async offset=>(await api.fetch(new Request('https://wikiscroll.com/api/travel?place=France,Paris&offset='+offset),env,ctx)).json();
+    const first=await search('0.0');
+    assert.deepEqual(first.articles.map(a=>a.id),['v4']);
+    assert.equal(first.retry,'0.-');
+    assert.equal(cache.entries.size,0,'one completed destination cannot cache an incomplete result');
+    outage=false;
+    const last=await search(first.retry);
+    assert.deepEqual(last.articles.map(a=>a.id),['v4']);
+    assert.equal(last.retry,undefined);assert.equal(last.next,null);
+    assert.equal(cache.entries.size,1);
+  },cache);
+});
+
 test('a travel page whose guides arrived late keeps its place for a retry and is not cached',async()=>{
   const cache=edgeCache();let fail=true;
   const intro=title=>title+' is on the coast of Elba, with beaches, old harbours and walks along the sea.';

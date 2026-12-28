@@ -200,6 +200,51 @@ test('the anniversary button opens a plain-text explanation for the matched arti
   assert.equal(parts['.today-source'].href, 'https://en.wikipedia.org/?curid=7');
 });
 
+test('a new local day clears stale badges and explanations before refreshing the visible feed', async () => {
+  let day = 26, badge, resume;
+  const requests = [], classes = new Set(), parts = {};
+  const dialog = {querySelector: key => parts[key] ??= {}, showModal() { this.open = true; }, close() { this.open = false; }};
+  const card = {dataset: {id: 'w7'}, classList: {
+    contains: key => classes.has(key), add: key => classes.add(key), remove: (...keys) => keys.forEach(key => classes.delete(key)),
+  }, querySelector: key => key === '.chip' ? {append(el) { badge = el; }} : key === '.today-badge' ? badge : null};
+  const c = vm.createContext({
+    curLang: 'en', Date: class extends Date { constructor() { super(2026, 11, day); } },
+    articles: [{id: 'w7', title: 'Example'}], articleLang: () => 'en', getCurrentFeedCard: () => card,
+    uiIcon: () => '', requestAnimationFrame() {},
+    fetch: async url => {
+      requests.push(url);
+      const matches = day === 26 ? {w7: {k: 'born', text: 'December 26'}} : day === 27 ? {w7: {k: 'event', text: 'December 27'}} : {};
+      return Response.json({matches, seeds: []});
+    },
+    document: {
+      addEventListener(type, fn) { if (type === 'visibilitychange') resume = fn; },
+      getElementById: () => dialog, querySelectorAll: () => [card],
+      createElement: () => ({querySelector: () => ({}), setAttribute() {}, remove() { badge = undefined; },
+        addEventListener(key, fn) { this[key] = fn; }}),
+    },
+  });
+  const visibility = app.indexOf("document.addEventListener('visibilitychange'", app.indexOf('// ── SCROLL-BASED VIEW TRACKING'));
+  vm.runInContext(todaySection + app.slice(visibility, app.indexOf('let _scrollTick', visibility)), c);
+  c.loadToday(); await new Promise(setImmediate);
+  badge.click();
+  assert.equal(parts['.today-explanation'].textContent, 'December 26');
+  day++;
+  resume(); resume();
+  assert.equal(badge, undefined);
+  assert.equal(classes.size, 0);
+  assert.equal(dialog.open, false);
+  await new Promise(setImmediate);
+  badge.click();
+  assert.equal(parts['.today-explanation'].textContent, 'December 27');
+  dialog.close();
+  day++;
+  badge.click(); // The tab stayed open across midnight.
+  await new Promise(setImmediate);
+  assert.equal(dialog.open, false);
+  assert.equal(badge, undefined);
+  assert.deepEqual(requests, [26, 27, 28].map(d => '/api/today?lang=en&md=12-' + d));
+});
+
 test('after a failed load the browser asks again instead of settling on no data', async () => {
   const timers = [], responses = [{ok: false, status: 503}, {ok: true, json: async () => ({matches: {w7: {k: 'born', y: 1900}}, seeds: []})}];
   const c = vm.createContext({curLang: 'en', Date, fetch: async () => responses.shift(), setTimeout: fn => timers.push(fn), validReserveArticle: () => true,

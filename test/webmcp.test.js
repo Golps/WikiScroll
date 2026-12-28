@@ -46,6 +46,14 @@ test('the reader registers its tools with WebMCP, each with a schema and a way t
   }
 });
 
+test('a trip through the back-forward cache keeps the tools usable until the page unloads', () => {
+  const p=page();
+  p.listeners.pagehide({persisted:true});
+  assert.ok(p.registered.every(r=>!r.options.signal.aborted));
+  p.listeners.pagehide({persisted:false});
+  assert.ok(p.registered.every(r=>r.options.signal.aborted));
+});
+
 test('without WebMCP in the browser nothing is registered and nothing breaks', () => {
   assert.doesNotThrow(() => page({api: null}));
 });

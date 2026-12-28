@@ -4597,6 +4597,17 @@ function todayData() {
 function loadToday() {
   const md = monthDay(), lang = curLang, key = lang + '|' + md;
   if (todayLoading === key || todayInfo?.md === md && todayInfo?.lang === lang) return;
+  // A tab can outlive the date on its badges. Clear the old explanation
+  // immediately, even if the new day's request fails or has no matches.
+  if (todayInfo) {
+    todayInfo = null;
+    document.querySelectorAll('#feed .card.is-today').forEach(card => {
+      card.querySelector('.today-badge')?.remove();
+      card.classList.remove('is-today', 'today-revealed');
+    });
+    const dialog = document.getElementById('todayDialog');
+    if (dialog?.open) dialog.close();
+  }
   todayLoading = key;
   fetch(`/api/today?lang=${lang}&md=${md}`).then(r => r.ok ? r.json() : null).then(data => {
     if (!data || typeof data.matches !== 'object' || !Array.isArray(data.seeds) || lang !== curLang || md !== monthDay()) return;
@@ -4670,7 +4681,9 @@ function decorateToday(card) {
     badge.setAttribute('aria-haspopup', 'dialog');
     badge.setAttribute('aria-controls', 'todayDialog');
     badge.title = 'Why today?';
-    badge.addEventListener('click', () => openTodayExplanation(article, match));
+    badge.addEventListener('click', () => {
+      if (todayData()?.matches?.[id] === match) openTodayExplanation(article, match);
+    });
   }
   badge.innerHTML = '<span class="today-pill"><span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span></span>';
   badge.querySelector('.today-label').textContent = TODAY_LABELS[match.k];
@@ -4747,7 +4760,7 @@ function trackScrollView(defer = false) {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) flushViews();
-  else requestAnimationFrame(() => trackScrollView());
+  else { loadToday(); requestAnimationFrame(() => trackScrollView()); }
 });
 let _scrollTick = false;
 document.getElementById('feed').addEventListener('scroll', () => {

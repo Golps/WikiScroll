@@ -127,36 +127,45 @@ export function thumbURL(file, repo = 'commons', width = 960) {
 
 // Rows of one line of a MySQL dump: an `INSERT INTO … VALUES (…),(…);` line,
 // or, in dumps that put each row on its own line after `INSERT INTO … VALUES`,
-// a `(…),` line (`continued`).
-export function* sqlRows(line, continued = false) {
+// a `(…),` line (`continued`). A column mask skips conversion and copying
+// of unused fields while preserving each selected field's original index.
+export function* sqlRows(line, continued = false, keep) {
   let i;
   if (line.startsWith('INSERT INTO')) { i = line.indexOf(' VALUES'); if (i < 0) return; i += 7; }
   else if (continued) i = 0;
   else return;
   const n = line.length;
+  let slash = -1, quote = -1;
   while (i < n) {
     if (line[i] !== '(') { i++; continue; }
     i++;
     const row = [];
     for (;;) {
+      const use = !keep || keep[row.length];
       if (line[i] === "'") {
         let text = '', start = ++i;
         for (;;) {
-          const quote = line.indexOf("'", i), slash = line.indexOf('\\', i);
+          // Keep both lookaheads across fields. A long INSERT can have
+          // thousands of quoted values before its first escape.
+          if (quote < i) quote = line.indexOf("'", i);
           if (quote < 0) return;
-          if (slash >= 0 && slash < quote) {
+          if (slash < i) {
+            slash = line.indexOf('\\', i);
+            if (slash < 0) slash = n;
+          }
+          if (slash < quote) {
             const c = line[slash + 1];
-            text += line.slice(start, slash) + (c === 'n' ? '\n' : c === 't' ? '\t' : c === 'r' ? '\r' : c === '0' ? '\0' : c);
+            if (use) text += line.slice(start, slash) + (c === 'n' ? '\n' : c === 't' ? '\t' : c === 'r' ? '\r' : c === '0' ? '\0' : c);
             i = start = slash + 2;
-          } else { text += line.slice(start, quote); i = quote + 1; break; }
+          } else { if (use) text += line.slice(start, quote); i = quote + 1; break; }
         }
         // A copy, not a slice: a slice keeps its whole multi-megabyte INSERT line alive.
-        row.push(text.length > 12 ? (' ' + text).slice(1) : text);
+        row.push(!use ? undefined : text.length > 12 ? (' ' + text).slice(1) : text);
       } else {
         let j = i;
         while (j < n && line[j] !== ',' && line[j] !== ')') j++;
-        const raw = line.slice(i, j);
-        row.push(raw === 'NULL' ? null : Number(raw));
+        const raw = use ? line.slice(i, j) : null;
+        row.push(!use ? undefined : raw === 'NULL' ? null : Number(raw));
         i = j;
       }
       if (line[i] === ',') { i++; continue; }
@@ -169,20 +178,25 @@ export function* sqlRows(line, continued = false) {
 
 // Reads a table dump by column name, so a schema change (categorylinks moved
 // from cl_to to cl_target_id) is detected instead of misread.
-export async function readTable(lines, onRow) {
+export async function readTable(lines, onRow, fields) {
+  let keep;
   let columns = null, creating = null, inserting = false;
   for await (const line of lines) {
     if (line.startsWith('CREATE TABLE')) { creating = []; continue; }
     if (creating) {
       const column = /^\s+`([^`]+)`/.exec(line);
       if (column) creating.push(column[1]);
-      else if (line.startsWith(')')) { columns = Object.fromEntries(creating.map((name, i) => [name, i])); creating = null; }
+      else if (line.startsWith(')')) {
+        columns = Object.fromEntries(creating.map((name, i) => [name, i]));
+        if (fields) keep = creating.map(name => fields.includes(name));
+        creating = null;
+      }
       continue;
     }
     if (!columns) continue;
     const start = line.startsWith('INSERT INTO');
     if (!start && !inserting) continue;
-    for (const row of sqlRows(line, !start)) onRow(row, columns);
+    for (const row of sqlRows(line, !start, keep)) onRow(row, columns);
     inserting = !line.trimEnd().endsWith(';');
   }
   if (!columns) throw Error('Table dump has no CREATE TABLE statement.');
@@ -225,7 +239,7 @@ export async function readCategoryLinks(lines, targets = null) {
     if (!parent) return;
     if (row[c.cl_type] === 'subcat') edges.push(row[c.cl_from], parent);
     else if (row[c.cl_type] === 'page' && photo.includes(parent)) photoTalk.add(row[c.cl_from]);
-  });
+  }, ['cl_from', 'cl_type', 'cl_to', 'cl_target_id']);
   need(columns, 'cl_from', 'cl_type');
   if (!('cl_to' in columns)) { need(columns, 'cl_target_id'); if (!targets) throw Error('categorylinks uses cl_target_id: pass --linktarget.'); }
   return {edges, photoTalk};
@@ -234,7 +248,7 @@ export async function readCategoryLinks(lines, targets = null) {
 // that: many describe a Commons file (featured pictures, local notes).
 export async function readLocalFiles(lines) {
   const names = new Set();
-  need(await readTable(lines, (row, c) => { names.add(row[c.img_name]); }), 'img_name');
+  need(await readTable(lines, (row, c) => { names.add(row[c.img_name]); }, ['img_name']), 'img_name');
   return names;
 }
 // The image table is trusted at any size (Spanish Wikipedia uploads no files
@@ -262,7 +276,7 @@ export async function readPages(lines, {edges, photoTalk}) {
       categories.set(id, title === undefined ? undefined : fromTitle(title));
     } else if (ns === 1 && photoTalk.has(id)) photoTitles.add(fromTitle(row[c.page_title]));
     else if (ns === 6) localFiles.add(row[c.page_title]);
-  });
+  }, ['page_id', 'page_namespace', 'page_title']);
   need(columns, 'page_id', 'page_namespace', 'page_title');
   const children = new Map();
   for (let i = 0; i < edges.length; i += 2) {

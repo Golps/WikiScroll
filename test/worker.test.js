@@ -798,6 +798,47 @@ test('a request that joins a rate-limited batch receives the shared job’s full
     }
   });
 });
+for(const [feed,path] of [['topic','topics?topic=tech&depth=3'],['random','articles?depth=3'],['Popular','articles?depth=1']]){
+  test(feed+' introductions start before optional tags can trigger a cooldown',async()=>{
+    // 18 pages require four extract requests. With article and talk tags
+    // occupying two of the three slots, a 429 used to strand 13 pages.
+    const candidates=Array.from({length:18},(_,i)=>page(i+1,{extract:undefined,talkid:1000+i}));
+    let branch=0;
+    const chunks=[],tagStarts=[];
+    await mocked(async url=>{
+      const p=new URL(url).searchParams,prop=p.get('prop');
+      if(p.has('cmtitle')){
+        const start=branch++*3;
+        return Response.json({query:{categorymembers:candidates.slice(start,start+3)}});
+      }
+      if(prop==='links'){
+        if(!p.get('titles').endsWith('Level 3'))return data([]);
+        const links=Array.from({length:500},(_,i)=>({ns:0,title:'Title '+i}));
+        return data([{pageid:1,links}]);
+      }
+      if(prop==='categories'){
+        tagStarts.push(chunks.length);
+        return new Response(null,{status:429,headers:{'Retry-After':'30'}});
+      }
+      if(prop==='extracts'){
+        const ids=p.get('pageids').split('|').map(Number);
+        chunks.push(ids.length);
+        await new Promise(setImmediate); // Let any in-flight 429 reach the scheduler first.
+        return data(ids.map(id=>page(id)));
+      }
+      return data(candidates);
+    },async(api,jobs)=>{
+      const response=await api.fetch(new Request('https://wikiscroll.com/api/'+path+'&batch=51'),env,jobs);
+      const body=await response.json();
+      await jobs.done();
+      assert.equal(response.status,200);
+      assert.equal(body.articles.length,18);
+      assert.deepEqual(chunks,[5,5,5,3]);
+      assert.equal(tagStarts[0],4,'start optional enrichment after all four text requests have started');
+    });
+  });
+}
+
 test('optional maintenance tags never hold back cards whose text and image are ready; the cached batch carries them',async()=>{
   const cache=edgeCache();let next=0,release;const tags=new Promise(resolve=>{release=resolve;});
   await mocked(async url=>{

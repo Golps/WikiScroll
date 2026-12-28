@@ -263,3 +263,41 @@ test('cooldown recovery reads eight cache slots, deduplicates, excludes expired/
   assert.equal(reads,8);assert.equal(result.cached_only,true);assert.deepEqual(result.articles.map(a=>a.id),['w1','w2','w3','w6']);
  }finally{globalThis.fetch=original;}
 });
+
+test('an ordinary topic with failed pageviews keeps its retry interval and does not cache an incomplete sample',async t=>{
+ const {topicResponse}=await import('../worker/topics.js?partial-metrics');
+ t.mock.timers.enable({apis:['Date'],now:1700000000000});
+ const supply=createSupply(),network=createNetwork(),store=cache(),ctx=context();
+ const url=new URL('https://wikiscroll.com/api/topics?topic=tech&lang=en&depth=3&batch=7');
+ const ids=Array.from({length:18},(_,i)=>i+1);
+ // Introductions outlive readership data. The first five candidates have
+ // fresh views in the metadata response, the rest need a separate lookup.
+ supply.remember(ids.map(pageid=>({pageid,extract:'A complete article introduction. '.repeat(4)})),'en');
+ let next=0,metadata=0,paused=true;
+ t.mock.method(globalThis,'fetch',async address=>{
+  const p=new URL(address).searchParams,prop=p.get('prop');
+  if(p.has('cmtitle'))return Response.json({query:{categorymembers:Array.from({length:3},()=>({pageid:++next,ns:0,title:'Topic '+next}))}});
+  if(prop==='pageviews'&&paused)return new Response(null,{status:429,headers:{'Retry-After':'180'}});
+  if(prop.includes('info'))metadata++;
+  const pages=p.get('pageids').split('|').map((id,i)=>[id,{pageid:Number(id),ns:0,title:'Topic '+id,
+   ...(prop==='pageviews'||i<5?{pageviews:{a:20}}:{})}]);
+  return Response.json({query:{pages:Object.fromEntries(pages)}});
+ });
+ const request=async target=>{
+  const work=createWork(env,ctx,network);work.cache=store;
+  const response=await topicResponse(target,env,ctx,{langs:new Set(['en']),permit:async()=>true,upstream:work.upstream,work,supply});
+  await ctx.done();
+  return {response,body:await response.json()};
+ };
+ const {response,body}=await request(url);
+ assert.equal(body.articles.length,5);
+ assert.equal(body.partial,true);
+ assert.equal(body.code,'upstream_rate_limited');
+ assert.equal(response.headers.get('Retry-After'),'180');
+ const recovery=new URL(url);recovery.searchParams.set('cached','1');
+ assert.equal((await request(recovery)).body.articles.length,0);
+ paused=false;t.mock.timers.tick(180001);
+ assert.equal((await request(url)).body.articles.length,18);
+ assert.equal(metadata,1);
+ assert.equal((await request(recovery)).body.articles.length,18);
+});

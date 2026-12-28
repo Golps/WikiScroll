@@ -713,8 +713,16 @@ window.addEventListener('online', updateOfflineBanner);
 window.addEventListener('offline', updateOfflineBanner);
 
 // ── SERVICE WORKER ────────────────────────────────────────────────────────
+let starterWorker;
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js', {scope:'/'}).catch(error => console.warn('Offline cache unavailable', error));
+  // An update can scan the old cache just before a language switch. Tell
+  // the replacement what this reader uses, without repeating the first claim.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    const next = navigator.serviceWorker.controller;
+    if (starterWorker && next && next !== starterWorker) warmStarterPool();
+  });
+  window.addEventListener('online', warmStarterPool);
 }
 
 // ── NETWORK ────────────────────────────────────────────────────────────────
@@ -988,7 +996,10 @@ function starterSets(lang=curLang){return [1,2,3,4,5].map(depth=>`wiki-${lang}-$
 // offline openings; it fetches only the sets it doesn't hold yet.
 function warmStarterPool(){
   if(!LIBRARY_LANGS.has(curLang))return;
-  navigator.serviceWorker?.ready?.then(registration=>registration.active?.postMessage({type:'starter-sets',sets:starterSets()})).catch(()=>{});
+  navigator.serviceWorker?.ready?.then(registration=>{
+    starterWorker=registration.active;
+    starterWorker?.postMessage({type:'starter-sets',sets:starterSets()});
+  }).catch(()=>{});
 }
 async function starterJSON(path){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),4000);

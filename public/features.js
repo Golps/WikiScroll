@@ -32,10 +32,11 @@ async function fetchFilteredTravel(){
  const generation=fillGeneration,lang=voyageLang();
  if(travelExhausted)return [];
  const place=String(travelFilters.place||'').trim().slice(0,80),style=travelFilters.style||'';
- // Indexed places have independent cursors. A style shard can fail after
- // setting the key, so keep following any live page or retry it handed off to.
+ // Indexed places have independent cursors. If a place index or style shard
+ // failed, follow the live cursor (including retry at zero) until it ends
+ // or a live failure sends the search back to the index below.
  if(place&&libraryTravel.key)return travelFromLibrary(generation);
- if(style&&(place||!travelOffset&&!travelRetries)){
+ if(style&&!travelOffset&&!travelRetries){
   const cards=await fetchLibraryTravel(generation);
   if(cards||generation!==fillGeneration)return cards||[];
  }

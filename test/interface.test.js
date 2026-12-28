@@ -179,7 +179,7 @@ test('a shared Wikivoyage guide opens in Wikivoyage mode without loading the fee
   const els = {};
   const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],
     curMode: 'wiki', curLang: 'en', VOYAGE_LANGS: new Set(['en']), VOYAGE_NOTE: '', toast() {}, closeTopicSheet() {}, syncLangOptions() {}, syncActivityDisplay() {},
-    resetFeed: () => { resets++; }, requestAnimationFrame: f => (f(), 0), setTimeout: f => f(), document: {getElementById: id => (els[id] ||= node()), body: node()},
+    fillGeneration: 0, pausedFeedGeneration: -1, fillBudget: null, resetFeed() { resets++; c.fillGeneration++; }, requestAnimationFrame: f => (f(), 0), setTimeout: f => f(), document: {getElementById: id => (els[id] ||= node()), body: node()},
   });
   vm.runInContext(slice(app, 'function setMode(', "document.getElementById('wBtn').addEventListener"), c);
   vm.runInContext("setMode('how', false)", c);
@@ -256,7 +256,7 @@ test('filtered travel sends the place as typed, skips empty pages and keeps the 
   const pages = [{articles: [], next: 30}, {articles: [], next: 60}, {articles: [{id: 'v1'}, {id: 'v2'}], next: null, suggestion: 'Japan'}];
   const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],
     workerCooldownUntil:0,fillBudget:null,supplyUnreachable:false,libraryTravel:{key:''},fetchLibraryTravel:async()=>null,feedSeen:new Set(),supplyControllers:new Set(),AbortController,Date,setTimeout:(fn,ms)=>ms===800?fn():1,clearTimeout(){},retryAfterMillis:()=>5000,
-    fillGeneration: 1, travelFilters: {place: 'Japan, Tuscany', style: 'coast'}, travelOffset: 0, travelExhausted: false, travelSuggestion: '',
+    fillGeneration: 1, travelFilters: {place: 'Japan, Tuscany', style: 'coast'}, travelOffset: 0, travelRetries: 0, travelExhausted: false, travelSuggestion: '',
     articles: [{id: 'v2'}], queue: [], voyageLang: () => 'en', URLSearchParams, AbortSignal: {timeout: () => undefined},
     fetch: async url => { requests.push(new URL(url, 'https://wikiscroll.com').searchParams); return {ok: true, json: async () => pages.shift()}; },
   });
@@ -361,7 +361,7 @@ test('travel skips previously seen guides after their DOM cards have been pruned
 test('activating either source returns focus to the feed, including reselecting the current source',()=>{
  let resets=0,focused='hBtn';const elements={};
  const node=id=>elements[id]||=( {className:'',classList:{toggle(){},remove(){}},focus(options){assert.equal(options.preventScroll,true);focused=id;},addEventListener(type,callback){this[type]=callback;}} );
- const c=vm.createContext({curMode:'wiki',curLang:'en',VOYAGE_LANGS:new Set(['en']),VOYAGE_NOTE:'',toast(){},closeTopicSheet(){},syncLangOptions(){},syncActivityDisplay(){},resetFeed(){resets++;},requestAnimationFrame:f=>(f(),0),setTimeout:f=>f(),document:{getElementById:node,body:node('body')}});
+ const c=vm.createContext({curMode:'wiki',curLang:'en',VOYAGE_LANGS:new Set(['en']),VOYAGE_NOTE:'',toast(){},closeTopicSheet(){},syncLangOptions(){},syncActivityDisplay(){},fillGeneration:0,pausedFeedGeneration:-1,fillBudget:null,resetFeed(){resets++;c.fillGeneration++;},requestAnimationFrame:f=>(f(),0),setTimeout:f=>f(),document:{getElementById:node,body:node('body')}});
  vm.runInContext(slice(app,'function setMode(','// ── BURGER'),c);
  c.setMode('how',false);assert.equal(focused,'hBtn');assert.equal(resets,0,'startup source restoration does not steal focus or load twice');
  node('wBtn').click();assert.equal(focused,'feed');assert.equal(c.curMode,'wiki');assert.equal(resets,1);

@@ -209,18 +209,25 @@ test('Remove inside a collection takes the article out of that collection only',
   assert.match(app, /else if \(btn\.dataset\.uncollect\) removeFromCollection\(activeCollection, btn\.dataset\.uncollect\);/);
 });
 
-test('History opens a saved article from its offline copy when there is no connection', () => {
+test('History finds the offline copy by edition and page ID even if an import used a different URL', () => {
   const handler = slice(app, "document.getElementById('historyList').addEventListener('click', ev => {", '\n});');
-  const run = online => {
+  const url = 'https://es.wikipedia.org/wiki/Historia';
+  const run = (online, saved = true) => {
     const calls = [];
-    const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],navigator: {onLine: online}, liked: new Map([['w1', {id: 'w1', url: 'https://en.wikipedia.org/?curid=1'}]]),
+    const liked = new Map([['w1', {id: 'w1', url: 'https://en.wikipedia.org/?curid=1'}]]);
+    if (saved) liked.set('es:w1', {id: 'es:w1', url: 'https://es.wikipedia.org/?curid=1'});
+    const row = {dataset: {url, key: 'es:w1'}};
+    const list = {addEventListener: (_, fn) => fn({target: {closest: () => row}})};
+    const c = vm.createContext({navigator: {onLine: online}, liked,
       openAmbient: card => calls.push('ambient ' + card.article.id), window: {open: url => calls.push('open ' + url)},
-      document: {getElementById: () => ({addEventListener: (type, fn) => fn({target: {closest: () => ({dataset: {url: 'https://en.wikipedia.org/?curid=1'}})}})})}});
+      document: {getElementById: () => list}});
     vm.runInContext(handler + '\n});', c);
     return calls;
   };
-  assert.deepEqual(run(false), ['ambient w1']);
-  assert.deepEqual(run(true), ['open https://en.wikipedia.org/?curid=1']);
+  assert.deepEqual(run(false), ['ambient es:w1']);
+  assert.deepEqual(run(false, false), ['open ' + url], 'never open another edition with the same page ID');
+  assert.deepEqual(run(true), ['open ' + url]);
+  assert.ok(slice(app, 'function renderHistory(', 'const drawerListRest').includes('data-key="${esc(key)}"'));
 });
 
 test('the installable app describes its language and store categories', () => {

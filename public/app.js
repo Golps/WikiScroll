@@ -129,7 +129,9 @@ function loadPersistedState() {
   collections = (lsGet('ws_collections') || []).filter(c => c && Array.isArray(c.ids));
   const retarget = moved => {
     if (!moved.size) return false;
-    collections.forEach(c => { c.ids = [...new Set(c.ids.map(id => moved.get(id) ?? id))]; });
+    // A stale mirror must not move a current English save to another edition.
+    const target = id => liked.has(id) ? id : moved.get(id) ?? id;
+    collections.forEach(c => { c.ids = [...new Set(c.ids.map(target))]; });
     return true;
   };
   const savedLikes = lsGet('ws_liked');
@@ -143,19 +145,30 @@ function loadPersistedState() {
   const hydration = IDB.getAll().then(items => {
     refreshSavedState(['ws_liked', 'ws_collections']);
     let changed = false;
-    const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values());
+    const {out, moved} = migrateSaved(items), rekeyed = new Set(moved.values()), removals = new Map();
     out.forEach(a => {
       // A removal made while IndexedDB was unavailable beats its old mirror.
       // Finish the deletion when the database is available again.
       if (!liked.has(a.id) && lsGet('ws_unliked:' + a.id)) {
-        Promise.resolve(IDB.delete(a.id)).then(ok => { if (ok) clearRemoval(a.id); });
+        removals.set(a.id, []);
         return;
       }
       if (rekeyed.has(a.id)) Promise.resolve(IDB.put(a)).then(ok => {
-        if (ok) moved.forEach((key, old) => { if (key === a.id) IDB.delete(old); });
+        if (ok) moved.forEach((key, old) => { if (key === a.id) IDB.delete(old, key); });
       });
       if (!liked.has(a.id)) { liked.set(a.id, a); changed = true; }
     });
+    // Interrupted migrations can leave both w8 and es:w8 for the same article.
+    // Keep its removal marker until all of its actual storage keys are gone.
+    if (removals.size) {
+      for (const row of items) {
+        const key = moved.get(row?.id) ?? row?.id;
+        removals.get(key)?.push(IDB.delete(row.id, key));
+      }
+      for (const [key, writes] of removals) {
+        Promise.all(writes).then(results => { if (results.every(Boolean)) clearRemoval(key); });
+      }
+    }
     if (retarget(moved)) saveCollections();
     if (changed) { saveLiked(); updateBadge(); }
   });
@@ -310,7 +323,13 @@ const IDB = (() => {
   })).catch(() => false);
   return {
     put:    a  => tx('readwrite', s => s.put(a)),
-    delete: id => tx('readwrite', s => s.delete(id)),
+    delete: (id, key = id) => tx('readwrite', s => {
+      if (id === key) return s.delete(id);
+      // An English save can reuse a legacy key since getAll. Check the
+      // current row and remove it within the same transaction.
+      const read = s.get(id);
+      read.onsuccess = () => { if (read.result && savedKey(read.result) === key) s.delete(id); };
+    }),
     getAll: () => open().then(d => new Promise((res) => {
         const req = d.transaction('articles','readonly').objectStore('articles').getAll();
         req.onsuccess = () => res(req.result || []);
@@ -529,7 +548,7 @@ function renderHistory(opening = false) {
       const [value, unit] = ago < 3600000 ? [Math.floor(ago/60000), 'minute'] : ago < 86400000 ? [Math.floor(ago/3600000), 'hour'] : [Math.floor(ago/86400000), 'day'];
       try { timeStr = new Intl.RelativeTimeFormat(curLang, {numeric: 'auto', style: 'short'}).format(-value, unit); } catch { timeStr = value + unit[0] + ' ago'; }
     }
-    return `<button type="button" class="hi${h.src==='wiki'?'':' voyage'}" data-url="${esc(h.url)}">
+    return `<button type="button" class="hi${h.src==='wiki'?'':' voyage'}" data-url="${esc(h.url)}" data-key="${esc(key)}">
       ${image && /^https:\/\//i.test(image) ? `<span class="saved-image"><img src="${esc(image)}" alt="" loading="lazy" decoding="async" data-fallback="parent"></span>` : ''}
       <div class="hi-src${h.src==='wiki'?'':' voyage'}">${uiIcon(h.src==='wiki'?'sources':'map')}<span>${h.src==='wiki'?'Wikipedia':'Wikivoyage'}</span></div>
       <div class="hi-time">${timeStr}</div>
@@ -2268,6 +2287,8 @@ function removeLike(key) {
     // If the mirror is offline, remember this deletion before removing the
     // local copy. An old IDB row must not bring the article back on reload.
     if (!removed && !lsSet('ws_unliked:' + key, true)) return likeFailed();
+    // Another tab may have saved or removed articles while IndexedDB was busy.
+    refreshSavedState(['ws_liked']);
     const next = new Map(liked); next.delete(key);
     if (saveLiked(next) === false) {
       // A save made only in IndexedDB may have no local copy to remove.
@@ -2834,8 +2855,8 @@ document.getElementById('desktopHistoryBtn').addEventListener('click', openHisto
 document.getElementById('hpClose').addEventListener('click', closeAllPanels);
 document.getElementById('historyList').addEventListener('click', ev => {
   const hi = ev.target.closest('.hi'); if (!hi?.dataset.url) return;
-  // Offline, a saved article opens from its offline copy, as in Saved Articles.
-  const saved = !navigator.onLine && [...liked.values()].find(a => a.url === hi.dataset.url);
+  // Imports use ?curid= links while history can hold the article's title URL.
+  const saved = !navigator.onLine && liked.get(hi.dataset.key);
   if (saved) openAmbient({article: saved});
   else window.open(hi.dataset.url, '_blank', 'noopener');
 });

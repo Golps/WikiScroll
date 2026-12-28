@@ -1076,7 +1076,7 @@ function loadStarterLibrary(gen,outage=false) {
 const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
-const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,failedGroups:0,topicPools:new Map(),manifest:null,spentTopics:new Set(),spentWaiting:new Set()};
+const libraries=new Map(),libraryDraw={gen:-1,offered:false,topicCursor:0,topicVisits:0,failedGroups:0,topicPools:new Map(),manifest:null,spentTopics:new Set(),spentWaiting:new Set()};
 // A filter change discards the queue, including cards fetched but never seen.
 // Keep up to two full 12-topic draws in memory across all languages. A build
 // change or Start over replaces the drawn sets, invalidating those entries.
@@ -1179,7 +1179,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
   const newFeed=libraryDraw.gen!==gen;
   if(newFeed){
-    Object.assign(libraryDraw,{gen,draws:0,topicCursor:0,topicVisits:0,failedGroups:0,manifest:null});
+    Object.assign(libraryDraw,{gen,offered:false,topicCursor:0,topicVisits:0,failedGroups:0,manifest:null});
     libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
   }
   if(libraryDraw.manifest!==manifest.build){
@@ -1202,7 +1202,10 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     const drawn=library.drawn.get(set)||new Set();
     drawn.add(shard);library.drawn.set(set,drawn);
     if(!Array.isArray(cards))return;
-    libraryDraw.draws++;
+    // An empty or fully filtered selection has no last card to attach an
+    // end notice to. Leave it to the Worker if every shard was like this.
+    libraryDraw.offered ||= curMode!=='wiki'||(!curTopics.size&&!helpOnly())
+      ||cards.some(a=>a?.src==='wiki'&&canQueue(a));
     if(curMode!=='wiki')return;
     const i=recentWikiShards.findIndex(e=>e.drawn===drawn&&e.shard===shard);
     if(i>=0)recentWikiShards.splice(i,1);
@@ -1232,7 +1235,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
       for(const set of sets)library.drawn.delete(set);
     }
   }
-  const end=()=>{if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;};
+  const end=()=>{if(!libraryDraw.offered)return null;libraryExhausted=true;return [];};
   const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
   const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true,onOpening):[];
   if(groups.length===1){
@@ -1279,7 +1282,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
         // in the mix so feedSeen skips it without giving its topic two turns.
         if(onOpening&&!articles.length&&!queue.length){
           const first=plan.pool.find(canQueue);
-          if(first)onOpening(first);
+          if(first){libraryDraw.offered=true;onOpening(first);}
         }
       }
       return cards;

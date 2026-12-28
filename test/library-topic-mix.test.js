@@ -429,3 +429,27 @@ test('a wide mix checks undrawn groups before pausing, with no repeated failed r
     }
   }
 });
+
+test('an exhausted topic or Help selection with no readable cards still tries the Worker',async()=>{
+  for(const topics of [['arts'],['arts','history','food','science'],[]]){
+    for(const empty of [false,true]){
+      const types=topics.length===1?[]:['sources','images'];
+      const families=topics.length?topics.flatMap(topic=>types.length
+        ?types.map(t=>'topic-en-'+topic+'-help-'+t+'-3'):['topic-en-'+topic+'-3'])
+        :types.map(t=>'help-en-'+t+'-3');
+      const sets=Object.fromEntries(families.map(key=>[key,1]));
+      const {ctx,workers,rendered}=harness({lang:'en',topics,types,sets,respond:({key,placeholder})=>{
+        if(topics.length>1&&!key.includes('-science-'))return 404;
+        return empty?[]:placeholder().slice(0,2).map(a=>({...a,mature:1}));
+      }});
+      ctx.fetchWorkerBatch=async()=>{
+        workers.push(1);
+        return [{id:'w'+(10000+workers.length),src:'wiki',topic:topics[0],help:true,viaWorker:true}];
+      };
+      for(let i=0;i<3&&!rendered.length;i++)await ctx.runFill();
+      assert.ok(workers.length);
+      assert.ok(rendered.length&&rendered.every(a=>a.viaWorker));
+      assert.equal(runInNewContext('libraryExhausted',ctx),false);
+    }
+  }
+});

@@ -1978,11 +1978,14 @@ function resetFeed() {
 }
 
 // ── PULL TO REFRESH ──────────────────────────────────────────────────────
+// When magnified, a drag pans the page for both the pager and pull-to-refresh.
+const feedZoomed = () => window.visualViewport?.scale > 1.05;
 {
   const feed = document.getElementById('feed');
   const ptr = document.getElementById('ptrIndicator');
   let ptrStartX = 0, ptrStartY = 0, ptrActive = false, ptrDist = 0, ptrTimer = null;
   const PTR_THRESHOLD = 80;
+  const pullBlocked = () => feedMotionLocked || feed.scrollTop > 5 || feedZoomed();
 
   function dismissPull() {
     if (!ptrActive && ptrTimer === null) return;
@@ -1996,10 +1999,11 @@ function resetFeed() {
 
   feed.addEventListener('touchcancel', dismissPull, {passive:true});
   window.addEventListener('feed-reset', dismissPull);
+  window.visualViewport?.addEventListener('resize', () => { if (feedZoomed()) dismissPull(); });
   feed.addEventListener('touchstart', ev => {
     // A delayed refresh must never replace a newer interaction or source.
     dismissPull();
-    if (feedMotionLocked || feedAdrift() || feed.scrollTop > 5 || ev.touches.length !== 1) return;
+    if (pullBlocked() || feedAdrift() || ev.touches.length !== 1) return;
     ptrStartX = ev.touches[0].clientX;
     ptrStartY = ev.touches[0].clientY;
     ptrActive = true;
@@ -2008,7 +2012,7 @@ function resetFeed() {
 
   feed.addEventListener('touchmove', ev => {
     if (!ptrActive) return;
-    if (feedMotionLocked || feed.scrollTop > 5 || ev.touches.length !== 1) return dismissPull();
+    if (pullBlocked() || ev.touches.length !== 1) return dismissPull();
     const dx = Math.abs(ev.touches[0].clientX - ptrStartX);
     const dy = ev.touches[0].clientY - ptrStartY;
     // The feed sees this move before the document's horizontal swipe handler.
@@ -2027,13 +2031,13 @@ function resetFeed() {
   feed.addEventListener('touchend', ev => {
     if (!ptrActive) return;
     dismissPull();
-    if (ev.touches.length || feedMotionLocked || feed.scrollTop > 5 || ptrDist < PTR_THRESHOLD) return;
+    if (ev.touches.length || pullBlocked() || ptrDist < PTR_THRESHOLD) return;
     ptr.classList.add('loading');
     // Hold spinner briefly then refresh
     ptrTimer = setTimeout(() => {
       ptrTimer = null;
       ptr.classList.remove('loading');
-      if (feedMotionLocked || feed.scrollTop > 5) return;
+      if (pullBlocked()) return;
       resetFeed();
       toast('Feed refreshed');
     }, 600);
@@ -3026,7 +3030,11 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   const isCard = el => !!el?.classList?.contains('card');
   const neighbor = (card, direction) => direction > 0 ? card.nextElementSibling : card.previousElementSibling;
   const pageCards = () => Array.from(feed.querySelectorAll('.card'));
-  const curCard = () => getCurrentFeedCard();
+  // End cards are pages too. Never target the nearest article behind them.
+  const curCard = () => {
+    const card = getCurrentFeedCard('.card');
+    return card?.dataset.id ? card : null;
+  };
 
   // A swipe save ticks the header count where it is on screen (desktop). On
   // phones the count lives in the menu, so nothing flashes there.
@@ -3820,7 +3828,6 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     feed.addEventListener(type, listener, options);
     coach?.addEventListener(type, listener, options);
   }
-  const zoomed = () => window.visualViewport?.scale > 1.05;
 
   // Only pair completed, stationary taps on the same card, using the original
   // start-to-start window.
@@ -3842,7 +3849,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     const now = eventTime(ev), down = listOf(ev.touches), t = motionTime(nextFrame());
     clearTimeout(pressTimer);
     finishLost(down, now);
-    if (feedInputBlocked() || zoomed()) return clearTaps();
+    if (feedInputBlocked() || feedZoomed()) return clearTaps();
     const card = ev.target.closest?.('.card');
     let s;
     for (const point of listOf(ev.changedTouches)) {
@@ -4133,7 +4140,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   // feed. A magnified page gets native panning back to move around.
   const touchPages = 'ontouchstart' in window && !!window.visualViewport;
   function syncTouchPages() {
-    const magnified = zoomed();
+    const magnified = feedZoomed();
     if (touchPages) feed.classList.toggle('touch-pages', !magnified);
     if (magnified) { pauseTaps(); settleNow(); }
   }
@@ -4328,14 +4335,6 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     }
     if (keysWait() && ['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','PageDown','PageUp','Home','End',' '].includes(ev.key)) { ev.preventDefault(); return; }
 
-    if (ev.key === ' ') {
-      if(!ambientEnabled)return;
-      ev.preventDefault();
-      const card = curCard();
-      if (card) openAmbient(card);
-      return;
-    }
-
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
       // A held key pages at a pace the eye can follow.
@@ -4347,6 +4346,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     const card = curCard(); if (!card) return;
     const id = card.dataset.id;
     switch (ev.key) {
+      case ' ': if (ambientEnabled) { ev.preventDefault(); openAmbient(card); } break;
       case 'ArrowLeft':  ev.preventDefault(); flyByKey(-1); break;
       case 'ArrowRight': ev.preventDefault(); flyByKey(1); break;
       case 'l': case 'L': toggleLike(id); break;

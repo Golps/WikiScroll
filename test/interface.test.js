@@ -136,9 +136,11 @@ test('an open drawer takes keyboard focus, keeps it out of the feed, and gives i
     return d;
   };
   const settings = drawer('settings'), saved = drawer('saved'), map = Object.assign(drawer('map'), {id: 'mapOverlay'});
+  const history = drawer('history'), ambient = Object.assign(drawer('ambient'), {id: 'ambientOverlay'});
+  history.children.push(el('history-close')); ambient.children.push(el('ambient-close'));
   settings.children.push(el('settings-close')); saved.children.push(el('saved-close')); map.children.push(el('map-close'));
   const headerButton = el('header-settings'), feed = el('feed');
-  const doc = {activeElement: headerButton, body: el('body'), querySelectorAll: () => [settings, saved, map], addEventListener: (type, fn) => { listeners[type] = fn; }};
+  const doc = {activeElement: headerButton, body: el('body'), querySelectorAll: () => [settings, saved, history, map, ambient], addEventListener: (type, fn) => { listeners[type] = fn; }};
   const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],document: doc, MutationObserver: class { constructor(fn) { observers.push(fn); } observe() {} }});
   vm.runInContext(slice(atlas, '// An open drawer receives keyboard focus', '// Menu buttons tell'), c);
   const notify = () => observers[0]();
@@ -156,6 +158,17 @@ test('an open drawer takes keyboard focus, keeps it out of the feed, and gives i
   assert.equal(doc.activeElement.name, 'feed', 'a deliberate move to the feed (Escape) is kept');
   map.open = true; notify(); doc.activeElement = headerButton; listeners.focusin({target: headerButton});
   assert.equal(doc.activeElement.name, 'map-close', 'the map covers the header, so focus stays in the map');
+  map.open = false; notify();
+  for (const drawer of [saved, history]) {
+    drawer.open = true; notify();
+    ambient.open = true; notify();
+    assert.equal(doc.activeElement, ambient.children[0], 'offline reading covers ' + drawer.name);
+    doc.activeElement = drawer.children[0]; listeners.focusin({target: doc.activeElement});
+    assert.equal(doc.activeElement, ambient.children[0], 'focus cannot escape into ' + drawer.name);
+    ambient.open = false; notify();
+    assert.equal(doc.activeElement, drawer.children[0], 'closing Ambient returns to ' + drawer.name);
+    drawer.open = false; notify();
+  }
   assert.match(atlas, /'#burgerMenu,#topicSheet,#lp,#hp,#settingsPanel,#mapOverlay,#ambientOverlay'/);
   assert.match(slice(app, 'function closeMap() {', "document.getElementById('mapClose')"), /getElementById\('feed'\)\.focus\(\)/, 'closing the map leaves the arrow keys on the feed');
 });

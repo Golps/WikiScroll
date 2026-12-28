@@ -84,3 +84,21 @@ test('every available maintenance group yields verified cards in its supported e
   const data=await r.json();await ctx.done();assert.equal(r.status,200,lang+' '+type);assert.ok(data.articles.length>0,lang+' '+type);assert.ok(data.articles.every(a=>a.needs.includes(need)));assert.ok(work.used<=SUBREQUEST_LIMIT);
  }}finally {globalThis.caches=old;}
 });
+
+test('Help-only filters are still available after a language change in Wikivoyage',()=>{
+ const {c,run}=client();
+ const panel={dataset:{},querySelectorAll:()=>[],querySelector:()=>({})};
+ const node={classList:{toggle(){},remove(){},add(){}},dataset:{}};
+ c.document.querySelectorAll=selector=>selector==='.help-type-options'?[panel]:[];
+ c.document.getElementById=()=>node;c.document.body=node;
+ Object.assign(c,{syncLangOptions(){},syncActivityDisplay(){},closeTopicSheet(){},requestAnimationFrame:fn=>fn(),fillBudget:null,pausedFeedGeneration:-1,VOYAGE_LANGS:new Set(["en","de"])});
+ run(slice('function syncHelpUI(', 'function syncHelpTypeUI(')+slice('function setMode(', '// Explicit source activation')+slice('function openSettings()', 'function closeSettings()')+slice('function fitHelpChoices(', 'function syncTopicUI('));
+ c.helpTypes=['sources']; c.syncHelpUI();
+ assert.equal(panel.hidden,false);
+ c.setMode('how');c.curLang='de';c.syncHelpUI(); // applyLangUI in the travel edition
+ c.setMode('wiki');c.openSettings();
+ assert.equal(c.helpOnly(),true);
+ assert.deepEqual([...c.activeHelpTypes()],['sources']);
+ assert.equal(panel.hidden,false,'the active filter must be editable');
+ c.curLang='he';c.syncHelpUI();assert.equal(panel.hidden,true,'Help is unavailable in Hebrew');
+});

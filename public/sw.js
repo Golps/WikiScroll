@@ -1,5 +1,5 @@
-const CACHE='wikiscroll-atlas-v206';
-const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=27','/i18n.js?v=61','/features.js?v=83','/webmcp.js?v=5','/','/app.js?v=182','/atlas.js?v=64','/manifest.json',/* ASTRO_STYLES */];
+const CACHE='wikiscroll-atlas-v210';
+const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=27','/i18n.js?v=61','/features.js?v=84','/webmcp.js?v=5','/','/app.js?v=184','/atlas.js?v=64','/manifest.json',/* ASTRO_STYLES */];
 const DICTIONARIES=['/translations/es.js?v=25','/translations/fr.js?v=25','/translations/de.js?v=25','/translations/it.js?v=25','/translations/pt.js?v=25','/translations/ru.js?v=25','/translations/ja.js?v=25','/translations/zh.js?v=25','/translations/ar.js?v=25','/translations/hi.js?v=25','/translations/ko.js?v=25','/translations/nl.js?v=25','/translations/pl.js?v=25','/translations/he.js?v=25'];
 const DIGESTS={/* SHELL_DIGESTS */};
 // Wikimedia serves article images from both hosts (thumb.wikimedia.org since 2026).
@@ -8,11 +8,48 @@ const IMAGE_HOSTS=new Set(['upload.wikimedia.org','thumb.wikimedia.org']);
 // in the reader's language. Install keeps the index; the page names its sets
 // ('starter-sets'), and each set without a cached shard gets one random shard.
 // Each device keeps its own random shard; a missing pool never blocks install.
-async function cacheStarterIndex(cache){
+const STARTER_INDEX='/data/starter/index.json';
+async function starterData(path,response){
+  if(!response?.ok)return null;
+  const data=await response.clone().json().catch(()=>null);
+  if(path===STARTER_INDEX)return data?.v===1&&data.sets&&typeof data.sets==='object'&&!Array.isArray(data.sets)?data:null;
+  const source=path.match(/^\/data\/starter\/(wiki|how)-/)?.[1];
+  return Array.isArray(data)&&data.some(card=>card?.id&&card.src===source)?data:null;
+}
+async function cacheStarterIndex(cache,previous){
   try{
-    const response=await fetch('/data/starter/index.json',{cache:'no-store'});if(!response.ok)return null;
-    const index=await response.clone().json();await cache.put('/data/starter/index.json',response);return index;
+    const response=previous?await previous.match(STARTER_INDEX):await fetch(STARTER_INDEX,{cache:'no-store'});
+    const index=await starterData(STARTER_INDEX,response);
+    if(index)await cache.put(STARTER_INDEX,response);
+    return index;
   }catch{return null;}
+}
+// About can be the only open page across multiple upgrades. No reader will
+// warm the replacement cache before activation deletes the previous one.
+// Starter pools refresh independently of the shell. Keep one local fallback
+// per set in the current index, preferring more recent writes.
+async function installStarters(cache){
+  let index=await cacheStarterIndex(cache);
+  const kept=new Set();
+  for(const name of (await caches.keys().catch(()=>[])).reverse()){
+    if(name===CACHE||!/^wikiscroll-atlas-v\d+(-|$)/.test(name))continue;
+    const previous=await caches.open(name).catch(()=>null);
+    if(!previous)continue;
+    index??=await cacheStarterIndex(cache,previous);
+    if(!index)continue;
+    for(const key of (await previous.keys().catch(()=>[])).reverse()){
+      const {origin,pathname,search}=new URL(key.url);
+      if(origin!==self.location.origin||search)continue;
+      const set=pathname.match(/^\/data\/starter\/(wiki-[a-z]{2,3}-[1-5]|how-[a-z]{2,3})-\d{3}\.json$/)?.[1];
+      if(!set||kept.has(set)||!(index.sets[set]>0))continue;
+      try{
+        const response=await previous.match(key);
+        if(!await starterData(pathname,response))continue;
+        await cache.put(pathname,response);
+        kept.add(set);
+      }catch{} // A cache miss or storage limit must not block a verified shell.
+    }
+  }
 }
 async function cacheStarterSets(sets){
   try{
@@ -20,9 +57,15 @@ async function cacheStarterSets(sets){
     const held=new Set((await cache.keys()).map(key=>new URL(key.url).pathname.match(/^\/data\/starter\/(.+)-\d{3}\.json$/)?.[1]).filter(Boolean));
     const missing=sets.filter(set=>typeof set==='string'&&/^(wiki|how)-[a-z]{2,3}(-[1-5])?$/.test(set)&&!held.has(set)).slice(0,6);
     if(!missing.length)return;
-    const index=await cacheStarterIndex(cache)||await cache.match('/data/starter/index.json').then(r=>r?.json()).catch(()=>null);
+    const index=await cacheStarterIndex(cache)||await cache.match(STARTER_INDEX).then(r=>r?.json()).catch(()=>null);
     const wanted=missing.filter(set=>(index?.sets?.[set]|0)>0);
-    await Promise.all(wanted.map(set=>cache.add(`/data/starter/${set}-${String(Math.floor(Math.random()*index.sets[set])).padStart(3,'0')}.json`).catch(()=>{})));
+    await Promise.all(wanted.map(async set=>{
+      const path=`/data/starter/${set}-${String(Math.floor(Math.random()*index.sets[set])).padStart(3,'0')}.json`;
+      try{
+        const response=await fetch(path);
+        if(await starterData(path,response))await cache.put(path,response);
+      }catch{}
+    }));
   }catch{}
 }
 // The page's starter sets name the current interface language. Its dictionary
@@ -81,7 +124,7 @@ async function cacheShell(cache){
   for(const [url,response] of pages)await cache.put(url,response);
 }
 self.addEventListener('install',event=>{
-  event.waitUntil(caches.open(CACHE).then(cache=>cacheShell(cache).then(()=>cacheStarterIndex(cache))).then(()=>self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(cache=>cacheShell(cache).then(()=>installStarters(cache))).then(()=>self.skipWaiting()));
 });
 self.addEventListener('activate',event=>{
   event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('wikiscroll-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));
@@ -125,7 +168,13 @@ self.addEventListener('fetch',event=>{
   if(url.origin===self.location.origin&&url.pathname.startsWith('/data/starter/')){
     event.respondWith((async()=>{
       const cache=await caches.open(CACHE).catch(()=>null);
-      try{const response=await fetch(req);if(response.ok){if(cache)event.waitUntil(cache.put(url.pathname,response.clone()).catch(()=>{}));return response;}}catch{}
+      try{
+        const response=await fetch(req);
+        if(await starterData(url.pathname,response)){
+          if(cache)event.waitUntil(cache.put(url.pathname,response.clone()).catch(()=>{}));
+          return response;
+        }
+      }catch{}
       const exact=await cache?.match(url.pathname).catch(()=>null);if(exact)return exact;
       const set=url.pathname.match(/^\/data\/starter\/(.+)-\d{3}\.json$/)?.[1];
       const keys=set&&cache?await cache.keys().catch(()=>[]):[];

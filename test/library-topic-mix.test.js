@@ -212,7 +212,7 @@ test('same-build 404 does not re-read exhausted healthy shards indefinitely',asy
   }
   assert.equal(ids.length,200);
   assert.equal(new Set(ids).size,200);
-  for(const t of ['arts','history','food'])assert.equal(shardRequests(requests).filter(r=>r.url.includes('-'+t+'-')).length,2);
+  for(const t of ['arts','history','food'])assert.equal(shardRequests(requests).filter(r=>r.url.includes('-'+t+'-')).length,t==='arts'?2:1);
 });
 
 
@@ -452,4 +452,76 @@ test('an exhausted topic or Help selection with no readable cards still tries th
       assert.equal(runInNewContext('libraryExhausted',ctx),false);
     }
   }
+});
+
+test('a missing shard cannot discard another topic when refreshing or refetching fails',async()=>{
+  for(const failure of [404,503,null]){
+    let healthyReads=0,misses=0;
+    const topics=['arts','food'],sets={'topic-en-arts-help-sources-3':1,'topic-en-food-help-sources-3':1};
+    const {ctx,queue,rendered,workers}=harness({lang:'en',topics,types:['sources'],sets,respond:({key,placeholder})=>{
+      if(key.includes('-arts-')){misses++;return 404;}
+      return ++healthyReads===1?placeholder():503;
+    }});
+    const fetch=ctx.fetch;
+    ctx.fetch=(url,options)=>failure&&options.cache==='reload'?{ok:false,status:failure}:fetch(url,options);
+    await ctx.runFill();
+    const cards=[...rendered,...queue];
+    assert.equal(new Set(cards.map(a=>a.id)).size,100);
+    assert.equal(cards.length,100);
+    assert.ok(cards.every(a=>a.topic==='food'));
+    assert.equal(healthyReads,1);
+    assert.equal(misses,2);
+    assert.equal(workers.length,0);
+  }
+});
+
+test('a new manifest replaces earlier sibling results in a mixed draw',async()=>{
+  const {ctx}=harness({respond:({url,key,placeholder})=>{
+    if(!url.includes('/new/')&&key.includes('-arts-'))return 404;
+    return placeholder().map(a=>({...a,fresh:url.includes('/new/')}));
+  }});
+  const fetch=ctx.fetch;
+  ctx.fetch=(url,options)=>options.cache==='reload'
+    ?{ok:true,json:async()=>({v:1,build:'new',base:'new/',sets:{'topic-es-arts-3':1,'topic-es-history-3':1,'topic-es-food-3':1}})}
+    :fetch(url,options);
+  const cards=await ctx.draw(1);
+  assert.deepEqual(new Set(topicsOf(cards)),ctx.curTopics);
+  assert.ok(cards.every(a=>a.fresh));
+});
+
+test('a delayed retry cannot consume successful siblings after the feed changes',async()=>{
+  let start,resume,misses=0;
+  const pending=new Promise(resolve=>start=resolve),pause=new Promise(resolve=>resume=resolve);
+  const {ctx}=harness({respond:async({key,placeholder})=>{
+    if(key.includes('-arts-')){
+      if(!misses++)return 404;
+      start();await pause;
+    }
+    return placeholder();
+  }});
+  const old=ctx.draw(1);await pending;
+  ctx.fillGeneration++;ctx.curTopics=new Set(['history']);
+  resume();
+  assert.equal((await old).length,0);
+  assert.equal(runInNewContext('libraryFor().drawn.size',ctx),0);
+  assert.equal((await ctx.draw(ctx.fillGeneration)).length,100);
+});
+
+test('an unreachable refresh leaves later groups of a wide selection available',async()=>{
+  const topics=['arts','food','science','history','music','tech'];
+  const {ctx,rendered}=harness({topics,respond:({key,placeholder})=>{
+    if(key.includes('-arts-'))return 404;
+    return key.includes('-tech-')?placeholder():503;
+  }});
+  const fetch=ctx.fetch;let loaded=false;
+  ctx.fetch=(url,options)=>{
+    if(url.endsWith('current.json')){
+      if(loaded)return {ok:false,status:503};
+      loaded=true;
+    }
+    return fetch(url,options);
+  };
+  await ctx.runFill();
+  assert.ok(rendered.length>0);
+  assert.ok(rendered.every(a=>a.topic==='tech'));
 });

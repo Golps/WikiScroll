@@ -35,6 +35,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import {once} from 'node:events';
+import {promisify} from 'node:util';
 import {randomDepths} from './build-starter.mjs';
 import {vitalTitles} from '../worker/vital.js';
 import {isDisambiguation, isPhrasebook, isTravelTopic, PHRASEBOOK_CATEGORY, fold, TRAVEL_STYLES} from '../worker/travel.js';
@@ -102,8 +103,10 @@ const UA = 'WikiScroll-card-library/1.0 (https://wikiscroll.com; contact@wikiscr
 const IMAGE = /\.(jpe?g|png|gif|svg|webp)$/i;
 const BAD_TITLE = /^(list of|lists of|index of|outline of|timeline of|glossary of|comparison of)\b/i;
 const strip = s => String(s ?? '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-const shuffle = values => { const a = [...values]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const fromTitle = title => String(title).replace(/_/g, ' ');
+const shuffle = (values, random) => { const a = [...values]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+// Joining the parts keeps multiword titles flat in V8. The category tree
+// holds millions of these strings until the topic walk finishes.
+const fromTitle = title => String(title).split('_').join(' ');
 const inBand = (views, [low, high]) => views !== null && views >= low && views <= high;
 
 // Trims at a sentence end where possible, like the live introductions.
@@ -125,36 +128,45 @@ export function thumbURL(file, repo = 'commons', width = 960) {
 
 // Rows of one line of a MySQL dump: an `INSERT INTO … VALUES (…),(…);` line,
 // or, in dumps that put each row on its own line after `INSERT INTO … VALUES`,
-// a `(…),` line (`continued`).
-export function* sqlRows(line, continued = false) {
+// a `(…),` line (`continued`). A column mask skips conversion and copying
+// of unused fields while preserving each selected field's original index.
+export function* sqlRows(line, continued = false, keep) {
   let i;
   if (line.startsWith('INSERT INTO')) { i = line.indexOf(' VALUES'); if (i < 0) return; i += 7; }
   else if (continued) i = 0;
   else return;
   const n = line.length;
+  let slash = -1, quote = -1;
   while (i < n) {
     if (line[i] !== '(') { i++; continue; }
     i++;
     const row = [];
     for (;;) {
+      const use = !keep || keep[row.length];
       if (line[i] === "'") {
         let text = '', start = ++i;
         for (;;) {
-          const quote = line.indexOf("'", i), slash = line.indexOf('\\', i);
+          // Keep both lookaheads across fields. A long INSERT can have
+          // thousands of quoted values before its first escape.
+          if (quote < i) quote = line.indexOf("'", i);
           if (quote < 0) return;
-          if (slash >= 0 && slash < quote) {
+          if (slash < i) {
+            slash = line.indexOf('\\', i);
+            if (slash < 0) slash = n;
+          }
+          if (slash < quote) {
             const c = line[slash + 1];
-            text += line.slice(start, slash) + (c === 'n' ? '\n' : c === 't' ? '\t' : c === 'r' ? '\r' : c === '0' ? '\0' : c);
+            if (use) text += line.slice(start, slash) + (c === 'n' ? '\n' : c === 't' ? '\t' : c === 'r' ? '\r' : c === '0' ? '\0' : c);
             i = start = slash + 2;
-          } else { text += line.slice(start, quote); i = quote + 1; break; }
+          } else { if (use) text += line.slice(start, quote); i = quote + 1; break; }
         }
         // A copy, not a slice: a slice keeps its whole multi-megabyte INSERT line alive.
-        row.push(text.length > 12 ? (' ' + text).slice(1) : text);
+        row.push(!use ? undefined : text.length > 12 ? (' ' + text).slice(1) : text);
       } else {
         let j = i;
         while (j < n && line[j] !== ',' && line[j] !== ')') j++;
-        const raw = line.slice(i, j);
-        row.push(raw === 'NULL' ? null : Number(raw));
+        const raw = use ? line.slice(i, j) : null;
+        row.push(!use ? undefined : raw === 'NULL' ? null : Number(raw));
         i = j;
       }
       if (line[i] === ',') { i++; continue; }
@@ -167,20 +179,25 @@ export function* sqlRows(line, continued = false) {
 
 // Reads a table dump by column name, so a schema change (categorylinks moved
 // from cl_to to cl_target_id) is detected instead of misread.
-export async function readTable(lines, onRow) {
+export async function readTable(lines, onRow, fields) {
+  let keep;
   let columns = null, creating = null, inserting = false;
   for await (const line of lines) {
     if (line.startsWith('CREATE TABLE')) { creating = []; continue; }
     if (creating) {
       const column = /^\s+`([^`]+)`/.exec(line);
       if (column) creating.push(column[1]);
-      else if (line.startsWith(')')) { columns = Object.fromEntries(creating.map((name, i) => [name, i])); creating = null; }
+      else if (line.startsWith(')')) {
+        columns = Object.fromEntries(creating.map((name, i) => [name, i]));
+        if (fields) keep = creating.map(name => fields.includes(name));
+        creating = null;
+      }
       continue;
     }
     if (!columns) continue;
     const start = line.startsWith('INSERT INTO');
     if (!start && !inserting) continue;
-    for (const row of sqlRows(line, !start)) onRow(row, columns);
+    for (const row of sqlRows(line, !start, keep)) onRow(row, columns);
     inserting = !line.trimEnd().endsWith(';');
   }
   if (!columns) throw Error('Table dump has no CREATE TABLE statement.');
@@ -223,7 +240,7 @@ export async function readCategoryLinks(lines, targets = null) {
     if (!parent) return;
     if (row[c.cl_type] === 'subcat') edges.push(row[c.cl_from], parent);
     else if (row[c.cl_type] === 'page' && photo.includes(parent)) photoTalk.add(row[c.cl_from]);
-  });
+  }, ['cl_from', 'cl_type', 'cl_to', 'cl_target_id']);
   need(columns, 'cl_from', 'cl_type');
   if (!('cl_to' in columns)) { need(columns, 'cl_target_id'); if (!targets) throw Error('categorylinks uses cl_target_id: pass --linktarget.'); }
   return {edges, photoTalk};
@@ -232,7 +249,7 @@ export async function readCategoryLinks(lines, targets = null) {
 // that: many describe a Commons file (featured pictures, local notes).
 export async function readLocalFiles(lines) {
   const names = new Set();
-  need(await readTable(lines, (row, c) => { names.add(row[c.img_name]); }), 'img_name');
+  need(await readTable(lines, (row, c) => { names.add(row[c.img_name]); }, ['img_name']), 'img_name');
   return names;
 }
 // The image table is trusted at any size (Spanish Wikipedia uploads no files
@@ -249,22 +266,25 @@ export function trustedUploads(uploads, filePages) {
 // Category page titles for the edges' children, article titles for the photo
 // requests, and the files uploaded to this wiki itself rather than Commons.
 export async function readPages(lines, {edges, photoTalk}) {
-  const wanted = new Set();
-  for (let i = 0; i < edges.length; i += 2) wanted.add(edges[i]);
+  // A category can have many parents. Resolve and normalize its title once
+  // per page ID, leaving missing pages undefined so their edges are skipped.
   const categories = new Map(), photoTitles = new Set(), localFiles = new Set();
+  for (let i = 0; i < edges.length; i += 2) categories.set(edges[i], undefined);
   const columns = await readTable(lines, (row, c) => {
     const id = row[c.page_id], ns = row[c.page_namespace];
-    if (ns === 14 && wanted.has(id)) categories.set(id, row[c.page_title]);
-    else if (ns === 1 && photoTalk.has(id)) photoTitles.add(fromTitle(row[c.page_title]));
+    if (ns === 14 && categories.has(id)) {
+      const title = row[c.page_title];
+      categories.set(id, title === undefined ? undefined : fromTitle(title));
+    } else if (ns === 1 && photoTalk.has(id)) photoTitles.add(fromTitle(row[c.page_title]));
     else if (ns === 6) localFiles.add(row[c.page_title]);
-  });
+  }, ['page_id', 'page_namespace', 'page_title']);
   need(columns, 'page_id', 'page_namespace', 'page_title');
   const children = new Map();
   for (let i = 0; i < edges.length; i += 2) {
     const child = categories.get(edges[i]);
     if (child === undefined) continue;
     const parent = fromTitle(edges[i + 1]), list = children.get(parent);
-    if (list) list.push(fromTitle(child)); else children.set(parent, [fromTitle(child)]);
+    if (list) list.push(child); else children.set(parent, [child]);
   }
   return {children, photoTitles, localFiles};
 }
@@ -496,10 +516,35 @@ export function fillGuidePhoto(card, doc, gaps) {
 // each bucket is shuffled in memory. Millions of cards never sit in memory at once.
 // Capped sets keep a sample, so fewer buckets do; that keeps open files and
 // compressor memory bounded across hundreds of sets.
-const capFor = set => /-help-/.test(set) ? COMBO_CAP : set.startsWith('topic-') || set.startsWith('help-') ? SLICE_CAP : Infinity;
+export const capFor = set => /-help-/.test(set) ? COMBO_CAP : set.startsWith('topic-') || set.startsWith('help-') ? SLICE_CAP : Infinity;
 const styleSet = set => /^how-[a-z]+-[a-z]+$/.test(set);
 export const bucketsFor = set => styleSet(set) ? 8 : capFor(set) === Infinity ? BUCKETS : 16;
-export function createBuckets(dir) {
+// packSet reads buckets in order, carrying partial shards forward. Once a
+// prefix contains enough cards to fill the sample, no later bucket can be
+// read. Keep accepting the entire last needed bucket because it is shuffled.
+function bucketPicker(set, limit, random) {
+  const width = bucketsFor(set);
+  const sizes = new Uint32Array(width);
+  let end = width, kept = 0;
+  return () => {
+    // Always draw across the original range, even for cards we discard.
+    const index = Math.floor(random() * width);
+    if (limit === Infinity) return index;
+    if (index >= end) return -1;
+    sizes[index]++;
+    kept++;
+    while (end > 1 && kept - sizes[end - 1] >= limit) kept -= sizes[--end];
+    return index;
+  };
+}
+
+// Batch complete NDJSON lines. Cap reserved buffer space across the thousands
+// of streams a build can open. Large lines and unbuffered streams write directly.
+const BATCH_BYTES = 8 * 1024, MAX_PENDING_BYTES = 8 * 1024 * 1024;
+export function createBuckets(dir, {limitFor = () => Infinity, random = Math.random, maxPendingBytes = MAX_PENDING_BYTES} = {}) {
+  const capacity = Math.min(BATCH_BYTES, maxPendingBytes);
+  const pickers = new Map();
+  let allocatedBytes = 0;
   const streams = new Map(), counts = Object.fromEntries(SETS.map(set => [set, 0]));
   const open = (set, bucket) => {
     const key = set + '/' + bucket;
@@ -507,19 +552,42 @@ export function createBuckets(dir) {
       fs.mkdirSync(path.join(dir, set), {recursive: true});
       const gzip = zlib.createGzip({level: 1, windowBits: 12, memLevel: 6}), file = fs.createWriteStream(path.join(dir, set, bucket + '.ndjson.gz'));
       gzip.pipe(file);
-      streams.set(key, {gzip, file});
+      streams.set(key, {gzip, file, pending: null, size: 0});
     }
-    return streams.get(key).gzip;
+    return streams.get(key);
   };
   return {
     counts,
     async add(set, card) {
       counts[set]++;
-      const stream = open(set, Math.floor(Math.random() * bucketsFor(set)));
-      if (!stream.write(JSON.stringify(card) + '\n')) await once(stream, 'drain');
+      if (!pickers.has(set)) pickers.set(set, bucketPicker(set, limitFor(set), random));
+      const index = pickers.get(set)();
+      if (index < 0) return;
+      const stream = open(set, index);
+      const line = JSON.stringify(card) + '\n';
+      const bytes = Buffer.byteLength(line);
+      if (stream.pending && stream.size + bytes > capacity) {
+        // gzip may retain the chunk after write returns. Never reuse it.
+        const batch = stream.pending.subarray(0, stream.size);
+        allocatedBytes -= stream.pending.length;
+        stream.pending = null;
+        stream.size = 0;
+        if (!stream.gzip.write(batch)) await once(stream.gzip, 'drain');
+      }
+      if (!stream.pending && bytes <= capacity && allocatedBytes + capacity <= maxPendingBytes) {
+        stream.pending = Buffer.allocUnsafe(capacity);
+        allocatedBytes += capacity;
+      }
+      if (stream.pending) stream.size += stream.pending.write(line, stream.size);
+      else if (!stream.gzip.write(line)) await once(stream.gzip, 'drain');
     },
     async close() {
-      await Promise.all([...streams.values()].map(({gzip, file}) => { gzip.end(); return once(file, 'close'); }));
+      await Promise.all([...streams.values()].map(stream => {
+        stream.gzip.end(stream.pending?.subarray(0, stream.size));
+        stream.pending = null;
+        return once(stream.file, 'close');
+      }));
+      streams.clear();
     }
   };
 }
@@ -532,36 +600,57 @@ async function readBucket(file) {
   return cards;
 }
 
+// Pack four shards at a time using the default libuv thread pool. Keep
+// their shard numbers in shuffle order, independent of completion order.
+const compressShard = promisify(zlib.gzip);
+const SHARD_WRITE_BATCH = 4;
+
 // Shards hold SHARD_SIZE cards; leftovers carry into the next bucket and a
 // partial last shard is dropped unless it is the only one. A cap keeps a
 // random sample: buckets are already random, so the first cards are.
-export async function packSet(bucketDir, set, outDir, shardSize = SHARD_SIZE, cap = Infinity) {
+export async function packSet(bucketDir, set, outDir, shardSize = SHARD_SIZE, cap = Infinity, random = Math.random) {
   let carry = [], count = 0, bytes = 0, cards = 0;
-  // Validate the cards while they are in memory, before writing the shard.
-  // An unused set may have zero shards, but a published shard must be usable.
   const travel = set.startsWith('how-');
+  const source = travel ? 'how' : 'wiki';
   const prefix = `https://${LANG}.${travel ? 'wikivoyage' : 'wikipedia'}.org/wiki/`;
-  const write = async list => {
-    if (!list.length || list.some(card => card?.src !== (travel ? 'how' : 'wiki') || !card.url?.startsWith(prefix))) {
+  const output = path.join(outDir, set);
+  const writeBatch = async lists => {
+    // Validate before starting any file in the batch.
+    if (lists.some(list => !list.length || list.some(card => card?.src !== source || !card.url?.startsWith(prefix)))) {
       throw Error(`Empty or wrong-edition shard in ${set}, keeping the current library.`);
     }
-    if (!count) await fsp.mkdir(path.join(outDir, set), {recursive: true});
-    const body = zlib.gzipSync(JSON.stringify(list) + '\n', {level: 9});
-    await fsp.writeFile(path.join(outDir, set, count + '.json'), body);
-    count++; bytes += body.length; cards += list.length;
+    if (!count) await fsp.mkdir(output, {recursive: true});
+    const results = await Promise.allSettled(lists.map(async (list, index) => {
+      const body = await compressShard(JSON.stringify(list) + '\n', {level: 9});
+      await fsp.writeFile(path.join(output, count + index + '.json'), body);
+      return body.length;
+    }));
+    // Let all in-flight writes settle before reporting failure to the caller.
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+      bytes += result.value;
+    }
+    count += lists.length;
+    for (const list of lists) cards += list.length;
   };
   for (let bucket = 0, total = bucketsFor(set); bucket < total && cards + shardSize <= cap; bucket++) {
-    const mixed = shuffle([...carry, ...await readBucket(path.join(bucketDir, set, bucket + '.ndjson.gz'))]);
-    let i = 0;
-    for (; i + shardSize <= mixed.length && cards + shardSize <= cap; i += shardSize) await write(mixed.slice(i, i + shardSize));
-    carry = mixed.slice(i);
+    const mixed = shuffle([...carry, ...await readBucket(path.join(bucketDir, set, bucket + '.ndjson.gz'))], random);
+    const end = Math.min(Math.floor(mixed.length / shardSize), Math.floor((cap - cards) / shardSize)) * shardSize;
+    for (let i = 0; i < end;) {
+      const batch = [];
+      for (; i < end && batch.length < SHARD_WRITE_BATCH; i += shardSize) {
+        batch.push(mixed.slice(i, i + shardSize));
+      }
+      await writeBatch(batch);
+    }
+    carry = mixed.slice(end);
   }
-  if (!count && carry.length) await write(carry.slice(0, Math.min(cap, carry.length)));
+  if (!count && carry.length) await writeBatch([carry.slice(0, Math.min(cap, carry.length))]);
   return {count, bytes, cards};
 }
 
 export async function buildLibrary({lines, props, dailyTotal, levels, reach = new Map(), photoTitles = new Set(), voyage = null, outDir, tmpDir, build, source = {}}) {
-  const buckets = createBuckets(tmpDir), stats = {pages: 0, cards: 0, unknown: 0, guides: 0, guideBanners: 0, guideWikipedia: 0, guidesWithout: 0};
+  const buckets = createBuckets(tmpDir, {limitFor: capFor}), stats = {pages: 0, cards: 0, unknown: 0, guides: 0, guideBanners: 0, guideWikipedia: 0, guidesWithout: 0};
   // The caller finds the gaps before opening stdin, whose lines would otherwise be dropped meanwhile.
   const gaps = voyage ? voyage.gaps ?? await guidePhotoGaps(voyage) : new Map();
   let read = cirrusReader();

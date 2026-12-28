@@ -35,6 +35,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import {once} from 'node:events';
+import {promisify} from 'node:util';
 import {randomDepths} from './build-starter.mjs';
 import {vitalTitles} from '../worker/vital.js';
 import {isDisambiguation, isPhrasebook, isTravelTopic, PHRASEBOOK_CATEGORY, fold, TRAVEL_STYLES} from '../worker/travel.js';
@@ -584,31 +585,52 @@ async function readBucket(file) {
   return cards;
 }
 
+// Pack four shards at a time using the default libuv thread pool. Keep
+// their shard numbers in shuffle order, independent of completion order.
+const compressShard = promisify(zlib.gzip);
+const SHARD_WRITE_BATCH = 4;
+
 // Shards hold SHARD_SIZE cards; leftovers carry into the next bucket and a
 // partial last shard is dropped unless it is the only one. A cap keeps a
 // random sample: buckets are already random, so the first cards are.
 export async function packSet(bucketDir, set, outDir, shardSize = SHARD_SIZE, cap = Infinity, random = Math.random) {
   let carry = [], count = 0, bytes = 0, cards = 0;
-  // Validate the cards while they are in memory, before writing the shard.
-  // An unused set may have zero shards, but a published shard must be usable.
   const travel = set.startsWith('how-');
+  const source = travel ? 'how' : 'wiki';
   const prefix = `https://${LANG}.${travel ? 'wikivoyage' : 'wikipedia'}.org/wiki/`;
-  const write = async list => {
-    if (!list.length || list.some(card => card?.src !== (travel ? 'how' : 'wiki') || !card.url?.startsWith(prefix))) {
+  const output = path.join(outDir, set);
+  const writeBatch = async lists => {
+    // Validate before starting any file in the batch.
+    if (lists.some(list => !list.length || list.some(card => card?.src !== source || !card.url?.startsWith(prefix)))) {
       throw Error(`Empty or wrong-edition shard in ${set}, keeping the current library.`);
     }
-    if (!count) await fsp.mkdir(path.join(outDir, set), {recursive: true});
-    const body = zlib.gzipSync(JSON.stringify(list) + '\n', {level: 9});
-    await fsp.writeFile(path.join(outDir, set, count + '.json'), body);
-    count++; bytes += body.length; cards += list.length;
+    if (!count) await fsp.mkdir(output, {recursive: true});
+    const results = await Promise.allSettled(lists.map(async (list, index) => {
+      const body = await compressShard(JSON.stringify(list) + '\n', {level: 9});
+      await fsp.writeFile(path.join(output, count + index + '.json'), body);
+      return body.length;
+    }));
+    // Let all in-flight writes settle before reporting failure to the caller.
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+      bytes += result.value;
+    }
+    count += lists.length;
+    for (const list of lists) cards += list.length;
   };
   for (let bucket = 0, total = bucketsFor(set); bucket < total && cards + shardSize <= cap; bucket++) {
     const mixed = shuffle([...carry, ...await readBucket(path.join(bucketDir, set, bucket + '.ndjson.gz'))], random);
-    let i = 0;
-    for (; i + shardSize <= mixed.length && cards + shardSize <= cap; i += shardSize) await write(mixed.slice(i, i + shardSize));
-    carry = mixed.slice(i);
+    const end = Math.min(Math.floor(mixed.length / shardSize), Math.floor((cap - cards) / shardSize)) * shardSize;
+    for (let i = 0; i < end;) {
+      const batch = [];
+      for (; i < end && batch.length < SHARD_WRITE_BATCH; i += shardSize) {
+        batch.push(mixed.slice(i, i + shardSize));
+      }
+      await writeBatch(batch);
+    }
+    carry = mixed.slice(end);
   }
-  if (!count && carry.length) await write(carry.slice(0, Math.min(cap, carry.length)));
+  if (!count && carry.length) await writeBatch([carry.slice(0, Math.min(cap, carry.length))]);
   return {count, bytes, cards};
 }
 

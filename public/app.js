@@ -3762,20 +3762,14 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     if (!card.dataset?.id) return springBack(0, t);
     if (runway(card) < 2) ensureFeedAhead(RUNWAY);
     let next = card.nextElementSibling;
-    while (next && !next.dataset?.id) next = next.nextElementSibling;
-    // A loading connection is allowed to pause a gesture; it is never allowed
-    // to throw away the only visible content or snap back to an older card.
-    if (!next) {
-      springBack(speed, t);
-      // At the end of a travel filter, show the card that says so.
-      const end = travelExhausted && feed.querySelector('.travel-end');
-      if (end) {
-        openMotion();
-        const from = motionTime(nextFrame());
-        glide(end, feedAt(from), feedSpeed(from), from);
-      }
-      return;
+    // An end card is a real destination. Use the normal save path before
+    // moving to it. A Travel search still loading more guides must wait.
+    while (next && !next.dataset?.id) {
+      if (next.classList.contains('library-end') ||
+          (travelExhausted && next.classList.contains('travel-end'))) break;
+      next = next.nextElementSibling;
     }
+    if (!next) return springBack(speed, t);
     // A right swipe confirms the save before letting this card go.
     if (dir > 0) {
       const id = card.dataset.id, generation = fillGeneration;

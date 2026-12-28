@@ -1198,3 +1198,72 @@ test('legacy reserves cannot mix sources or unrelated topics into an offline fee
   h.storage.set('ws_feed_reserves',JSON.stringify(reserve(h.run('feedContextKey()'),cards)));
   assert.equal(h.run('restoreFeedReserve().map(a=>a.id).join()'),'v1');
 });
+
+test('late topic replies do not start a second live source or a cache scan while the switch waits for its frame',async()=>{
+  for(const kind of ['complete','partial pause','cached']){
+    const h=harness(),frame=deferredChanges(h),pending=Promise.withResolvers(),sent=Promise.withResolvers(),requests=[];
+    h.run("fetchWorkerBatch=liveFetchWorkerBatch;curTopics=new Set(['arts','history','food']);workerBatch=7");
+    h.add(batch(17,100).map(a=>({...a,topic:'history'})));h.run('ensureFeedAhead()');
+    h.context.fetch=async address=>{
+      requests.push(new URL(address,'https://wikiscroll.com'));
+      if(kind==='cached'&&requests.length===1)return Response.json({code:'upstream_rate_limited'},{status:503,headers:{'Retry-After':'180'}});
+      if(requests.length===(kind==='cached'?2:1)){sent.resolve();return pending.promise;}
+      return Response.json({articles:[]});
+    };
+    const filling=h.run('fillQueue()');await sent.promise;
+    h.run("curMode='how';resetFeedSoon()");
+    const articles=batch(12).map(a=>({...a,topic:'history'}));
+    pending.resolve(Response.json({articles,cached_only:kind==='cached',...(kind==='partial pause'?{partial:true,code:'upstream_rate_limited'}:{})},{headers:{'Retry-After':'180'}}));
+    await filling;await h.run('fillQueue()');
+    assert.equal(requests.length,kind==='cached'?2:1,kind);
+    assert.equal(h.state().queue.length,0);
+    assert.equal(h.nodes.length,17);
+    await frame();
+    assert.equal(h.state().gen,1);
+  }
+});
+
+test('a background Worker reply cannot repopulate the outgoing feed or start another retry',async()=>{
+  const h=harness(),frame=deferredChanges(h),pending=Promise.withResolvers(),requests=[];
+  h.context.fetch=async address=>{
+    requests.push(address);
+    return requests.length===1?pending.promise:Response.json({articles:[]});
+  };
+  h.run("collectLateSupply({context:feedContextKey(),params:new URLSearchParams({mode:'wiki',lang:'en',batch:'3'})},fillGeneration)");
+  h.run("curMode='how';resetFeedSoon()");
+  pending.resolve(Response.json({partial:true,articles:batch(10)}));
+  await new Promise(setImmediate);
+  assert.equal(requests.length,1);
+  assert.equal(h.nodes.length,0);
+  assert.equal(h.run('lateSupplyTasks.size'),0);
+  await frame();
+});
+
+test('switching away from a sparse Travel page cancels its remaining lookahead before the reset frame',async()=>{
+  const request=Promise.withResolvers(),offsets=[];
+  const h=travelFeed('Japan','',params=>{
+    const offset=Number(params.get('offset'));
+    offsets.push(offset);
+    return offset===0?request.promise:Response.json({articles:[],next:offset+30});
+  });
+  const frame=deferredChanges(h);
+  const filling=h.run('fillQueue()');
+  h.run("curMode='wiki';resetFeedSoon()");
+  request.resolve(Response.json({articles:[],next:30}));
+  await filling;
+  assert.deepEqual(offsets,[0]);
+  await frame();
+  assert.equal(h.run('travelOffset'),0);
+});
+
+test('a late Wikipedia outage cannot trigger a Travel starter while the source switch is pending',async()=>{
+  const h=harness(),frame=deferredChanges(h);
+  h.run("curTopics.add('arts');curMode='how';resetFeedSoon()");
+  h.context.reply=Response.json({code:'upstream_rate_limited'},{status:503,headers:{'Retry-After':'180'}});
+  await h.run("noteWorkerCooldown(reply,fillGeneration,workerSourceKey('wiki','en'))");
+  await h.fire(0);
+  assert.equal(h.starterRequests,0);
+  assert.equal(h.nodes.length,0);
+  assert.equal(h.run("workerOutages.get('wiki|en')>Date.now()"),true);
+  await frame();
+});

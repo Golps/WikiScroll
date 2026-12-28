@@ -4488,7 +4488,7 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     if (ev.target.closest('input,textarea,select,button,a,summary,[role="button"],[contenteditable="true"]')) return;
     if (feedInputBlocked()) {
       if (ev.key === ' ' && document.getElementById('ambientOverlay').classList.contains('open')) {
-        ev.preventDefault(); closeAmbient();
+        ev.preventDefault(); if (!ev.repeat) closeAmbient();
       }
       return;
     }
@@ -4503,6 +4503,11 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
     }
 
     const card = curCard(); if (!card) return;
+    // Holding Up/Down pages the feed. Save, skip and article actions need a fresh press.
+    if (ev.repeat) {
+      if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || (ev.key === ' ' && ambientEnabled)) ev.preventDefault();
+      return;
+    }
     const id = card.dataset.id;
     switch (ev.key) {
       case ' ': if (ambientEnabled) { ev.preventDefault(); openAmbient(card); } break;

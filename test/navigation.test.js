@@ -1267,6 +1267,40 @@ test('native controls and browser shortcuts keep their keyboard behavior', () =>
   }
 });
 
+test('holding a save, skip or article shortcut acts once until a fresh press', () => {
+  for (const reduced of [false, true]) for (const key of ['l', 's', 'r', 'm', 'ArrowLeft', 'ArrowRight']) {
+    const h = harness(8, 700, [], reduced), actions = [];
+    for (const article of h.context.articles) article.src = 'how';
+    h.context.openMap = h.context.doShare = h.context.window.open = () => actions.push(key);
+    h.key(key); h.step(600);
+    for (let i = 0; i < 18; i++) {
+      const event = h.dispatch('document', 'keydown', {key, repeat: true});
+      if (key.startsWith('Arrow')) assert.ok(event.prevented);
+      h.step(33);
+    }
+    h.step(1200);
+    const save = key === 'l' || key === 'ArrowRight';
+    assert.deepEqual(h.likes, save ? ['w1'] : [], key);
+    assert.deepEqual(actions, ['s', 'r', 'm'].includes(key) ? [key] : [], key);
+    assert.equal(h.current(), key.startsWith('Arrow') ? 'w2' : 'w1', key);
+    h.key(key); h.step(1200);
+    if (save) assert.equal(h.likes.length, 2, 'a fresh press still works');
+    if (key.startsWith('Arrow')) assert.equal(h.current(), 'w3');
+  }
+});
+
+test('holding Space neither dismisses nor reopens Ambient Mode', () => {
+  const h = harness(3), ambient = h.overlay('ambientOverlay', false);
+  h.context.openAmbient = () => h.overlay('ambientOverlay');
+  for (const open of [true, false]) {
+    assert.ok(h.key(' ').prevented);
+    h.step(600);
+    const repeat = h.dispatch('document', 'keydown', {key: ' ', repeat: true});
+    assert.ok(repeat.prevented);
+    assert.equal(ambient.classList.contains('open'), open);
+  }
+});
+
 test('space dismisses ambient mode without moving or saving the underlying card', () => {
   const h = harness(3);
   const ambient = h.overlay('ambientOverlay');

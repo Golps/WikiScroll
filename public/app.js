@@ -710,9 +710,9 @@ function selectDepthPages(pages,depth,lang='en') {
 }
 async function fetchWikiRandom() {
   const requestGen=fillGeneration,lang=curLang,api=`https://${lang}.wikipedia.org/w/api.php?action=query&format=json&origin=*`;
-  const data=await fetchOne(api+'&generator=random&grnnamespace=0&grnlimit=20&prop=pageviews%7Cextracts%7Cpageimages%7Cdescription&pvipdays=14&exintro=1&exchars=800&explaintext=1&exlimit=max&pilicense=any&piprop=thumbnail&pithumbsize=640&pilimit=max');
+  const data=await fetchOne(api+'&generator=random&grnnamespace=0&grnlimit=20&prop=pageviews%7Cextracts%7Cpageimages%7Cdescription%7Cpageprops&ppprop=disambiguation&pvipdays=14&exintro=1&exchars=800&explaintext=1&exlimit=max&pilicense=any&piprop=thumbnail&pithumbsize=640&pilimit=max');
   if(requestGen!==fillGeneration||!data?.query?.pages)return [];
-  const renderable=Object.values(data.query.pages).filter(p=>p?.thumbnail?.source&&isValidTitle(p.title)&&stripHtml(p.extract||'').length>=MIN_EXTRACT&&!/^topics referred to by the same term$/i.test(p.description||''));
+  const renderable=Object.values(data.query.pages).filter(p=>p?.thumbnail?.source&&isValidTitle(p.title)&&!isDisambiguationPage(p)&&stripHtml(p.extract||'').length>=MIN_EXTRACT);
   // Views arrive for only five pages per request; complete up to ten more.
   const missing=renderable.filter(p=>!p.pageviews).slice(0,10);
   await Promise.all(Array.from({length:Math.ceil(missing.length/5)},async(_,i)=>{
@@ -776,9 +776,14 @@ function fetchOne(url) {
 
 // ── ARTICLE VALIDATORS ────────────────────────────────────────────────────
 function isValidTitle(t) { return t && !BAD_TITLE_RE.test(t.trim()); }
-function wikiPageToArticle(p, lang='en') {
-  const desc = typeof p.description === 'string' ? stripHtml(p.description).slice(0,160) : '';
-  return { id:'w'+p.pageid, src:'wiki', title:p.title, body:stripHtml(p.extract||''), img:p.thumbnail.source, url:`https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`, ...(desc ? {desc} : {}) };
+function isDisambiguationPage(p) {
+  return Object.hasOwn(p.pageprops || {}, 'disambiguation') || /^topics referred to by the same term$/i.test(p.description || '');
+}
+function wikiPageToArticle(p, lang='en', src='wiki') {
+  const guide = src === 'how';
+  const desc = typeof p.description === 'string' ? stripHtml(p.description).replace(/\s+/g,' ').trim().slice(0,160) : '';
+  return { id:(guide?'v':'w')+p.pageid, src, title:p.title, body:stripHtml(p.extract||''), img:p.thumbnail?.source||'',
+    url:`https://${lang}.${guide?'wikivoyage':'wikipedia'}.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`, ...(desc ? {desc} : {}) };
 }
 
 // ── FETCH FUNCTIONS ────────────────────────────────────────────────────────
@@ -796,19 +801,16 @@ async function fetchVoyage() {
     // Random fallback — ONE Action API call for 20 candidates. The previous
     // REST approach fired 16 parallel requests per call (up to 80 per fill),
     // which tripped Wikimedia's per-IP rate limiting and killed the feed.
-    const url = [`https://${lang}.wikivoyage.org/w/api.php`,'?action=query','&generator=random','&grnnamespace=0','&grnlimit=20','&prop=extracts%7Cpageimages','&exintro=1','&exchars=600','&explaintext=1','&exlimit=max','&pilicense=any&piprop=thumbnail','&pithumbsize=640','&pilimit=max','&format=json','&origin=*'].join('');
+    const url = [`https://${lang}.wikivoyage.org/w/api.php`,'?action=query','&generator=random','&grnnamespace=0','&grnlimit=20','&prop=extracts%7Cpageimages%7Cdescription%7Cpageprops','&ppprop=disambiguation','&exintro=1','&exchars=600','&explaintext=1','&exlimit=max','&pilicense=any&piprop=thumbnail','&pithumbsize=640','&pilimit=max','&format=json','&origin=*'].join('');
     const data = await fetchOne(url);
     if(requestGen!==fillGeneration)return [];
     if (data?.query?.pages) {
       const good = Object.values(data.query.pages).filter(p => {
-        if (!Number.isSafeInteger(p.pageid) || p.pageid<1 || !isValidTitle(p.title)) return false;
+        if (!Number.isSafeInteger(p.pageid) || p.pageid<1 || !isValidTitle(p.title) || isDisambiguationPage(p)) return false;
         const s = stripHtml(p.extract||'').slice(0,500);
         // Same phrasebook and topic titles as worker/travel.js (this direct fallback has no categories).
         return s.length >= 40 && !/^(?:travel topics?|itineraries|Культурное наследие|Природные памятники)(?:[ :/]|$)/i.test(p.title) && !/\bphrasebooks?\b|^Sprachführer\b|^Guías? de conversación\b|^Guides? linguistiques?\b|^שיחו[ןנ]|^Frasari[oi]?\b|会話集$|^Taalgids\b|^Rozmówki\b|^Guias? de conversação\b|разговорник|会话手册|會話手冊/iu.test(p.title) && !/^Guía de \p{Ll}/u.test(p.title);
-      }).slice(0,20).map(p => ({
-        id:'v'+p.pageid, src:'how', title:p.title, body:stripHtml(p.extract||''), img:p.thumbnail?.source||'',
-        url:`https://${lang}.wikivoyage.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,
-      }));
+      }).slice(0,20).map(p => wikiPageToArticle(p, lang, 'how'));
       if (good.length) return good;
     }
   }
@@ -2726,6 +2728,8 @@ function setDimImages(value) {
 function filterUpcoming(hidden) {
   const queued = queue.length;
   queue = queue.filter(a => !hidden(a));
+  // A faster topic may still have cards waiting for the others to catch up.
+  for (const pool of workerMix.pools.values()) pool.cards = pool.cards.filter(a => !hidden(a));
   const current = getCurrentFeedCard();
   const removed = new Set();
   for (let card = current?.nextElementSibling; card; ) {

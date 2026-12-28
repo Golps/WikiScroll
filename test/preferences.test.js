@@ -32,14 +32,25 @@ test('cards do not present excerpt reading-time estimates as article reading tim
  assert.doesNotMatch(source,/class="read-time"/);
  assert.doesNotMatch(fs.readFileSync(new URL('../public/atlas.js',import.meta.url),'utf8'),/updateExcerptTime/);
 });
-test('Wikivoyage random fallback ignores Wikipedia topics and accepts guides without thumbnails',async()=>{
- let requested='';
- const context=vm.createContext({fillGeneration:1,travelFilters:{},curLang:'en',curTopics:new Set(['technology']),isValidTitle:()=>true,stripHtml:s=>s,NONPLACE_RE:/phrasebook/i,fetchOne:async url=>{requested=url;return {query:{pages:{7:{pageid:7,title:'A remote destination',extract:'Discover winding lanes, local markets and walking trails in this quiet destination.'}}}};}});
- const start=source.indexOf('async function fetchVoyage()');
- vm.runInContext(source.slice(source.indexOf('const VOYAGE_LANGS'),source.indexOf('\n',source.indexOf('function voyageLang(')))+'\n'+source.slice(start,source.indexOf('// ── PREFETCH QUEUE',start)),context);
- const result=await vm.runInContext('fetchVoyage()',context);
- assert.equal(result.length,1);assert.equal(result[0].img,'');assert.equal(result[0].src,'how');
- assert.match(requested,/generator=random/);assert.doesNotMatch(requested,/categorymembers/);
+test('direct Wikipedia and Wikivoyage skip disambiguation and keep descriptions, including on guides without thumbnails',async()=>{
+ const requests=[];
+ const context=vm.createContext({fillGeneration:1,travelFilters:{},curLang:'en',depthLevel:3,curTopics:new Set(['technology']),
+  stripHtml:s=>s,shuffled:a=>a,fetchOne:async url=>{
+   requests.push(url);
+   const params=new URL(url).searchParams,props=params.get('prop').split('|');
+   const page={title:'A remote destination',extract:'Discover winding lanes, local markets and walking trails in this quiet destination.',pageviews:{a:20}};
+   if(url.includes('wikipedia.org'))page.thumbnail={source:'https://upload.wikimedia.org/example.jpg'};
+   if(props.includes('description'))page.description='Small town';
+   const marked=props.includes('pageprops')&&params.get('ppprop')==='disambiguation';
+   return {query:{pages:{7:{...page,pageid:7},8:{...page,pageid:8,...(marked?{pageprops:{disambiguation:''}}:{})}}}};
+  }});
+ const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+ vm.runInContext(slice('const VOYAGE_LANGS','// The server')+slice('const MIN_EXTRACT','// ── OFFLINE DETECTION')+slice('// ── ARTICLE VALIDATORS','// ── PREFETCH QUEUE'),context);
+ const wiki=await context.fetchWikiRandom(),voyage=await context.fetchVoyage();
+ assert.deepEqual([...wiki,...voyage].map(a=>[a.id,a.desc]),[['w7','Small town'],['v7','Small town']]);
+ assert.equal(voyage[0].img,'');assert.equal(voyage[0].src,'how');
+ assert.equal(requests.length,2);
+ for(const url of requests){assert.match(url,/generator=random/);assert.doesNotMatch(url,/categorymembers/);}
 });
 
 test('Ambient preference closes active reading and persists its disabled state',()=>{

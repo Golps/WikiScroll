@@ -36,7 +36,7 @@ test('invalid topic inputs do not trigger upstream work',async()=>{
 let topicModule=0;
 const freshTopics=()=>import('../worker/topics.js?test='+topicModule++);
 const topicUrl=()=>new URL('https://wikiscroll.com/api/topics?topic=tech&lang=en&depth=3&batch=8');
-const topicKey=()=>new Request('https://wikiscroll.com/api/topics?v=8&topic=tech&lang=en&depth=3&batch=8');
+const topicKey=()=>new Request('https://wikiscroll.com/api/topics?v=9&topic=tech&lang=en&depth=3&batch=8');
 function edgeCache(){
  const entries=new Map();
  return {entries,async match(key){return entries.get(key.url)?.clone();},async put(key,response){entries.set(key.url,response.clone());}};
@@ -60,6 +60,50 @@ async function withTopics(cache,run){
  try{return await run(await freshTopics(),jobs);}finally{await jobs.done();globalThis.caches=original;}
 }
 const options=upstream=>({langs:new Set(['en']),permit:async()=>true,limited:()=>new Response('limited',{status:429}),upstream});
+
+test('topic and Help cards retain the description and mature flag even in early answers',async()=>{
+ const {topicPages}=await freshTopics();
+ const members=[1,2].map(pageid=>({pageid,ns:0,title:'Example '+pageid}));
+ const upstream=async address=>{
+  const p=new URL(address).searchParams;
+  if(p.has('cmtitle'))return {query:{categorymembers:members}};
+  return {query:{pages:Object.fromEntries(members.map(m=>[m.pageid,{
+   ...m,pageviews:{a:20},categories:[{title:'Category:All articles needing additional references'}],
+   ...(p.get('prop').includes('description')?{description:m.pageid===1?'American <b>adult film</b> actor':'American novelist'}:{}),
+   ...(p.get('prop')==='extracts'?{extract:'A neutral introduction suitable for a card. '.repeat(3)}:{})
+  }]))}};
+ };
+ const check=cards=>{
+  const first=cards.find(a=>a.id==='w1'),second=cards.find(a=>a.id==='w2');
+  assert.equal(first.mature,1);
+  assert.equal(first.desc,'American adult film actor');
+  assert.equal(second.mature,undefined);
+  assert.equal(second.desc,'American novelist');
+ };
+ let early;
+ check(await topicPages('people','en',3,upstream,{early:cards=>{early=cards;}}));
+ check(early);
+ check(await topicPages('help','en',3,upstream,{helpTypes:['sources']}));
+});
+
+test('topics and Help exclude localized and unlabelled disambiguation pages',async()=>{
+ const {topicPages}=await freshTopics();
+ const members=['A real article','Eden (Begriffsklärung)','Eden'].map((title,i)=>({pageid:i+1,ns:0,title}));
+ const upstream=async address=>{
+  const p=new URL(address).searchParams;
+  if(p.has('cmtitle'))return {query:{categorymembers:members}};
+  const flags=p.get('prop').split('|').includes('pageprops')&&p.get('ppprop')==='disambiguation';
+  return {query:{pages:Object.fromEntries(members.map(m=>[m.pageid,{
+   ...m,pageviews:{a:20},categories:[{title:'Category:All articles needing additional references'}],
+   extract:'A neutral introduction suitable for a card. '.repeat(3),
+   ...(flags&&m.pageid===3?{pageprops:{disambiguation:''}}:{})
+  }]))}};
+ };
+ for(const topic of ['people','help']){
+  const cards=await topicPages(topic,'en',3,upstream,{helpTypes:['sources']});
+  assert.deepEqual(cards.map(a=>a.id),['w1']);
+ }
+});
 
 test('stale topic cards arrive immediately and remain available after an upstream outage',async()=>{
  const cache=edgeCache();

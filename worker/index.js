@@ -132,7 +132,7 @@ function startBatch(key,lang,mode,depth,cache,ctx,work) {
     // Candidates first, text second: the random call carries no extracts, so
     // it returns in a fraction of a second; introductions are then fetched in
     // parallel chunks for the readable candidates only (extracts.js).
-    const params={generator:'random',grnnamespace:'0',grnlimit:mode==='wiki'?'50':'20',prop:'pageimages|info|description'+(mode==='wiki'?'|pageviews':'|categories|pageprops|images'),ppprop:'disambiguation',...(mode==='how'?voyageImageParams:{}),pvipdays:'14',piprop:'thumbnail',pilicense:'any',pithumbsize:'960',pilimit:'max',inprop:mode==='wiki'?'url|talkid':'url',...(mode==='how'?phrasebookParams(lang):{})};
+    const params={generator:'random',grnnamespace:'0',grnlimit:mode==='wiki'?'50':'20',prop:'pageimages|info|description|pageprops'+(mode==='wiki'?'|pageviews':'|categories|images'),ppprop:'disambiguation',...(mode==='how'?voyageImageParams:{}),pvipdays:'14',piprop:'thumbnail',pilicense:'any',pithumbsize:'960',pilimit:'max',inprop:mode==='wiki'?'url|talkid':'url',...(mode==='how'?phrasebookParams(lang):{})};
     // Two concurrent Wikipedia samples examine up to 100 candidates. Wikivoyage
     // needs one: its guides need no photo, so most of the 20 are usable.
     // Publish the first usable response immediately; cache the merged result

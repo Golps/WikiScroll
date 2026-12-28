@@ -271,8 +271,11 @@ test('zero-view days count as zero, publication-lag days are ignored, and unknow
 });
 test('card descriptions are relayed and disambiguation pages are dropped',async()=>{
   await mocked(async url=>{
-    if(!new URL(url).searchParams.has('generator'))return data([]);
-    return data([page(1,{description:'Species of beetle',pageviews:{a:20}}),page(2,{description:'Topics referred to by the same term',pageviews:{a:20}})]);
+    const params=new URL(url).searchParams;
+    if(!params.has('generator'))return data([]);
+    const flags=params.get('prop').split('|').includes('pageprops')&&params.get('ppprop')==='disambiguation';
+    return data([page(1,{description:'Species of beetle'}),page(2,{description:'Topics referred to by the same term'}),
+      page(3,flags?{pageprops:{disambiguation:''}}:{})]);
   },async(api,jobs)=>{
     const articles=(await (await api.fetch(request('depth=3'),env,jobs)).json()).articles;
     assert.deepEqual(articles.map(a=>[a.id,a.desc]),[['w1','Species of beetle']]);
@@ -685,7 +688,7 @@ test('a cancelled background batch cannot pin the same key after its work deadli
 
 test('cache-only recovery serves the exact source and depth without starting upstream work',async()=>{
  const store=edgeCache();
- for(const [path,id] of [['/api/articles?version=8&mode=wiki&lang=en&depth=5&batch=8','w1'],['/api/topics?v=8&topic=help&lang=en&depth=3&batch=8','w2']])
+ for(const [path,id] of [['/api/articles?version=8&mode=wiki&lang=en&depth=5&batch=8','w1'],['/api/topics?v=9&topic=help&lang=en&depth=3&batch=8','w2']])
   await store.put(new Request('https://wikiscroll.com'+path),Response.json({articles:[{id}],cached_at:new Date().toISOString()}));
  await mocked(()=>{throw Error('upstream must remain paused');},async api=>{
   for(const [path,id] of [['/api/articles?cached=1&depth=5&batch=8','w1'],['/api/topics?cached=1&topic=help&batch=8','w2']]){

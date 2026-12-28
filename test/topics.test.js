@@ -221,23 +221,103 @@ test('topic pages without reported views are completed in chunks of five before 
  assert.ok(result.length>0);assert.ok(chunks.length>0&&chunks.every(n=>n<=5));
 });
 
+// Only the last article has no maintenance tag. Its views tell us whether
+// the second day was published, even when Help filters out the article.
+async function helpDepthIds(depth,counts,{peer=10,help=true}={}){
+ const rows=[...counts,20].map((a,i)=>({
+  pageid:i+1,ns:0,title:'River '+i,branch:'Rivers',extract:'A detailed description of a river. '.repeat(3),
+  pageviews:{a,b:i===counts.length?peer:null,c:null},
+  categories:i===counts.length?[]:[{title:'Category:All articles needing additional references'}],
+ }));
+ const upstream=async address=>{
+  const ids=new URL(address).searchParams.get('pageids').split('|');
+  return {query:{pages:Object.fromEntries(ids.map(id=>[id,rows[id-1]]))}};
+ };
+ const cards=await topicPages('geo','en',depth,upstream,{state:{candidates:[rows]},help,helpTypes:['sources']});
+ return cards.map(card=>card.id).sort();
+}
+
+test('Help filters keep zero-view days confirmed by other topic candidates',async()=>{
+ assert.deepEqual(await helpDepthIds(5,[19],{help:false}),['w1']);
+ assert.deepEqual(await helpDepthIds(5,[19]),['w1'],'19 views over two published days is 9.5 per day');
+ assert.deepEqual(await helpDepthIds(3,[19]),[]);
+ assert.deepEqual(await helpDepthIds(3,[19],{peer:null}),['w1'],'a day missing for every page is still publication lag');
+});
+
+test('Known Help fallback ranks nearby pages using the same published days',async()=>{
+ // Seven cards average 125. Of the other two, 525 is closer to the Known
+ // band (100–500) than 45. Counting only day one reverses that ranking.
+ const ids=await helpDepthIds(2,[...Array(7).fill(250),90,1050]);
+ assert.deepEqual(ids,['w1','w2','w3','w4','w5','w6','w7','w9']);
+});
+
 test('Help Wikipedia is refused where its maintenance lists are unreliable or the flag is malformed',async()=>{
  const options={langs:new Set(['en','ja']),permit:async()=>{throw Error('should not execute');}};
  for(const query of ['topic=help&lang=ja','topic=tech&help=1&lang=ja','topic=tech&help=yes&lang=en'])assert.equal((await topicResponse(new URL('https://example.org/api/topics?'+query),{},{},options)).status,400,query);
 });
 
-test('translated topic branches are looked up once a day, not on every refill',async()=>{
+test('translated topic branches reuse confirmed titles on later refills',async()=>{
  const {topicPages}=await freshTopics();let id=0;const requests=[];
  const upstream=async address=>{
   const url=new URL(address);requests.push(url);const p=url.searchParams;
-  if(p.has('lllang'))return {query:{pages:{1:{langlinks:[{'*':'Kategorie:Technik '+p.get('titles')}]}}}};
+  if(p.has('lllang'))return {query:{pages:Object.fromEntries(p.get('titles').split('|').map(title=>[++id,{title,langlinks:[{'*':'Kategorie:Technik '+id}]}]))}};
   if(p.has('cmtitle'))return {query:{categorymembers:[{pageid:++id,ns:0,title:'Thema'}]}};
   return {query:{pages:Object.fromEntries(p.get('pageids').split('|').map(n=>[n,{...page(Number(n),'',15),title:'Thema '+n,extract:'Eine ausreichend lange Einleitung. '.repeat(5),thumbnail:{source:'https://upload.wikimedia.org/x.jpg'}}]))}};
  };
- for(let refill=0;refill<4;refill++)await topicPages('tech','de',3,upstream);
- const lookups=requests.filter(u=>u.searchParams.has('lllang')).map(u=>u.searchParams.get('titles'));
- assert.ok(lookups.length<=12,'at most one lookup per branch: '+lookups.length);
+ for(let refill=0;refill<4;refill++)assert.ok((await topicPages('tech','de',3,upstream)).length);
+ const lookups=requests.filter(u=>u.searchParams.has('lllang')).flatMap(u=>u.searchParams.get('titles').split('|'));
+ assert.equal(lookups.length,12);
  assert.equal(new Set(lookups).size,lookups.length,'no branch is translated twice');
+});
+
+test('sample up to six distinct local categories after resolving sparse translations',async()=>{
+ for(const sparse of [true,false]){
+  const {topicPages}=await freshTopics(),lookups=[],categories=[];
+  const articles=await topicPages('sports','hi',3,async address=>{
+   const p=new URL(address).searchParams;
+   if(p.has('lllang')){
+    const titles=p.get('titles').split('|');lookups.push(titles.length);
+    // Only the back half has links in the sparse edition. Pairs of
+    // English roots share a local category there.
+    return {query:{pages:Object.fromEntries(titles.map((title,i)=>[i,{title,...(sparse&&i<6?{}:{
+     langlinks:[{'*':'श्रेणी:खेल '+(sparse?Math.floor(i/2):i)}]
+    })}]))}};
+   }
+   if(p.has('cmtitle')){
+    categories.push(p.get('cmtitle'));
+    return {query:{categorymembers:[{pageid:categories.length,ns:0,title:'खेल'}]}};
+   }
+   return {query:{pages:Object.fromEntries(p.get('pageids').split('|').map(n=>[n,{
+    ...page(Number(n),'',15),title:'खेल '+n,extract:'खेल के बारे में जानकारी। '.repeat(6)
+   }]))}};
+  });
+  assert.deepEqual(lookups,[12]);
+  assert.equal(categories.length,sparse?3:6);
+  assert.equal(new Set(categories).size,categories.length);
+  assert.equal(articles.length,categories.length);
+ }
+});
+
+test('an omitted category is retried while a confirmed missing translation stays cached',async()=>{
+ const {topicPages}=await freshTopics(),lookups=[],state={branches:['Rivers','Caves']};
+ const upstream=async address=>{
+  const url=new URL(address),p=url.searchParams;
+  if(p.has('lllang')){
+   lookups.push(p.get('titles'));
+   if(lookups.length===1)return {query:{pages:{1:{title:'Category:Caves'}}}};
+   return {query:{pages:{2:{title:'Category:Rivers',langlinks:[{'*':'Kategorie:Fluss'}]}}}};
+  }
+  if(p.has('cmtitle')){
+   assert.equal(url.hostname,'de.wikipedia.org');
+   assert.equal(p.get('cmtitle'),'Kategorie:Fluss');
+   return {query:{categorymembers:[{pageid:3,ns:0,title:'Neckar'}]}};
+  }
+  return {query:{pages:{3:{...page(3,'',15),title:'Neckar',extract:'Der Neckar ist ein Fluss. '.repeat(5),needs:[]}}}};
+ };
+ await assert.rejects(topicPages('geo','de',3,upstream,{state}),/temporarily unavailable/);
+ const recovered=await topicPages('geo','de',3,upstream,{state});
+ assert.deepEqual(recovered.map(a=>a.title),['Neckar']);
+ assert.deepEqual(lookups,['Category:Rivers|Category:Caves','Category:Rivers']);
 });
 
 test('a single qualified branch yields up to three distinct cards rather than dropping two',()=>{

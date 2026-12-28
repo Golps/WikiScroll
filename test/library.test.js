@@ -314,6 +314,21 @@ test('topic roots become the linked local categories', async () => {
   for (const list of Object.values(local)) for (const root of list) assert.match(root, /^[^:]+ \(de\)$/, 'namespace dropped');
 });
 
+test('shared topic roots reach populated categories and their local equivalents',async()=>{
+ const examples=[['architecture','Sacral architecture','Sakralarchitektur'],['arts','Film','Film'],['music','Musical notation','Notenschrift']];
+ const children=new Map(examples.map(([,title])=>[title,[title+' by country']]));
+ const reach=topicCategories(children);
+ const links=new Map(examples.map(([,title,linked])=>['Category:'+title,'Kategorie:'+linked]));
+ const local=await localRoots('de',async url=>{
+  const titles=new URL(url).searchParams.get('titles').split('|');
+  return {query:{pages:titles.filter(t=>links.has(t)).map(title=>({title,langlinks:[{title:links.get(title)}]}))}};
+ });
+ for(const [topic,title,linked] of examples){
+  assert.deepEqual(reach.get(title+' by country'),[[topic,1]]);
+  assert.ok(local[topic].includes(linked));
+ }
+});
+
 test('the place index files each guide under every place above it', () => {
   const card = (id, title) => ({id: 'v' + id, src: 'how', title, body: 'x'});
   const titles = new Map([[1, 'Japan'], [2, 'Kansai'], [3, 'Kyoto'], [4, 'Georgia (country)'], [5, 'Tbilisi']]);

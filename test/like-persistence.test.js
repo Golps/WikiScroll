@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const webmcp = fs.readFileSync(new URL('../public/webmcp.js', import.meta.url), 'utf8');
 const part = (from,to) => source.slice(source.indexOf(from), source.indexOf(to,source.indexOf(from)));
-const saveCode = part('function lsGet(', '// ── HELPERS') + part('function toggleLike(', 'function updateBadge(');
+const saveCode = part('const TRIP_STYLES=', 'let travelFilters =') + part('function lsGet(', '// ── HELPERS') + part('function toggleLike(', 'function updateBadge(');
 const page = {id:'w8', src:'wiki', title:'Example', url:'https://en.wikipedia.org/wiki/Example'};
 
 function device() {

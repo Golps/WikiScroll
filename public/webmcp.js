@@ -13,7 +13,7 @@
   const result = data => ({content: [{type: 'text', text: JSON.stringify(data)}]});
   const source = a => a.src === 'how' ? 'Wikivoyage' : 'Wikipedia';
   const describe = a => a && {title: a.title, summary: String(a.body || '').slice(0, 600), source: source(a), url: a.url, saved: liked.has(savedKey(a))};
-  const current = () => { const card = getCurrentFeedCard(); return card && articles.find(a => a.id === card.dataset.id); };
+  const current = () => { const card = getCurrentFeedCard('.card'); return card && articles.find(a => a.id === card.dataset.id); };
   const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   const tools = [
@@ -34,8 +34,10 @@
       execute: async input => {
         const feed = document.getElementById('feed');
         ensureFeedAhead();
-        const cards = Array.from(feed.querySelectorAll('.card[data-id]'));
-        const target = cards[cards.indexOf(getCurrentFeedCard()) + (input?.direction === 'previous' ? -1 : 1)];
+        const cards = Array.from(feed.querySelectorAll('.card'));
+        const index = cards.indexOf(getCurrentFeedCard('.card'));
+        const candidates = input?.direction === 'previous' ? cards.slice(0, Math.max(0, index)).reverse() : cards.slice(index + 1);
+        const target = candidates.find(card => card.dataset.id);
         if (!target) return result({error: input?.direction === 'previous' ? 'This is the first article.' : 'The next article is still loading. Try again in a moment.'});
         feed.scrollTo({top: feedCardTop(target), behavior: 'instant'});
         await settle(120);
@@ -73,13 +75,14 @@
       description: 'Searches Wikivoyage travel guides about a place (a country, region or city; several places can be separated by commas), optionally for a trip style. Returns guide titles, short introductions and links. Does not change what the reader is viewing.',
       inputSchema: {type: 'object', properties: {
         place: {type: 'string', minLength: 1, maxLength: 80, description: 'Place to search, for example "Japan" or "Tuscany, Provence".'},
-        style: {type: 'string', enum: ['nature', 'coast', 'culture', 'city'], description: 'Optional trip style.'},
+        style: {type: 'string', enum: [...TRIP_STYLES], description: 'Optional trip style.'},
       }, required: ['place']},
       annotations: {readOnlyHint: true, untrustedContentHint: true},
       execute: async (input, options) => {
         const place = String(input?.place || '').trim().slice(0, 80);
         if (!place) return result({error: 'Give a place to search.'});
-        const style = ['nature', 'coast', 'culture', 'city'].includes(input?.style) ? input.style : '';
+        const style = tripStyle(input?.style);
+        if (input?.style && !style) return result({error: 'Choose a supported trip style.'});
         const params = new URLSearchParams({lang: voyageLang(), place, style, offset: '0'});
         const signal = options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
         const response = await fetch('/api/travel?' + params, {signal});

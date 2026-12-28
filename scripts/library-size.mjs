@@ -50,10 +50,12 @@ export function shrunk(live, next, keep = KEEP, minShards = MIN_SHARDS) {
   if (was >= minShards && is < was * keep) reasons.push(`The library has ${share(is, was)} of the live build's files (${is} of ${was}).`);
   const current = groups(after);
   for (const [set, old] of groups(before)) {
-    // Guides chosen by other rules say nothing about whether the dump is complete.
-    if (set.startsWith('how-') && live.guideRules !== next.guideRules) continue;
     const now = current.get(set) || 0;
-    if (old >= minShards && now < old * keep) reasons.push(`${set} has ${share(now, old)} of the live build's files (${now} of ${old}).`);
+    // A missing Wikivoyage dump also omits guideRules. Allow new selection
+    // rules to change the counts, but never silently drop all of an edition's guides.
+    const lostGuides = /^how-[a-z]{2,3}$/.test(set) && old > 0 && now === 0;
+    if (!lostGuides && set.startsWith('how-') && live.guideRules !== next.guideRules) continue;
+    if (lostGuides || (old >= minShards && now < old * keep)) reasons.push(`${set} has ${share(now, old)} of the live build's files (${now} of ${old}).`);
   }
   return reasons;
 }

@@ -89,6 +89,10 @@
     if(!pending)return shown();
     pending.then(ready=>{if(ready&&language===lang){apply();document.dispatchEvent(new Event('wsi18n:ready'));}}).finally(shown);
   }};
+  // A language picked offline may not have a dictionary on this device yet.
+  window.addEventListener('online',()=>{
+    if(language!=='en'&&!dictionaries[language])window.WSI18n.setLanguage(language);
+  });
   new MutationObserver(records=>{
     // English needs no translation: only feed cards take a localized hint.
     // Walking every new node here cost a phone a frame or more each time a

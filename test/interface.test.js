@@ -136,9 +136,11 @@ test('an open drawer takes keyboard focus, keeps it out of the feed, and gives i
     return d;
   };
   const settings = drawer('settings'), saved = drawer('saved'), map = Object.assign(drawer('map'), {id: 'mapOverlay'});
+  const history = drawer('history'), ambient = Object.assign(drawer('ambient'), {id: 'ambientOverlay'});
+  history.children.push(el('history-close')); ambient.children.push(el('ambient-close'));
   settings.children.push(el('settings-close')); saved.children.push(el('saved-close')); map.children.push(el('map-close'));
   const headerButton = el('header-settings'), feed = el('feed');
-  const doc = {activeElement: headerButton, body: el('body'), querySelectorAll: () => [settings, saved, map], addEventListener: (type, fn) => { listeners[type] = fn; }};
+  const doc = {activeElement: headerButton, body: el('body'), querySelectorAll: () => [settings, saved, history, map, ambient], addEventListener: (type, fn) => { listeners[type] = fn; }};
   const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],document: doc, MutationObserver: class { constructor(fn) { observers.push(fn); } observe() {} }});
   vm.runInContext(slice(atlas, '// An open drawer receives keyboard focus', '// Menu buttons tell'), c);
   const notify = () => observers[0]();
@@ -156,6 +158,17 @@ test('an open drawer takes keyboard focus, keeps it out of the feed, and gives i
   assert.equal(doc.activeElement.name, 'feed', 'a deliberate move to the feed (Escape) is kept');
   map.open = true; notify(); doc.activeElement = headerButton; listeners.focusin({target: headerButton});
   assert.equal(doc.activeElement.name, 'map-close', 'the map covers the header, so focus stays in the map');
+  map.open = false; notify();
+  for (const drawer of [saved, history]) {
+    drawer.open = true; notify();
+    ambient.open = true; notify();
+    assert.equal(doc.activeElement, ambient.children[0], 'offline reading covers ' + drawer.name);
+    doc.activeElement = drawer.children[0]; listeners.focusin({target: doc.activeElement});
+    assert.equal(doc.activeElement, ambient.children[0], 'focus cannot escape into ' + drawer.name);
+    ambient.open = false; notify();
+    assert.equal(doc.activeElement, drawer.children[0], 'closing Ambient returns to ' + drawer.name);
+    drawer.open = false; notify();
+  }
   assert.match(atlas, /'#burgerMenu,#topicSheet,#lp,#hp,#settingsPanel,#mapOverlay,#ambientOverlay'/);
   assert.match(slice(app, 'function closeMap() {', "document.getElementById('mapClose')"), /getElementById\('feed'\)\.focus\(\)/, 'closing the map leaves the arrow keys on the feed');
 });
@@ -209,18 +222,25 @@ test('Remove inside a collection takes the article out of that collection only',
   assert.match(app, /else if \(btn\.dataset\.uncollect\) removeFromCollection\(activeCollection, btn\.dataset\.uncollect\);/);
 });
 
-test('History opens a saved article from its offline copy when there is no connection', () => {
+test('History finds the offline copy by edition and page ID even if an import used a different URL', () => {
   const handler = slice(app, "document.getElementById('historyList').addEventListener('click', ev => {", '\n});');
-  const run = online => {
+  const url = 'https://es.wikipedia.org/wiki/Historia';
+  const run = (online, saved = true) => {
     const calls = [];
-    const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],navigator: {onLine: online}, liked: new Map([['w1', {id: 'w1', url: 'https://en.wikipedia.org/?curid=1'}]]),
+    const liked = new Map([['w1', {id: 'w1', url: 'https://en.wikipedia.org/?curid=1'}]]);
+    if (saved) liked.set('es:w1', {id: 'es:w1', url: 'https://es.wikipedia.org/?curid=1'});
+    const row = {dataset: {url, key: 'es:w1'}};
+    const list = {addEventListener: (_, fn) => fn({target: {closest: () => row}})};
+    const c = vm.createContext({navigator: {onLine: online}, liked,
       openAmbient: card => calls.push('ambient ' + card.article.id), window: {open: url => calls.push('open ' + url)},
-      document: {getElementById: () => ({addEventListener: (type, fn) => fn({target: {closest: () => ({dataset: {url: 'https://en.wikipedia.org/?curid=1'}})}})})}});
+      document: {getElementById: () => list}});
     vm.runInContext(handler + '\n});', c);
     return calls;
   };
-  assert.deepEqual(run(false), ['ambient w1']);
-  assert.deepEqual(run(true), ['open https://en.wikipedia.org/?curid=1']);
+  assert.deepEqual(run(false), ['ambient es:w1']);
+  assert.deepEqual(run(false, false), ['open ' + url], 'never open another edition with the same page ID');
+  assert.deepEqual(run(true), ['open ' + url]);
+  assert.ok(slice(app, 'function renderHistory(', 'const drawerListRest').includes('data-key="${esc(key)}"'));
 });
 
 test('the installable app describes its language and store categories', () => {

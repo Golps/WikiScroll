@@ -12,8 +12,9 @@
     return pending[lang] ||= new Promise(resolve => {
       const script = document.createElement('script');
       script.src = `/translations/${lang}.js?v=${VERSION}`;
-      script.onload = () => resolve(!!window.WS_TRANSLATIONS?.[lang]);
-      script.onerror = () => { delete pending[lang]; script.remove(); resolve(false); };
+      const failed = () => { delete pending[lang]; script.remove(); resolve(false); };
+      script.onload = () => window.WS_TRANSLATIONS?.[lang] ? resolve(true) : failed();
+      script.onerror = failed;
       document.head.append(script);
     });
   }
@@ -24,14 +25,14 @@
   // The /about/ page takes the chosen language from here (about-page.js).
   window.WSTranslations = {load, lang: supported};
   const reader = !document.currentScript?.hasAttribute('data-no-library');
-  if (typeof lang === 'string' && lang !== 'en' && /^[a-z]{2}$/.test(lang)) {
+  if (supported !== 'en') {
     // Keep the page hidden until i18n.js has applied the dictionary, so a
     // non-English reader never sees the English interface first. The timeout
     // shows the page anyway if anything goes wrong.
     const root = document.documentElement;
     root.classList.add('i18n-pending');
     setTimeout(() => root.classList.remove('i18n-pending'), 1500);
-    load(lang);
+    load(supported);
   }
   // Ask the card library for this language's manifest now, while the scripts
   // download; app.js takes this answer for its first draw (libraryManifest).

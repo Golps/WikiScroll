@@ -380,6 +380,19 @@ test('a dump is used only once Wikimedia marks it complete', () => {
   assert.match(travel, /\[ -n "\$voyage" \] && ! grep -q 'href="_SUCCESS"' <<< "\$listing"; then .*exit 1; fi/);
 });
 
+test('an absent Wikivoyage dump cannot erase a live guide set, even across rule changes', async () => {
+  const {shrunk} = await import('../scripts/library-size.mjs');
+  const wiki = {'wiki-en-3': 12000};
+  for (const size of [1, 230]) {
+    const live = {guideRules: 2, sets: {...wiki, 'how-en': size}};
+    for (const next of [{sets: wiki}, {sets: {...wiki, 'how-en': 0}}, {guideRules: 3, sets: wiki}]) {
+      assert.match(shrunk(live, next)[0], /^how-en has 0% /);
+    }
+    assert.deepEqual(shrunk(live, {guideRules: 3, sets: {...wiki, 'how-en': 1}}), []);
+  }
+  assert.deepEqual(shrunk({sets: {...wiki, 'how-en': 0}}, {sets: wiki}), []);
+});
+
 test('a build much smaller than the live library is not published', async () => {
   const {shrunk, readManifest} = await import('../scripts/library-size.mjs');
   const live = {sets: {'wiki-en-3': 12085, 'wiki-en-4': 22438, 'wiki-en-1': 8, 'how-en': 300, 'topic-en-space-3': 47}};

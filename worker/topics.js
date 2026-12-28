@@ -1,3 +1,5 @@
+import {isMature} from './mature.js';
+import {isDisambiguation} from './travel.js';
 import {averageViews,lagDays,completePageviews,scaleBand} from './pageviews.js';
 import {completeExtracts,extractParams} from './extracts.js';
 import {completeNeeds,sampleNeedyTitles,HELP_LANGS,HELP_TYPES,availableHelpTypes,selectedHelpNeeds} from './needs.js';
@@ -24,7 +26,15 @@ const openingCache=createOpeningCache();
 const FRESH_MS=120_000,RETAIN_SECONDS=86_400,CATEGORY_MS=15*60_000;
 export const bands={1:[300,Infinity],2:[100,500],3:[10,300],4:[5,60],5:[0,10]};
 function readyArticles(chosen,topic,lang){
- return chosen.filter(p=>!p.extractMissing&&typeof p.extract==='string'&&p.extract.length>=80).map(p=>({id:'w'+p.pageid,src:'wiki',...(topic==='help'?{}:{topic}),...(p.needs?.length?{needs:p.needs}:{}),title:p.title,body:p.extract,img:imageURL(p.thumbnail?.source),url:p.fullurl||`https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`}));
+ return chosen.filter(p=>!p.extractMissing&&typeof p.extract==='string'&&p.extract.length>=80).map(p=>{
+  // Keep the same metadata as random cards. A neutral title can have a
+  // description that the reader's mature-content preference needs to hide.
+  const desc=typeof p.description==='string'?p.description.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim().slice(0,160):'';
+  return {id:'w'+p.pageid,src:'wiki',...(topic==='help'?{}:{topic}),...(p.needs?.length?{needs:p.needs}:{}),
+   title:p.title,body:p.extract,img:imageURL(p.thumbnail?.source),
+   url:p.fullurl||`https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,
+   ...(desc?{desc}:{}),...(isMature({title:p.title,description:desc,categories:p.categories,lang})?{mature:1}:{})};
+ });
 }
 export function diverseDepth(pages,depth,lang='en'){
  const [lo,hi]=scaleBand(bands[depth],lang),groups=new Map(),lag=lagDays(pages);
@@ -103,8 +113,8 @@ export async function topicPages(topic,lang,depth,upstream,{help=false,helpTypes
  const missing=ids.filter(id=>!state.pages.has(id));
  await Promise.all(Array.from({length:Math.ceil(missing.length/20)},async(_,i)=>{
   // No introductions yet: they are the slow part, so only chosen pages get them.
-  const d=await query(lang,{pageids:missing.slice(i*20,i*20+20).join('|'),prop:'pageviews|pageimages|info|description',pvipdays:'14',piprop:'thumbnail',pilicense:'any',pithumbsize:'960',pilimit:'max',inprop:'url|talkid'});
-  for(const p of Object.values(d?.query?.pages||{}))if(map.has(p.pageid)&&p.pageid>0&&p.title&&(p.ns===undefined||p.ns===0)&&!/^(Lists? of|Index of|Outline of|Comparison of|Category:)/i.test(p.title)&&!/^topics referred to by the same term$/i.test(p.description||'')){const page={...p,branch:map.get(p.pageid)?.branch};state.pages.set(p.pageid,page);}
+  const d=await query(lang,{pageids:missing.slice(i*20,i*20+20).join('|'),prop:'pageviews|pageimages|info|description|pageprops',ppprop:'disambiguation',pvipdays:'14',piprop:'thumbnail',pilicense:'any',pithumbsize:'960',pilimit:'max',inprop:'url|talkid'});
+  for(const p of Object.values(d?.query?.pages||{}))if(map.has(p.pageid)&&p.pageid>0&&p.title&&(p.ns===undefined||p.ns===0)&&!/^(Lists? of|Index of|Outline of|Comparison of|Category:)/i.test(p.title)&&!isDisambiguation(p)){const page={...p,branch:map.get(p.pageid)?.branch};state.pages.set(p.pageid,page);}
  }));
  await Promise.all(Array.from({length:Math.ceil(ids.length/20)},async(_,i)=>{
   const accepted=ids.slice(i*20,i*20+20).map(id=>state.pages.get(id)).filter(Boolean);
@@ -158,7 +168,7 @@ export async function topicResponse(url,env,ctx,{langs,permit,limited,upstream,w
   if(helpTypes.length===available.length)helpTypes=null;
  }
  const typeKey=helpTypes?'&needs='+encodeURIComponent(helpTypes.join(',')):'';
- const key=new Request(`${url.origin}/api/topics?v=8&topic=${topic}&lang=${lang}&depth=${depth}&batch=${batch}${help&&topic!=='help'?'&help=1':''}${typeKey}${draw?'&draw='+draw:''}`),cache=draw?openingCache:work.cache;
+ const key=new Request(`${url.origin}/api/topics?v=9&topic=${topic}&lang=${lang}&depth=${depth}&batch=${batch}${help&&topic!=='help'?'&help=1':''}${typeKey}${draw?'&draw='+draw:''}`),cache=draw?openingCache:work.cache;
  if(cached)return Response.json(await cachedWindow(work.cache,key,batch),{headers:{'Cache-Control':'no-store','X-Cache':'RECOVERY'}});
  expireJobs(pending);
  const respond=(payload,cacheState)=>{

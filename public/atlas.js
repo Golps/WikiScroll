@@ -30,9 +30,13 @@ for (const panel of document.querySelectorAll('#burgerMenu,#topicSheet,#lp,#hp,#
 // Mode work the same way, but they cover the header too.
 {
   const drawers = [...document.querySelectorAll('#burgerMenu,#topicSheet,#lp,#hp,#settingsPanel,#mapOverlay,#ambientOverlay')];
-  const allowed = open => ['mapOverlay', 'ambientOverlay'].includes(open.id) ? 'dialog' : '.hdr, dialog';
+  const coversHeader = drawer => drawer.id === 'mapOverlay' || drawer.id === 'ambientOverlay';
+  const allowed = open => coversHeader(open) ? 'dialog' : '.hdr, dialog';
   const focusable = 'button:not([disabled]), a[href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
-  const openDrawer = () => drawers.find(drawer => drawer.classList.contains('open'));
+  // Reading an offline copy leaves Saved or History open underneath Ambient.
+  const overlays = drawers.filter(coversHeader);
+  const isOpen = drawer => drawer.classList.contains('open');
+  const openDrawer = () => overlays.find(isOpen) || drawers.find(isOpen);
   let current = null, trigger = null;
   const sync = () => {
     const open = openDrawer() || null;
@@ -77,8 +81,8 @@ matchMedia('(width <= 767px)').addEventListener('change', event => {
 // Only the card on screen is in the Tab order. Otherwise Tab walks through the
 // buttons of every card rendered ahead and scrolls the feed to each of them.
 function syncCardFocus(feed = document.getElementById('feed')) {
-  const current = getCurrentFeedCard();
-  for (const card of feed.querySelectorAll('.card[data-id]'))
+  const current = getCurrentFeedCard('.card');
+  for (const card of feed.querySelectorAll('.card'))
     for (const control of card.querySelectorAll('button, a[href], [role="button"]'))
       if (card !== current) control.tabIndex = -1;
       else if (control.matches('[data-image-inspect]')) control.tabIndex = 0;
@@ -150,10 +154,26 @@ function chooseExcerpt(body, lines) {
     best=candidate;
   }
   if(best && /[.!?。！？][”'"）)]*$/.test(best)){span.textContent=best;return;}
-  // An unusually long first sentence: retain a coherent word boundary and ellipsis.
-  const words=typeof Intl.Segmenter==='function' ? Array.from(new Intl.Segmenter(curLang,{granularity:'word'}).segment(clean),part=>part.segment) : clean.match(/\S+\s*/g)||[clean];let lo=0,hi=words.length;
-  while(lo<hi){const mid=Math.ceil((lo+hi)/2);span.textContent=words.slice(0,mid).join('').trimEnd()+'…';if(span.scrollHeight<=height)lo=mid;else hi=mid-1;}
-  span.textContent=words.slice(0,lo).join('').trimEnd().replace(/[,;:]$/,'')+'…';
+  fitOpening(span, clean, () => span.scrollHeight > height);
+}
+
+// An unusually long first sentence: prefer whole words, including in languages
+// without spaces. If even the first word is too long, fit as much of it as possible.
+function fitOpening(target, text, overflows) {
+  const segment = granularity => Array.from(new Intl.Segmenter(curLang, {granularity}).segment(text), part => part.segment);
+  const fit = parts => {
+    let lo = 0, hi = parts.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      target.textContent = parts.slice(0, mid).join('').trimEnd() + '…';
+      if (overflows()) hi = mid - 1; else lo = mid;
+    }
+    return parts.slice(0, lo).join('').trimEnd();
+  };
+  const canSegment = typeof Intl.Segmenter === 'function';
+  const words = canSegment ? segment('word') : text.match(/\S+\s*/g) || [];
+  const prefix = fit(words) || fit(canSegment ? segment('grapheme') : Array.from(text));
+  target.textContent = prefix.replace(/[,;:]$/, '') + '…';
 }
 
 // Ambient mode shows the whole sentences that fit the screen, like the cards:
@@ -178,11 +198,7 @@ function fitAmbient() {
     best = ambientExcerpt.textContent;
   }
   if (best) { ambientExcerpt.textContent = best; return; }
-  // An unusually long first sentence: keep whole words and end with an ellipsis.
-  const words = clean.split(' ');
-  let lo = 0, hi = words.length;
-  while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); ambientExcerpt.textContent = words.slice(0, mid).join(' ') + '…'; if (overflows()) hi = mid - 1; else lo = mid; }
-  ambientExcerpt.textContent = words.slice(0, lo).join(' ').replace(/[,;:]$/, '') + '…';
+  fitOpening(ambientExcerpt, clean, overflows);
 }
 new MutationObserver(() => {
   if (!ambientOverlay.classList.contains('open')) { ambientFull = ''; return; }

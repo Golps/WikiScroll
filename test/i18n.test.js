@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 function harness(){
  const document={body:{classList:{toggle(){}},nodeType:0},documentElement:{}};
- const c=vm.createContext({window:{},document,Intl,MutationObserver:class{observe(){}}});
+ const c=vm.createContext({window:{addEventListener(){}},document,Intl,MutationObserver:class{observe(){}}});
  const files=fs.readdirSync(new URL('../public/translations/',import.meta.url)).map(f=>'translations/'+f);
  for(const file of [...files,'i18n.js'])vm.runInContext(fs.readFileSync(new URL((file.endsWith('.html')?'../dist/':'../public/')+file,import.meta.url),'utf8'),c);
  return c.window;
@@ -93,7 +93,7 @@ test('each reader downloads only their own language, and every language works of
 test('a dictionary that arrives after the page is shown is applied to it',async()=>{
  const loads=[];let resolveLoad;
  const document={body:{classList:{toggle(){}},nodeType:0},documentElement:{},dispatchEvent(e){loads.push(e.type);}};
- const c=vm.createContext({window:{},document,Intl,Event:class{constructor(type){this.type=type;}},MutationObserver:class{observe(){}}});
+ const c=vm.createContext({window:{addEventListener(){}},document,Intl,Event:class{constructor(type){this.type=type;}},MutationObserver:class{observe(){}}});
  c.window.WSTranslations={load:lang=>{loads.push('load '+lang);return new Promise(r=>{resolveLoad=r;});}};
  vm.runInContext(fs.readFileSync(new URL('../public/i18n.js',import.meta.url),'utf8'),c);
  const api=c.window.WSI18n;
@@ -104,6 +104,30 @@ test('a dictionary that arrives after the page is shown is applied to it',async(
  assert.equal(api.translate('Settings'),'Ajustes');
  assert.deepEqual(loads,['load es','wsi18n:ready']);
  api.setLanguage('en');assert.equal(loads.length,2,'English needs no download');
+});
+
+test('an unavailable dictionary retries on reconnect for the current language only',async()=>{
+ const handlers={},scripts=[],events=[];
+ const window={addEventListener:(type,fn)=>{handlers[type]=fn;}};
+ const document={body:{classList:{toggle(){}},nodeType:0},documentElement:{},dispatchEvent:e=>events.push(e.type),
+  createElement:()=>({remove(){}}),head:{append:script=>scripts.push(script)}};
+ const c=vm.createContext({window,document,Intl,Event,MutationObserver:class{observe(){}},
+  URLSearchParams,location:{search:'?lang=en'},navigator:{onLine:false},setTimeout(){}});
+ for(const file of ['lang.js','i18n.js'])vm.runInContext(readBuilt(file),c);
+ const api=window.WSI18n;
+ api.setLanguage('de');scripts.at(-1).onerror();
+ api.setLanguage('he');scripts.at(-1).onload(); // A successful response without its dictionary.
+ await new Promise(r=>setImmediate(r));
+ assert.equal(api.translate('Settings'),'Settings');
+ handlers.online();
+ assert.deepEqual(scripts.map(s=>s.src.split('?')[0]),['/translations/de.js','/translations/he.js','/translations/he.js']);
+ vm.runInContext(readBuilt('translations/he.js'),c);
+ scripts.at(-1).onload();
+ await new Promise(r=>setImmediate(r));
+ assert.equal(api.translate('Settings'),'הגדרות');
+ assert.deepEqual(events,['wsi18n:ready']);
+ handlers.online();
+ assert.equal(scripts.length,3,'a loaded dictionary needs no retry');
 });
 
 test('the gesture coach is translated in every language',()=>{
@@ -185,10 +209,11 @@ test('/about/ opens in the saved language, works offline, and does not ask for t
  assert.ok(page.indexOf('/lang.js?v=')<page.indexOf('<body'),'the loader starts in <head>');
  assert.ok(page.indexOf('/i18n.js?v=')<page.indexOf('/about-page.js?v='),'i18n.js loads before the page script');
  const run=(search,saved,attribute)=>{
-  let fetched=0;const window={fetch:true};
+  let fetched=0;const window={fetch:true},scripts=[];
   vm.runInNewContext(readBuilt('lang.js'),{window,navigator:{onLine:true},location:{search},URLSearchParams,setTimeout(){},
    localStorage:{getItem:()=>saved===undefined?null:JSON.stringify({lang:saved})},fetch:()=>{fetched++;return new Promise(()=>{})},
-   document:{currentScript:{hasAttribute:name=>name===attribute},documentElement:{classList:{add(){},remove(){}}},head:{append(){}},createElement:()=>({})}});
+   document:{currentScript:{hasAttribute:name=>name===attribute},documentElement:{classList:{add(){},remove(){}}},head:{append:s=>scripts.push(s)},createElement:()=>({})}});
+  if(window.WSTranslations.lang==='en')assert.equal(scripts.length,0,'built-in English needs no dictionary');
   return {lang:window.WSTranslations.lang,fetched};
  };
  assert.deepEqual(run('','ja','data-no-library'),{lang:'ja',fetched:0});

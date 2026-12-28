@@ -121,6 +121,35 @@ test('a dictionary survives missing starter shards and two updates without a pag
  assert.equal(await response.text(),built('/translations/he.js').toString());
 });
 
+test('the open reader resends its language if it changed during installation or while offline',async()=>{
+ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const registration={},messages=[],sw=new EventTarget(),window=new EventTarget();
+ sw.register=async()=>registration;
+ sw.ready=Promise.resolve(registration);
+ const worker=name=>({postMessage:data=>messages.push([name,data.sets[0]])});
+ const reader=vm.createContext({window,navigator:{serviceWorker:sw},curLang:'he',LIBRARY_LANGS:new Set(['he','de']),voyageLang:l=>l});
+ vm.runInContext(app.slice(app.indexOf('// ── SERVICE WORKER'),app.indexOf('// ── NETWORK'))+
+  app.slice(app.indexOf('function starterSets('),app.indexOf('async function starterJSON(')),reader);
+ registration.active=sw.controller=worker('first');
+ reader.warmStarterPool();
+ await sw.ready;
+ sw.dispatchEvent(new Event('controllerchange'));
+ await sw.ready;
+ assert.deepEqual(messages,[['first','wiki-he-1']],'the initial claim does not duplicate the warmup');
+ // The installing worker already scanned the cache when the reader chose German.
+ reader.curLang='de';
+ reader.warmStarterPool();
+ await sw.ready;
+ registration.active=sw.controller=worker('next');
+ sw.dispatchEvent(new Event('controllerchange'));
+ await sw.ready;
+ assert.deepEqual(messages.slice(1),[['first','wiki-de-1'],['next','wiki-de-1']]);
+ reader.curLang='he';
+ window.dispatchEvent(new Event('online'));
+ await sw.ready;
+ assert.deepEqual(messages.at(-1),['next','wiki-he-1']);
+});
+
 test('updates use legacy shards and check each selected dictionary against the new release',async()=>{
  const legacy=cacheStore(),recent=cacheStore();
  const unreadable={async keys(){throw Error('cache unavailable');}};
@@ -166,8 +195,27 @@ test('offline About and home documents stay separate, including article deep lin
  }
  assert.deepEqual(new Set(sw.cache.entries.keys()),new Set([origin+'/',origin+'/about/']));
  offline=true;
- for(const [path,body] of [['/','Discovery reader'],['/?a=w12&lang=he','Discovery reader'],['/index.html','Discovery reader'],['/about/','About WikiScroll']]){
+ for(const [path,body] of [['/','Discovery reader'],['/?a=w12&lang=he','Discovery reader'],['/index.html','Discovery reader'],['/about/','About WikiScroll'],['/about?lang=he','About WikiScroll'],['/about/index.html','About WikiScroll']]){
   const result=await sw.request(path);assert.equal(await result.response.text(),body,path);await result.done();
+ }
+});
+
+test('a live page from another release cannot replace the working offline page',async()=>{
+ const loader=code.match(/\/lang\.js\?v=\d+/)[0];
+ for(const path of ['/','/about/']){
+  const cache=cacheStore(),current='<script src="'+loader+'"></script>';
+  await cache.put(path,new Response('original'));
+  let html=current;
+  const sw=harness({cache,fetcher:async()=>{if(!html)throw Error('offline');return new Response(html);}});
+  for(const page of [current,current.replace(loader,'/lang.js?v=0'),'<link href="/_astro/another.css">'+current]){
+   html=page;
+   const live=await sw.request(path+'?lang=he');
+   assert.equal(await live.response.text(),page,'always show the live answer');
+   await live.done();
+   html=null;
+   const offline=await sw.request(path);
+   assert.equal(await offline.response.text(),current,path+' keeps the latest compatible page');
+  }
  }
 });
 

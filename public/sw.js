@@ -1,5 +1,5 @@
-const CACHE='wikiscroll-atlas-v198';
-const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=26','/i18n.js?v=60','/features.js?v=81','/webmcp.js?v=3','/','/app.js?v=174','/atlas.js?v=63','/manifest.json',/* ASTRO_STYLES */];
+const CACHE='wikiscroll-atlas-v200';
+const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=27','/i18n.js?v=61','/features.js?v=81','/webmcp.js?v=4','/','/app.js?v=176','/atlas.js?v=64','/manifest.json',/* ASTRO_STYLES */];
 const DICTIONARIES=['/translations/es.js?v=25','/translations/fr.js?v=25','/translations/de.js?v=25','/translations/it.js?v=25','/translations/pt.js?v=25','/translations/ru.js?v=25','/translations/ja.js?v=25','/translations/zh.js?v=25','/translations/ar.js?v=25','/translations/hi.js?v=25','/translations/ko.js?v=25','/translations/nl.js?v=25','/translations/pl.js?v=25','/translations/he.js?v=25'];
 const DIGESTS={/* SHELL_DIGESTS */};
 // Wikimedia serves article images from both hosts (thumb.wikimedia.org since 2026).
@@ -66,11 +66,15 @@ self.addEventListener('message',event=>{
 // version stays in charge, and the browser tries again on a later visit. Nothing
 // is stored before that is settled: after a failed install that had stored files,
 // WebKitGTK also lost everything the next one stored under the same name.
+async function checkPage(url,response){
+  const html=await response.clone().text();
+  const other=[...html.matchAll(/(?:src|href)="(\/(?:_astro\/[^"]+|[^"?]+\.(?:js|css)\?v=\d+))"/g)].find(([,file])=>!SHELL.includes(file));
+  if(!response.ok||other)throw Error(url+(other?' is from another release: '+other[1]:' answered '+response.status));
+}
 async function cacheShell(cache){
   const pages=await Promise.all(SHELL.filter(url=>url.endsWith('/')).map(async url=>{
-    const response=await fetch(url,{cache:'no-cache'}),html=await response.clone().text();
-    const other=[...html.matchAll(/(?:src|href)="(\/(?:_astro\/[^"]+|[^"?]+\.(?:js|css)\?v=\d+))"/g)].find(([,file])=>!SHELL.includes(file));
-    if(!response.ok||other)throw Error(url+(other?' is from another release: '+other[1]:' answered '+response.status));
+    const response=await fetch(url,{cache:'no-cache'});
+    await checkPage(url,response);
     return [url,response];
   }));
   await cache.addAll([...SHELL.filter(url=>!url.endsWith('/')),...await usedDictionaries()].map(shellRequest));
@@ -82,6 +86,12 @@ self.addEventListener('install',event=>{
 self.addEventListener('activate',event=>{
   event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('wikiscroll-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));
 });
+// During a rollout the live page may already need the next loader or stylesheet.
+// Keep the active worker's offline copy usable even if the new install fails.
+async function savePage(cache,key,response){
+  if(SHELL.includes(key))await checkPage(key,response);
+  await cache.put(key,response);
+}
 self.addEventListener('fetch',event=>{
   const req=event.request,url=new URL(req.url);
   if(url.pathname.startsWith('/collection'))return;
@@ -91,9 +101,10 @@ self.addEventListener('fetch',event=>{
       const cache=await caches.open(CACHE).catch(()=>null);
       // Query parameters select cards inside the home app; distinct public
       // pages must keep their own offline document.
-      const key=url.pathname==='/index.html'?'/':url.pathname;
+      const key=url.pathname==='/index.html'?'/':
+        url.pathname==='/about'||url.pathname==='/about/index.html'?'/about/':url.pathname;
       const network=fetch(req).then(response=>{
-        if(response.ok&&cache)event.waitUntil(cache.put(key,response.clone()).catch(()=>{}));
+        if(response.ok&&cache)event.waitUntil(savePage(cache,key,response.clone()).catch(()=>{}));
         return response;
       });
       event.waitUntil(network.catch(()=>{}));

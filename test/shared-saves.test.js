@@ -99,6 +99,20 @@ test('saves from another copy are kept, and its removals are not undone', async 
   assert.deepEqual(stored(store, 'ws_liked')[0], en('w2'));
 });
 
+test('a pending removal keeps saves and removals made in another tab before the storage event', async () => {
+  const store = new Map([['ws_liked', JSON.stringify([en('w1'), en('w2')])]]);
+  const tab1 = copyOfApp(store), tab2 = copyOfApp(store);
+  const pending = Promise.withResolvers();
+  tab1.context.IDB.delete = () => pending.promise;
+  const removed = tab1.run('removeLike("w1")');
+  assert.equal(await tab2.run('removeLike("w2")'), true);
+  assert.equal(await tab2.run(`saveArticle(${JSON.stringify(en('w3'))})`), true);
+  pending.resolve(true);
+  assert.equal(await removed, true);
+  assert.deepEqual(stored(store, 'ws_liked').map(a => a.id), ['w3']);
+  assert.deepEqual(JSON.parse(tab1.run('JSON.stringify([...liked.keys()])')), ['w3']);
+});
+
 test('saving an article that another copy already saved stores it once', async () => {
   const store = new Map([['ws_liked', '[]']]);
   const tab1 = copyOfApp(store), tab2 = copyOfApp(store);

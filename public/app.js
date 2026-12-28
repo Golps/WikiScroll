@@ -115,7 +115,7 @@ function feedKey(id) { const a = articles.find(x => x.id === id); return a ? sav
 // Another tab can delete an IndexedDB-only save without changing localStorage.
 // Keep these copies readable, but never publish them in unrelated writes. Track
 // the object so a fresh read or an explicit save of the same ID can replace it.
-const idbOnly = new WeakSet();
+const idbOnly = new WeakSet(), pendingRekeys = new Set();
 function isLocalSave(a) { return !!a && !idbOnly.has(a); }
 // Saves from before language-aware keys: re-key them, and point collections
 // at the new keys. Idempotent, so it runs on every start.
@@ -158,9 +158,14 @@ function loadPersistedState() {
         removals.set(a.id, []);
         return;
       }
-      if (rekeyed.has(a.id)) Promise.resolve(IDB.put(a)).then(ok => {
-        if (ok) moved.forEach((key, old) => { if (key === a.id) IDB.delete(old, key); });
-      });
+      if (rekeyed.has(a.id)) {
+        pendingRekeys.add(a.id);
+        Promise.resolve(IDB.put(a)).then(async ok => {
+          if (!ok) return;
+          for (const [old, key] of moved) if (key === a.id && !await IDB.delete(old, key)) return;
+          pendingRekeys.delete(a.id);
+        });
+      }
       if (!liked.has(a.id)) { liked.set(a.id, a); recovered.push(a); }
     });
     // Interrupted migrations can leave both w8 and es:w8 for the same article.
@@ -2426,7 +2431,10 @@ function removeLike(key) {
   return waitForLike(key, IDB.delete(key), removed => {
     // If the mirror is offline, remember this deletion before removing the
     // local copy. An old IDB row must not bring the article back on reload.
-    if (!removed && !lsSet('ws_unliked:' + key, true)) return likeFailed();
+    // Deleting the current key cannot remove an older row or a rekey
+    // that is still being written. Retry that cleanup at the next load.
+    const mark = !removed || pendingRekeys.has(key);
+    if (mark && !lsSet('ws_unliked:' + key, true)) return likeFailed();
     // Another tab may have saved or removed articles while IndexedDB was busy.
     refreshSavedState(['ws_liked']);
     const next = new Map(liked); next.delete(key);
@@ -2435,7 +2443,7 @@ function removeLike(key) {
       const stored = lsGet('ws_liked', false);
       if (stored !== null && (!Array.isArray(stored) || stored.some(a => a?.url && savedKey(a) === key))) {
         if (removed) IDB.put(old);
-        else clearRemoval(key);
+        if (mark) clearRemoval(key);
         return likeFailed();
       }
     }

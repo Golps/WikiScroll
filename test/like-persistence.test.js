@@ -318,3 +318,32 @@ test('a blocked read cannot be mistaken for an absent local save on removal', as
   d.settings.blocked = false;
   assert.ok((await d.open()).saved());
 });
+
+test('removing a save during or after an interrupted rekey survives reload', async()=>{
+  for (const phase of ['opening','put aborted','delete aborted']) {
+    const d = device(), spanish = {...page,url:'https://es.wikipedia.org/wiki/Ejemplo'};
+    d.local.set('ws_liked',JSON.stringify([spanish]));
+    d.db.set('w8',spanish);
+    let removal;
+    const tab = await d.open(c => {
+      if (phase === 'opening') removal = c.removeLike('es:w8');
+    });
+    if (!removal) {
+      await d.finish(phase !== 'put aborted');
+      if (phase === 'delete aborted') await d.finish(false);
+      removal = tab.context.removeLike('es:w8');
+    }
+    await d.finish(true);
+    assert.equal(await removal,true);
+    if (phase === 'opening') {
+      await d.finish(true);
+      await d.finish(true);
+    }
+    const reloaded = await d.open();
+    assert.equal(reloaded.context.liked.has('es:w8'),false,phase);
+    await d.finish(true);
+    assert.equal(d.db.size,0);
+    assert.equal(d.local.has('ws_unliked:es:w8'),false);
+    assert.equal((await d.open()).context.liked.has('es:w8'),false);
+  }
+});

@@ -69,9 +69,9 @@ export function leadFromText(text) {
 }
 
 // store (optional): texts already read, {lookup(ids) -> Map(id -> text),
-// save(id, text)}. Known texts cost no Wikivoyage request and don't count
-// toward max, so each retry of an unfinished page reads the next guides
-// instead of the same ones again.
+// save(id, text), optional canFetch(id)}. Known texts cost no Wikivoyage
+// request and don't count toward max, so each retry of an unfinished page
+// reads the next guides instead of the same ones again.
 export async function completeLeadFallback(pages, fetchOne, max = FALLBACK_MAX, store = null) {
   const empty = pages.filter(p => p.extract === '' && !p.extractMissing);
   // Pending until the text arrives: if the caller's answer budget ends first
@@ -82,7 +82,9 @@ export async function completeLeadFallback(pages, fetchOne, max = FALLBACK_MAX, 
     try { known = await store.lookup(empty.map(p => p.pageid)); } catch {}
     for (const page of empty) if (known.has(page.pageid)) { page.extract = known.get(page.pageid); delete page.extractMissing; }
   }
-  await Promise.all(empty.filter(p => p.extractMissing).slice(0, max).map(async page => {
+  // Leave guides outside a bounded cache lookup pending for the next retry.
+  const pending = empty.filter(p => p.extractMissing && (!store?.canFetch || store.canFetch(p.pageid)));
+  await Promise.all(pending.slice(0, max).map(async page => {
     let data;
     try { data = await fetchOne(page.pageid); } catch {}
     if (!data) return;

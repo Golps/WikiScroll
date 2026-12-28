@@ -244,35 +244,45 @@ const HOME_LINKS='</llms.txt>; rel="describedby"; type="text/markdown", </about/
 // Opening texts already read for guides without an introduction (extracts.js
 // completeLeadFallback): kept in this isolate and in the edge cache for a day,
 // so a retried travel page makes progress. All fetches and cache operations
-// share runtime.js's 48-operation ceiling. Read short lists by guide and
-// longer lists as one record, leaving room for ancestry and text retries.
+// share runtime.js's 48-operation ceiling. Allow 12 guide reads, 8 fetches
+// and 8 saves, plus a page read/write. That leaves 18 for the rest of Travel.
 const LEAD_LOOKUPS=12,leads=new Map();
 function leadStore(lang,ctx,work){
   const cache=work.cache,key=id=>new Request(`https://wikiscroll.com/__lead/v1/${lang}/${id}`);
-  let group,changed=false;
+  let group,checked,changed=false;
   const remember=(id,text)=>{if(leads.size>=4000)leads.delete(leads.keys().next().value);leads.set(lang+'|'+id,text);};
   return {
     async lookup(ids){
       const found=new Map(),rest=[];
       for(const id of ids){const k=lang+'|'+id;if(leads.has(k))found.set(id,leads.get(k));else rest.push(id);}
-      // Long pages can outgrow the lookup window plus eight new texts.
-      // Share their progress in one record, even when the retry reaches
-      // another isolate. Keep empty answers, but never cache a failed read.
       if(!rest.length)return found;
+      // A long page can outgrow the lookup window. Its snapshot is a shortcut:
+      // simultaneous isolates can replace it with different subsets, so keep
+      // each successful answer (including '') independently under its guide ID.
       if(cache&&ids.length>LEAD_LOOKUPS){
         group={key:key('page/'+[...ids].sort((a,b)=>a-b).join(',')),texts:found};
         try{
           const hit=await cache.match(group.key);
           if(hit)for(const [id,text] of await hit.json())if(rest.includes(id)&&typeof text==='string'){found.set(id,text);remember(id,text);}
         }catch{}
-        return found;
+        checked=rest.filter(id=>!found.has(id)).slice(0,LEAD_LOOKUPS);
       }
-      await Promise.all(rest.map(async id=>{try{const hit=await cache?.match(key(id));if(hit){const text=await hit.text();found.set(id,text);remember(id,text);}}catch{}}));
+      await Promise.all((checked??rest).map(async id=>{
+        try{
+          const hit=await cache?.match(key(id));
+          if(hit){
+            const text=await hit.text();
+            found.set(id,text);remember(id,text);
+            if(group)changed=true; // Advance the snapshot even on an all-hit window.
+          }
+        }catch{}
+      }));
       return found;
     },
+    canFetch(id){return !checked||checked.includes(id);},
     save(id,text){
       remember(id,text);
-      if(group){group.texts.set(id,text);changed=true;return;}
+      if(group){group.texts.set(id,text);changed=true;}
       if(cache)ctx.waitUntil(cache.put(key(id),new Response(text,{headers:{'Content-Type':'text/plain;charset=utf-8','Cache-Control':'public, max-age=86400'}})).catch(()=>{}));
     },
     flush(){if(changed)ctx.waitUntil(cache.put(group.key,Response.json([...group.texts],{headers:{'Cache-Control':'public, max-age=86400'}})).catch(()=>{}));},

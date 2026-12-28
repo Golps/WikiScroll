@@ -692,11 +692,11 @@ test('a travel answer stays within the Workers subrequest limit, and retries rea
     return {body,used:calls-before};
   },cache);
   const first=await run();
-  assert.ok(first.used<=50,`first answer used ${first.used} subrequests`);
+  assert.ok(first.used<=48,`first answer used ${first.used} subrequests`);
   assert.equal(reads.length,8,'at most 8 opening texts read per answer');
   assert.ok(first.body.retry!=null,'the rest is left for a retry');
   const second=await run();
-  assert.ok(second.used<=50,`retry used ${second.used} subrequests`);
+  assert.ok(second.used<=48,`retry used ${second.used} subrequests`);
   assert.equal(new Set(reads).size,reads.length,'a retry reads new guides, never the ones already read');
   assert.equal(reads.length,16);
   assert.ok(second.body.articles.length>first.body.articles.length,'each retry adds guides');
@@ -917,4 +917,73 @@ test('a long travel page keeps opening texts across retries on different Worker 
   assert.deepEqual(sizes,[7,15,23,29]);
   assert.equal(asked.length,30);
   assert.equal(new Set(asked).size,30);
+});
+
+test('overlapping travel retries keep both isolates’ successful openings after a late write',async()=>{
+  const {AsyncLocalStorage}=await import('node:async_hooks');
+  const current=new AsyncLocalStorage(),cache=edgeCache();
+  const reading=Promise.withResolvers(),writing=Promise.withResolvers(),release=Promise.withResolvers();
+  const guides=Array.from({length:30},(_,i)=>page(i+1,{extract:''}));
+  const edge={
+    match(key){current.getStore().operations++;return cache.match(key);},
+    async put(key,response){
+      const visit=current.getStore();visit.operations++;
+      // Hold the first writer until the other isolate has committed.
+      if(visit.late){writing.resolve();await release.promise;}
+      await cache.put(key,response);
+    },
+  };
+  await mocked(async url=>{
+    const visit=current.getStore(),p=new URL(url).searchParams;
+    visit.operations++;
+    if(p.get('generator')==='search'){
+      const order=visit.reverse?guides.toReversed():[...guides];
+      if(visit.reorder)order.splice(12,0,...order.splice(7,1));
+      return data(order.map((g,index)=>({...g,index})));
+    }
+    const id=Number(p.get('pageids'));
+    visit.asked.push(id);
+    // Both requests must pass lookup before either can save a lead.
+    // Let the reverse search start writing first but finish last.
+    if(visit.late)await reading.promise;
+    else if(visit.fail){reading.resolve();await writing.promise;}
+    if(id===visit.fail)return new Response(null,{status:502});
+    return data([id===1?page(id,{extract:'== List =='}):page(id)]);
+  },async()=>{
+    const run=options=>current.run({operations:0,asked:[],...options},async()=>{
+      const api=await freshWorker(),jobs=background(),visit=current.getStore();
+      const response=await api.fetch(new Request('https://wikiscroll.com/api/travel?style=city&lang=ja'),env,jobs);
+      await jobs.done();
+      assert.equal(response.status,200);
+      assert.ok(visit.operations<=48,visit.operations+' operations');
+      assert.ok(visit.asked.length<=8);
+      return {...visit,body:await response.json(),cache:response.headers.get('X-Cache')};
+    });
+    const slow=run({late:true,reverse:true,fail:28});
+    let fast;
+    try{fast=await run({fail:3});}finally{release.resolve();}
+    const late=await slow;
+    assert.equal(fast.body.retry,0);
+    assert.equal(late.body.retry,0);
+    assert.equal(fast.body.articles.length,6);
+    assert.equal(late.body.articles.length,7);
+    // A real empty lead (1) counts as progress. Only the two failures and
+    // the unattempted guides should need another full-text request.
+    const known=new Set([fast,late].flatMap(v=>v.asked.filter(id=>id!==v.fail)));
+    assert.equal(known.size,14);
+    let retry;
+    for(let i=0;i<4;i++){
+      // Put one success just beyond the first lookup window. It must wait
+      // for a cache check even if there is room for more upstream calls.
+      retry=await run({reverse:i%2===1,reorder:i===0});
+      assert.deepEqual(retry.asked.filter(id=>known.has(id)),[],'already resolved guides were fetched again');
+      for(const id of retry.asked)known.add(id);
+      if(retry.body.retry==null)break;
+      assert.equal(retry.body.retry,0);
+    }
+    assert.equal(known.size,30);
+    assert.equal(retry.body.retry,undefined);
+    assert.deepEqual(new Set(retry.body.articles.map(a=>a.id)),new Set(guides.slice(1).map(g=>'v'+g.pageid)));
+    assert.equal((await run()).cache,'HIT');
+  },edge);
 });

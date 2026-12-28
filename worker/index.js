@@ -156,14 +156,14 @@ function startBatch(key,lang,mode,depth,cache,ctx,work) {
       supply.hydrate(fresh,lang,mode);
       if(mode==='wiki')await completePageviews(fresh,ids=>upstream(apiURL(lang,mode,{prop:'pageviews',pvipdays:'14',pageids:ids})));
       const chosen=selectCandidates(fresh,lang,mode,depth);
-      // Maintenance tags are optional on ordinary cards: they run in the
-      // scheduler's low-priority lane and never hold back a card whose text
-      // and image are ready. The cached batch waits for them below.
-      const tags=mode==='wiki'&&HELP_LANGS.has(lang)?completeNeeds(lang,chosen,params=>upstream(apiURL(lang,mode,params),{optional:true})):null;
-      await Promise.all([
+      // Queue the required text and images before optional tags. The
+      // scheduler can prioritize queued work but cannot preempt active calls.
+      const content=Promise.all([
         mode==='how'?completeVoyageImages(chosen,upstream):null,
         completeExtracts(chosen,ids=>upstream(apiURL(lang,mode,extractParams(ids)))).then(()=>mode==='how'?completeLeadFallback(chosen,id=>upstream(apiURL(lang,mode,fullTextParams(id)))):null),
       ]);
+      const tags=mode==='wiki'&&HELP_LANGS.has(lang)?completeNeeds(lang,chosen,params=>upstream(apiURL(lang,mode,params),{optional:true})):null;
+      await content;
       // Only a sample that added pages publishes: a duplicate sample must not
       // answer before its sibling's views and introductions have arrived.
       supply.remember(fresh,lang,mode);

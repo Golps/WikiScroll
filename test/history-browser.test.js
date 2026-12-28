@@ -32,6 +32,27 @@ test('Chrome opens a saved Japanese article offline from History and keeps focus
   const excerpt=await run("document.getElementById('ambientExcerpt').textContent");
   assert.ok(excerpt.length>1 && excerpt.endsWith('…') && body.startsWith(excerpt.slice(0,-1)),excerpt);
   await run("document.getElementById('ambientClose').click()");
-  await eventually(()=>run("document.querySelector('#hp.open')?.contains(document.activeElement)"),Boolean,'Focus back in History');
+  const escape=async()=>{
+    const event={key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27};
+    for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{...event,type});
+  };
+  const checkDrawer=async(selector,label)=>{
+    await eventually(()=>run(`document.activeElement===document.querySelector('${selector}') && !!document.querySelector('#spBackdrop.open')`),Boolean,'Return to '+label);
+    await run('document.activeElement.click()');
+    await eventually(()=>run("document.activeElement.id==='ambientClose'"),Boolean,'Read from '+label);
+    await escape();
+    await eventually(()=>run(`document.activeElement===document.querySelector('${selector}') && !document.querySelector('#ambientOverlay.open') && !!document.querySelector('#spBackdrop.open')`),Boolean,'One Escape returns to '+label);
+    await escape();
+    await eventually(()=>run("document.activeElement.id==='feed' && !document.querySelector('#spBackdrop.open')"),Boolean,'Second Escape leaves '+label);
+  };
+  await checkDrawer('#hp.open .hi[data-key="ja:w42"]','History');
+  await send('Emulation.setDeviceMetricsOverride',{width:1230,height:820,deviceScaleFactor:1,mobile:false});
+  await run("document.getElementById('likesBtn').click()");
+  const read='#lp.open [data-read="ja:w42"]';
+  await eventually(()=>run(`!!document.querySelector('${read}')`),Boolean,'Saved row');
+  await run(`document.querySelector('${read}').click()`);
+  await eventually(()=>run("document.activeElement.id==='ambientClose'"),Boolean,'Read from Saved');
+  await run("document.getElementById('ambientClose').click()");
+  await checkDrawer(read,'Saved');
   assert.deepEqual(exceptions,[]);
 });

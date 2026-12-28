@@ -323,3 +323,66 @@ test('the storage failure explanation is translated in every supported non-Engli
   assert.equal(dictionaries.length, 14);
   for (const [lang, dictionary] of dictionaries) assert.ok(dictionary[error] && dictionary[error] !== error, lang);
 });
+
+function savedDrawer() {
+  const {run, context: c} = harness([]);
+  const list = c.document.getElementById('likedList'), timers = [], opened = [];
+  list.insertAdjacentHTML = (_, html) => { list.innerHTML += html; };
+  Object.defineProperty(list, 'childElementCount', {get: () => list.innerHTML ? 1 : 0});
+  c.document.getElementById('lp').classList = {contains: () => false};
+  c.IDB.delete = () => true;
+  c.liked.clear();
+  Object.assign(c, {
+    URL, navigator: {onLine: false}, esc: String, uiIcon: () => '', renderCollTabs() {}, renderCollectionShare() {},
+    requestAnimationFrame: fn => fn(), setTimeout: fn => timers.push(fn), openAmbient: ({article}) => opened.push(article),
+  });
+  run(section(app, 'function toggleLike(', 'function updateBadge('));
+  run(section(app, 'const drawerListRest =', '// ── COLLECTIONS'));
+  run(section(app, 'let likedListKey =', "document.getElementById('collTabs').addEventListener"));
+  return {c, list, timers, opened};
+}
+
+test('reopening Saved after replacing an imported copy shows and reads the current article offline', () => {
+  const {c, list, opened} = savedDrawer();
+  const spanish = {...article, lang: 'es'};
+  assert.equal(c.saveImportedCollection({name: 'Trip', items: [spanish]}), true);
+  const read = () => {
+    const [, value] = list.innerHTML.match(/data-read="([^"]+)"/);
+    list.listeners.click({target: {closest: () => ({dataset: {read: value}})}});
+  };
+  read();
+  assert.equal(opened.pop().url, 'https://es.wikipedia.org/?curid=12');
+  // The drawer is closed. The feed card has the same ID, title and image.
+  const feed = {...spanish, src: 'wiki', body: 'New introduction', url: 'https://es.wikipedia.org/wiki/Example'};
+  c.articles.push(feed);
+  assert.equal(c.toggleLike(feed.id), true);
+  assert.equal(c.toggleLike(feed.id), true);
+  c.renderLikedList(true);
+  read();
+  assert.equal(opened.pop(), c.liked.get('es:w12'));
+  assert.match(list.innerHTML, /New introduction/);
+  assert.ok(list.innerHTML.includes(feed.url), 'Share also has the current URL');
+  c.window.open = url => opened.push(url);
+  c.navigator.onLine = true;
+  read();
+  assert.equal(opened.pop(), feed.url);
+});
+
+test('Saved only formats rows as their batch is inserted and reuses unchanged rows', () => {
+  const {c, list, timers} = savedDrawer();
+  c.activeCollection = null;
+  let formatted = 0;
+  for (let i = 0; i < 21; i++) {
+    const id = 'w' + i;
+    c.liked.set(id, {...article, id, url: 'https://en.wikipedia.org/?curid=' + i, get body() { formatted++; return id; }});
+  }
+  c.renderLikedList(true);
+  assert.equal(formatted, 8);
+  timers.shift()();
+  assert.equal(formatted, 20);
+  timers.shift()();
+  assert.equal(formatted, 21);
+  assert.equal(list.innerHTML.match(/data-read=/g).length, 21);
+  c.renderLikedList(true);
+  assert.equal(formatted, 21, 'reopening an unchanged list builds nothing');
+});

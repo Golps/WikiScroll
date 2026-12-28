@@ -210,6 +210,17 @@ Article links (`?a=w123&lang=es`) follow the same rules. Readers get the normal 
 - **Memory over long sessions.** Removed cards give up their article data and their `ResizeObserver` subscriptions, so long reading sessions don't keep detached nodes around.
 - **Static Astro build.** Templates are compiled into `dist/`; browser scripts remain classic static files. Ordered CSS modules compile into one content-hashed stylesheet, whose generated URL is compiled into the service worker. `scripts/astro-offline.mjs` minifies the browser scripts in `dist/`, while `public/` keeps them readable. Browser-script cache-busting uses `?v=` query strings kept in sync with the service worker's `SHELL` list.
 
+### Comparing card library builds
+
+Every run of `node scripts/build-library.mjs` prints a phase table and one `LIBRARY_METRICS` JSON record. In GitHub Actions, open the **Card library** run and the job for the language you want. The job summary and **Build the library** log contain the record. Use the log from a successful build step, including a manual dry run. An already-live dump skips the builder and produces no sample.
+
+- Compare the same language and, when possible, the same dump. The first eight digits of `build` identify the dump. Forced builds also have a suffix. GitHub runs include the commit, Node version and initial table and Wikivoyage download time in `downloadSeconds`.
+- `elapsedMs` covers the Node process through the final checks. `phaseMs` splits out setup, page properties, category links, category tree and files, optional travel preparation, article processing and packing, and cleanup and image checks. Streamed Wikipedia downloads overlap processing. Initial downloads and publication are outside the builder timer.
+- `processingMs` includes articles, packing and checks to match the earlier interval from “Reading articles” through the image check. `pagesPerSecond` uses this interval. Check pages, cards and shards for changes in workload before attributing a difference to code.
+- `peakRssKiB` is peak resident memory of the Node builder, including native allocations. Divide by 1,048,576 for GiB. The downloader and decompressor run separately. `userCpuMs` and `systemCpuMs` measure CPU time, which can differ from elapsed time.
+
+`builderStatus` covers Node alone. An upstream download can fail even when Node exits successfully. Exclude failed steps from comparisons. If Node is killed before it can print its report, the workflow also checks for GNU time's process measurements. A canceled or lost runner may have no final report.
+
 ## Testing
 
 The suite runs with `pnpm test`: Astro first builds the pages, then Node runs the tests against the generated HTML and unchanged browser/Worker logic. Locked dependencies are required for the build; tests make no live network calls. Wikimedia, the edge cache, rate-limit bindings and timers are replaced with fakes.

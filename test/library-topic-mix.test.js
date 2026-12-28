@@ -20,7 +20,7 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
   const ctx={
     Math:math, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, requests, rendered, workers,
     curMode:mode, curLang:lang, curTopics:new Set(topics), travelFilters:{}, depthLevel:3,
-    fillGeneration:1, fillBudget:null, supplyTask:null, QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
+    fillGeneration:1, fillBudget:null, supplyTask:null, supplyControllers:new Set(), QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
     queue:q, articles:rendered, feedSeen:new Set(), refillAttempts:0,
     _viewedIds:new Set(),savedKey:a=>lang==='en'?a.id:lang+':'+a.id,
     workerCooldownUntil:0, apiCooldownUntil:0, pendingWorkerBatch:null,
@@ -212,7 +212,7 @@ test('same-build 404 does not re-read exhausted healthy shards indefinitely',asy
   }
   assert.equal(ids.length,200);
   assert.equal(new Set(ids).size,200);
-  for(const t of ['arts','history','food'])assert.equal(shardRequests(requests).filter(r=>r.url.includes('-'+t+'-')).length,2);
+  for(const t of ['arts','history','food'])assert.equal(shardRequests(requests).filter(r=>r.url.includes('-'+t+'-')).length,t==='arts'?2:1);
 });
 
 
@@ -331,4 +331,197 @@ test('one chosen help type still reads a single shard',async()=>{
   const {ctx,requests}=harness({lang:'en',topics:[],types:['sources'],sets:{'help-en-sources-3':2}});
   assert.equal((await ctx.draw(1)).length,100);
   assert.equal(shardRequests(requests).length,1);
+});
+
+test('a slow topic cannot block the first eligible card or cause it to appear twice',async()=>{
+  for(const slow of ['arts','food']){
+    let resume;
+    const waiting=new Promise(resolve=>resume=resolve);
+    const {ctx,rendered,queue}=harness({respond:async({key,placeholder})=>{
+      if(key.includes('-'+slow+'-'))await waiting;
+      const cards=placeholder();
+      cards[0].mature=true;
+      return cards;
+    }});
+    const filling=ctx.runFill();
+    await new Promise(resolve=>setImmediate(resolve));
+    const opening=rendered[0];
+    resume();await filling;
+    assert.ok(opening,'show a ready card before the last shard answers');
+    assert.ok(!opening.mature);
+    assert.equal(rendered[0],opening);
+    assert.equal([...rendered,...queue].filter(a=>a.id===opening.id).length,1);
+    assert.deepEqual(new Set(topicsOf(rendered.slice(0,3))),new Set(['arts','food','history']));
+  }
+});
+
+test('drained topic pools fall back to the Worker if every next shard fails',async()=>{
+  let outage=false;
+  const {ctx,requests,workers,queue}=harness({respond:({placeholder})=>outage?503:placeholder()});
+  await ctx.runFill();
+  queue.length=0;
+  outage=true;
+  let nextId=10000;
+  ctx.fetchWorkerBatch=async()=>{
+    workers.push(1);
+    return ['arts','history','food'].map(topic=>({id:'w'+nextId++,src:'wiki',topic,viaWorker:true}));
+  };
+  const before=shardRequests(requests).length;
+  await ctx.runFill();
+  assert.equal(shardRequests(requests).length-before,3,'one attempt per topic');
+  assert.ok(workers.length);
+  assert.ok(queue.some(a=>a.viaWorker),'serve the Worker after the last buffered cards');
+  queue.length=0;
+  await ctx.runFill();
+  assert.equal(shardRequests(requests).length-before,3,'pause the failing library for later refills');
+});
+
+test('empty and filtered shards leave the next healthy draw available without a pause',async()=>{
+  for(const kind of ['empty','filtered']){
+    const {ctx,requests,rendered,workers}=harness({respond:({url,placeholder})=>{
+      if(!url.endsWith('/0.json'))return placeholder();
+      return kind==='empty'?[]:placeholder().map(card=>({...card,mature:true}));
+    }});
+    await ctx.runFill();
+    assert.ok(shardRequests(requests).some(r=>r.url.endsWith('/1.json')));
+    assert.equal(workers.length,0);
+    assert.equal(rendered.length,16);
+    assert.ok(rendered.every(a=>!a.mature));
+  }
+});
+
+test('a failed group in a wide mix does not hide buffered cards from the other topics',async()=>{
+  const topics=['arts','history','food','science','people','sports'];
+  for(const failure of [503,404]){
+    let outage=false;
+    const {ctx,workers,queue}=harness({topics,respond:({key,placeholder})=>{
+      if(!topics.slice(0,3).includes(key.split('-')[2]))return placeholder();
+      return outage?failure:placeholder().slice(0,2);
+    }});
+    await ctx.runFill();
+    queue.length=0;
+    outage=true;
+    await ctx.runFill();
+    assert.deepEqual(new Set(topicsOf(queue)),new Set(topics.slice(3)));
+    assert.equal(workers.length,0);
+  }
+});
+
+test('a wide mix checks undrawn groups before pausing, with no repeated failed rotation',async()=>{
+  const all=['arts','history','food','science','people','sports','geo','tech','space','music','biology','architecture'];
+  for(const failure of [503,404]){
+    for(const width of [4,5,6,12]){
+      const topics=all.slice(0,width);
+      for(const healthy of [null,topics.at(-1)]){
+        const {ctx,workers,requests,rendered}=harness({topics,respond:({key,placeholder})=>
+          key.split('-')[2]===healthy?placeholder():failure});
+        await ctx.runFill();
+        if(healthy){
+          assert.ok(rendered.length>0);
+          assert.deepEqual(new Set(topicsOf(rendered)),new Set([healthy]));
+          assert.equal(workers.length,0);
+        }else{
+          assert.ok(workers.length);
+          await ctx.runFill();
+          assert.equal(shardRequests(requests).length,width*(failure===404?2:1));
+        }
+      }
+    }
+  }
+});
+
+test('an exhausted topic or Help selection with no readable cards still tries the Worker',async()=>{
+  for(const topics of [['arts'],['arts','history','food','science'],[]]){
+    for(const empty of [false,true]){
+      const types=topics.length===1?[]:['sources','images'];
+      const families=topics.length?topics.flatMap(topic=>types.length
+        ?types.map(t=>'topic-en-'+topic+'-help-'+t+'-3'):['topic-en-'+topic+'-3'])
+        :types.map(t=>'help-en-'+t+'-3');
+      const sets=Object.fromEntries(families.map(key=>[key,1]));
+      const {ctx,workers,rendered}=harness({lang:'en',topics,types,sets,respond:({key,placeholder})=>{
+        if(topics.length>1&&!key.includes('-science-'))return 404;
+        return empty?[]:placeholder().slice(0,2).map(a=>({...a,mature:1}));
+      }});
+      ctx.fetchWorkerBatch=async()=>{
+        workers.push(1);
+        return [{id:'w'+(10000+workers.length),src:'wiki',topic:topics[0],help:true,viaWorker:true}];
+      };
+      for(let i=0;i<3&&!rendered.length;i++)await ctx.runFill();
+      assert.ok(workers.length);
+      assert.ok(rendered.length&&rendered.every(a=>a.viaWorker));
+      assert.equal(runInNewContext('libraryExhausted',ctx),false);
+    }
+  }
+});
+
+test('a missing shard cannot discard another topic when refreshing or refetching fails',async()=>{
+  for(const failure of [404,503,null]){
+    let healthyReads=0,misses=0;
+    const topics=['arts','food'],sets={'topic-en-arts-help-sources-3':1,'topic-en-food-help-sources-3':1};
+    const {ctx,queue,rendered,workers}=harness({lang:'en',topics,types:['sources'],sets,respond:({key,placeholder})=>{
+      if(key.includes('-arts-')){misses++;return 404;}
+      return ++healthyReads===1?placeholder():503;
+    }});
+    const fetch=ctx.fetch;
+    ctx.fetch=(url,options)=>failure&&options.cache==='reload'?{ok:false,status:failure}:fetch(url,options);
+    await ctx.runFill();
+    const cards=[...rendered,...queue];
+    assert.equal(new Set(cards.map(a=>a.id)).size,100);
+    assert.equal(cards.length,100);
+    assert.ok(cards.every(a=>a.topic==='food'));
+    assert.equal(healthyReads,1);
+    assert.equal(misses,2);
+    assert.equal(workers.length,0);
+  }
+});
+
+test('a new manifest replaces earlier sibling results in a mixed draw',async()=>{
+  const {ctx}=harness({respond:({url,key,placeholder})=>{
+    if(!url.includes('/new/')&&key.includes('-arts-'))return 404;
+    return placeholder().map(a=>({...a,fresh:url.includes('/new/')}));
+  }});
+  const fetch=ctx.fetch;
+  ctx.fetch=(url,options)=>options.cache==='reload'
+    ?{ok:true,json:async()=>({v:1,build:'new',base:'new/',sets:{'topic-es-arts-3':1,'topic-es-history-3':1,'topic-es-food-3':1}})}
+    :fetch(url,options);
+  const cards=await ctx.draw(1);
+  assert.deepEqual(new Set(topicsOf(cards)),ctx.curTopics);
+  assert.ok(cards.every(a=>a.fresh));
+});
+
+test('a delayed retry cannot consume successful siblings after the feed changes',async()=>{
+  let start,resume,misses=0;
+  const pending=new Promise(resolve=>start=resolve),pause=new Promise(resolve=>resume=resolve);
+  const {ctx}=harness({respond:async({key,placeholder})=>{
+    if(key.includes('-arts-')){
+      if(!misses++)return 404;
+      start();await pause;
+    }
+    return placeholder();
+  }});
+  const old=ctx.draw(1);await pending;
+  ctx.fillGeneration++;ctx.curTopics=new Set(['history']);
+  resume();
+  assert.equal((await old).length,0);
+  assert.equal(runInNewContext('libraryFor().drawn.size',ctx),0);
+  assert.equal((await ctx.draw(ctx.fillGeneration)).length,100);
+});
+
+test('an unreachable refresh leaves later groups of a wide selection available',async()=>{
+  const topics=['arts','food','science','history','music','tech'];
+  const {ctx,rendered}=harness({topics,respond:({key,placeholder})=>{
+    if(key.includes('-arts-'))return 404;
+    return key.includes('-tech-')?placeholder():503;
+  }});
+  const fetch=ctx.fetch;let loaded=false;
+  ctx.fetch=(url,options)=>{
+    if(url.endsWith('current.json')){
+      if(loaded)return {ok:false,status:503};
+      loaded=true;
+    }
+    return fetch(url,options);
+  };
+  await ctx.runFill();
+  assert.ok(rendered.length>0);
+  assert.ok(rendered.every(a=>a.topic==='tech'));
 });

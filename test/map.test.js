@@ -72,27 +72,66 @@ test('a wheel event zooms by what the device meant, and never more than a level'
  assert.equal(by({deltaY:4.000244140625,wheelDeltaY:-12}),-.25,'a slow notch on a Mac is noticeable');
  assert.equal(by({ctrlKey:true,deltaY:900}),-1);
 });
-test('the map glides to its zoom around the pointer and quick presses add up',()=>{
+function zoomHarness(reduced=false){
  // One dimension of world is enough: pixels = place * 2^zoom.
  const P=(x,y=0)=>({x,y,subtract:o=>P(x-o.x,y-o.y),add:o=>P(x+o.x,y+o.y),divideBy:n=>P(x/n,y/n),multiplyBy:n=>P(x*n,y*n),equals:o=>x===o.x&&y===o.y});
  const frames=[],heard={},ends=[];let zoom=5,center=P(10,10),now=0;
  const map={getZoom:()=>zoom,getCenter:()=>center,getMinZoom:()=>1,getMaxZoom:()=>19,getSize:()=>P(800,600),dragging:{moving:()=>false},
+  setView([lat,lng],z){center=P(lat,lng);zoom=z;return map;},invalidateSize(){},
   project:(p,z)=>p.multiplyBy(2**z),unproject:(p,z)=>p.divideBy(2**z),_stop(){return map;},_moveStart(){},_moveEnd(){ends.push(zoom);},_move(c,z){center=c;zoom=z;},
   containerPointToLatLng:at=>center.multiplyBy(2**zoom).add(at).subtract(P(400,300)).divideBy(2**zoom),mouseEventToContainerPoint:ev=>P(ev.x,ev.y)};
- const c=vm.createContext({window:{},L:{},mapUserMoved:false,devicePixelRatio:2,requestAnimationFrame:f=>frames.push(f),cancelAnimationFrame(){frames.length=0;}});
+ const c=vm.createContext({window:{matchMedia:()=>({matches:reduced})},L:{},mapUserMoved:false,devicePixelRatio:2,requestAnimationFrame:f=>frames.push(f),cancelAnimationFrame(){frames.length=0;}});
  vm.runInContext(zoomSource,c);
  c.smoothMapZoom(map,{_setZoomTransform(){},_update(){}},{addEventListener:(type,f)=>{heard[type]=f;}});
- const settle=()=>{const seen=[zoom];while(frames.length){frames.shift()(now+=16);seen.push(zoom);}return seen;};
- const wheel=deltaY=>{let kept=0;heard.wheel({deltaMode:0,ctrlKey:true,deltaY,x:100,y:50,preventDefault(){kept++;},stopPropagation(){}});assert.equal(kept,1);};
- const at=P(100,50),place=map.containerPointToLatLng(at);
- for(let i=0;i<10;i++){wheel(-3);frames.shift()(now+=16);}
- const seen=settle(),held=map.containerPointToLatLng(at);
+ const nextFrame=()=>frames.shift()(now+=16);
+ const settle=()=>{const seen=[zoom];while(frames.length){nextFrame();seen.push(zoom);}return seen;};
+ const wheel=(deltaY,ctrlKey=true)=>{let kept=0;heard.wheel({deltaMode:0,ctrlKey,deltaY,x:100,y:50,preventDefault(){kept++;},stopPropagation(){}});assert.equal(kept,1);};
+ return {c,map,frames,heard,ends,nextFrame,settle,wheel,at:P(100,50)};
+}
+test('the map glides to its zoom around the pointer and quick presses add up',()=>{
+ const {map,frames,ends,nextFrame,settle,wheel,at}=zoomHarness();
+ const place=map.containerPointToLatLng(at);
+ for(let i=0;i<10;i++){wheel(-3);nextFrame();}
+ const seen=settle(),held=map.containerPointToLatLng(at),zoom=map.getZoom();
  assert.ok(Math.abs(zoom-(5+30/(100*Math.LN2)))<1e-9,'rests where the fingers stopped, at '+zoom);
  assert.ok(seen.every((z,i)=>!i||z>=seen[i-1]&&z-seen[i-1]<.1),'no jumps and no steps back');
  assert.ok(Math.hypot(held.x-place.x,held.y-place.y)*2**zoom<.001,'the place under the pointer stays');
- map.zoomIn();map.zoomIn();map.zoomIn();settle();assert.equal(zoom,8,'three presses, three whole levels');
- map.setZoom(zoom);assert.equal(frames.length,0,'the same zoom moves nothing');
- map.zoomOut();frames.shift()(now+=16);map._stop();settle();
- assert.ok(zoom<8&&zoom>7&&ends.at(-1)===zoom,'a drag stops the glide where it is');
- frames.length=0;map.zoomOut(30);settle();assert.equal(zoom,1);
+ map.zoomIn();map.zoomIn();map.zoomIn();settle();assert.equal(map.getZoom(),8,'three presses, three whole levels');
+ map.setZoom(map.getZoom());assert.equal(frames.length,0,'the same zoom moves nothing');
+ map.zoomOut();nextFrame();map._stop();settle();
+ assert.ok(map.getZoom()<8&&map.getZoom()>7&&ends.at(-1)===map.getZoom(),'a drag stops the glide where it is');
+ frames.length=0;map.zoomOut(30);settle();assert.equal(map.getZoom(),1);
+});
+test('opening timers stop centering the pin after a captured wheel zoom',async()=>{
+ const {c,map,wheel,settle,at}=zoomHarness();
+ const timers=new Map();
+ const el={classList:{add(){},remove(){},contains:()=>true},querySelector:()=>({})};
+ const marker={addTo(){return this;},bindPopup(){return this;},openPopup(){}};
+ Object.assign(c,{mapInstance:map,mapRequest:0,mapMarker:null,document:{getElementById:()=>el},
+  ensureMapLibrary:async()=>{},geocodePlace:async()=>({lat:10,lng:10}),showMap(){},
+  closeAllPanels(){},closeBurger(){},esc:x=>x,L:{divIcon(){},marker:()=>marker},
+  setTimeout:(fn,ms)=>ms===50?fn():timers.set(ms,fn)});
+ vm.runInContext(source.slice(source.indexOf('async function openMap('),source.indexOf('function closeMap(')),c);
+ await c.openMap({title:'Test',url:'https://example.org/'});
+ timers.get(100)();
+ map.setView([0,0],5);wheel(0);timers.get(350)();
+ assert.equal(map.getCenter().x,10,'an ignored wheel does not cancel initial centering');
+ // A wheel over the popup is consumed in capture and never bubbles to the canvas.
+ const place=map.containerPointToLatLng(at);
+ wheel(-30);settle();timers.get(700)();
+ assert.ok(map.getZoom()>5);
+ const drift=map.containerPointToLatLng(at).subtract(place);
+ assert.ok(Math.hypot(drift.x,drift.y)*2**map.getZoom()<.001,'the final opening timer leaves the pointer anchored');
+});
+test('reduced motion applies wheel and trackpad zoom in one frame',()=>{
+ const {map,wheel,heard,settle}=zoomHarness(true);
+ wheel(-180,false);
+ assert.deepEqual(settle(),[5,6]);
+ wheel(-100*Math.LN2);
+ assert.deepEqual(settle(),[6,7]);
+ heard.gesturestart();
+ heard.gesturechange({scale:2,x:100,y:50});
+ assert.deepEqual(settle(),[7,8]);
+ map.zoomOut();
+ assert.deepEqual(settle(),[8,7]);
 });

@@ -9,7 +9,7 @@ const languages=[
   {lang:'en',settings:'Settings',menu:'Menu',about:'About WikiScroll',heading:'Turn doomscrolling into discovery'},
 ];
 
-test('Chrome keeps offline languages through updates without starter shards', {skip:!chrome&&'Chrome not installed',timeout:90000}, async t=>{
+test('Chrome keeps offline languages and an available starter through updates', {skip:!chrome&&'Chrome not installed',timeout:90000}, async t=>{
   const worker=await readFile('dist/sw.js','utf8');
   const base=worker.match(/^const CACHE='(wikiscroll-atlas-v\d+-[a-f0-9]+)';/m)[1];
   const dictionaries=JSON.parse(worker.match(/^const DICTIONARIES=(\[.*\]);/m)[1].replaceAll("'",'"'))
@@ -17,7 +17,10 @@ test('Chrome keeps offline languages through updates without starter shards', {s
   assert.equal(dictionaries.length,2);
   // v197 was the first selective cache. Only the built worker implementation runs.
   let release='wikiscroll-atlas-v197-0123456789ab',stale=false,offline=false,starterRequests=0;
-  let pause,blocked=false;
+  let pause,blocked=false,serveStarter=false;
+  const index='/data/starter/index.json',shard='/data/starter/wiki-de-3-000.json';
+  const starter={id:'w71',src:'wiki',title:'Beispiel',body:'Eine kurze Einführung in dieses Thema.',url:'https://de.wikipedia.org/wiki/Beispiel'};
+  const kept=[];
   const requests=[];
   const {origin,run,send,events,exceptions}=await startBrowser(t,{intercept(req,res,path){
     // CDP's offline switch may only affect the page target. Deny the worker network access too.
@@ -28,6 +31,10 @@ test('Chrome keeps offline languages through updates without starter shards', {s
     }
     if(path.startsWith('/data/starter/')){
       starterRequests++;
+      if(serveStarter&&(path===index||path===shard)){
+        const data=path===index?{v:1,sets:{'wiki-de-3':1}}:[starter];
+        return res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(data));
+      }
       return res.writeHead(503).end();
     }
     // Change only the cache name. Keep the build's real shell, URLs and integrity checks.
@@ -42,7 +49,7 @@ test('Chrome keeps offline languages through updates without starter shards', {s
     assert.deepEqual(await evaluate('caches.keys()'),[name],'activation retires earlier caches');
     const urls=await keys(name);
     for(const path of ['/','/about/'])assert.ok(urls.includes(origin+path),name+' '+path);
-    assert.deepEqual(urls.filter(u=>u.includes('/data/starter/')),[]);
+    assert.deepEqual(urls.filter(u=>u.includes('/data/starter/')).sort(),kept);
     assert.deepEqual(urls.filter(u=>u.includes('/translations/')).sort(),dictionaries.map(path=>origin+path),name);
     if(name!==base)assert.deepEqual(requests.sort(),dictionaries,'each selected dictionary fetched once');
     requests.length=0;
@@ -96,6 +103,13 @@ test('Chrome keeps offline languages through updates without starter shards', {s
   await send('Page.navigate',{url:origin+'/about/?lang=en'});
   await eventually(()=>run('document.body?.classList.contains("about-page") && document.readyState==="complete"'),Boolean,'About loaded');
   await update(base+'-2');
+  // The device acquires one real starter through the worker. The server
+  // goes away again before the next two successful updates.
+  serveStarter=true;
+  await run("navigator.serviceWorker.controller.postMessage({type:'starter-sets',sets:['wiki-de-3']})");
+  await eventually(()=>keys(release),urls=>urls.includes(origin+shard),'Cached German starter');
+  serveStarter=false;
+  kept.push(origin+index,origin+shard);
   await update(base+'-3');
   await update(base+'-4',{fail:true});
   assert.ok(requests.some(path=>path.startsWith('/translations/he.js?')),'stale Hebrew was served');
@@ -133,7 +147,7 @@ test('Chrome keeps offline languages through updates without starter shards', {s
         const url=origin+path;
         for(const method of ['Page.navigate','Page.reload']){
           // A reload has the same URL and text. Never let the old document satisfy the wait.
-          await run('window.leaving=true');
+          await run("localStorage.removeItem('ws_feed_reserves');window.leaving=true");
           documentResponse=null;
           await send(method,method==='Page.navigate'?{url}:{});
           const label=width+' '+lang+' '+method+' '+url;
@@ -141,6 +155,10 @@ test('Chrome keeps offline languages through updates without starter shards', {s
             document.readyState==='complete' && !document.documentElement.classList.contains('i18n-pending') &&
             navigator.serviceWorker.controller?.state==='activated' && !navigator.onLine`),Boolean,label);
           assert.equal(documentResponse?.fromServiceWorker,true,label);
+          if(lang==='de'&&path==='/'){
+            await eventually(()=>run(`document.querySelector('#feed .card[data-id="w71"] .art-title')?.textContent`),
+              text=>text===starter.title,'Offline starter '+label);
+          }
           const ui=await run(`(${readUI})()`);
           assert.deepEqual(ui,{lang,rtl:lang==='he',direction:lang==='he'?'rtl':'ltr',width,visible:true,
             text:path==='/about/'?heading:mobile?menu:settings,label:path==='/about/'?about:lang},label);

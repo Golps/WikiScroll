@@ -101,8 +101,8 @@ jobs:
           node-version-file: .nvmrc
           # pnpm is installed in a later step.
           package-manager-cache: false
-      - name: Install parallel bzip2
-        run: sudo apt-get install -y -qq lbzip2
+      - name: Install parallel bzip2 and GNU time
+        run: sudo apt-get install -y -qq lbzip2 time
       - name: Find the newest complete dump
         id: dump
         run: |
@@ -168,7 +168,9 @@ jobs:
             get "$base/$file" "$RUNNER_TEMP/voyage-part.json.bz2"; lbzip2 -dc "$RUNNER_TEMP/voyage-part.json.bz2" >> "$RUNNER_TEMP/voyage.ndjson"; rm -f "$RUNNER_TEMP/voyage-part.json.bz2"
           done
           ls -la "$RUNNER_TEMP"/*.sql.gz "$RUNNER_TEMP/voyage.ndjson"
+          echo "LIBRARY_DOWNLOAD_SECONDS=$SECONDS" >> "$GITHUB_ENV"
       - name: Build the library
+        id: library
         if: steps.live.outputs.skip != 'true'
         run: |
           set -euo pipefail
@@ -198,10 +200,19 @@ jobs:
               if [ -n "$fetch" ]; then wait "$fetch"; fi
             done
           } \
-            | node --max-old-space-size=12288 scripts/build-library.mjs --lang "$LANG_CODE" --build "${{ steps.dump.outputs.build }}" \
+            | /usr/bin/time -q -o "$RUNNER_TEMP/library-time" -f 'Builder elapsed %e s, user %U s, system %S s, peak RSS %M KiB' \
+              node --max-old-space-size=12288 scripts/build-library.mjs --lang "$LANG_CODE" --build "${{ steps.dump.outputs.build }}" \
                 --page-props "$RUNNER_TEMP/page_props.sql.gz" --page "$RUNNER_TEMP/page.sql.gz" --categorylinks "$RUNNER_TEMP/categorylinks.sql.gz" "${linktarget[@]}" "${images[@]}" \
                 "${voyage[@]}" --out "$RUNNER_TEMP/library" --tmp "$RUNNER_TEMP" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Report a failed library pipeline
+        # GNU time can still report usage if Node was killed before its final summary.
+        if: failure() && steps.library.outcome == 'failure'
+        run: |
+          {
+            echo "Library pipeline failed for $LANG_CODE ${{ steps.dump.outputs.build }}. Exclude this run from comparisons."
+            if [ -s "$RUNNER_TEMP/library-time" ]; then cat "$RUNNER_TEMP/library-time"; fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload, then switch the site to the new build
         id: upload
         # Scheduled runs have no inputs. GitHub compares null and false as equal,

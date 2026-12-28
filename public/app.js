@@ -206,9 +206,10 @@ function loadPersistedState() {
   const wantLang = urlLang || settings.lang;
   if (wantLang && LANGS.some(l => l.c === wantLang)) curLang = wantLang;
   applyLangUI();
-  // As read, with defaults for anything not stored yet. The language is the
-  // stored one: a shared link's language is this visit's until a save.
-  settingsBase = {...settingsSnapshot(), lang: settings.lang};
+  // Defaults are unchanged preferences even before the first save. A shared
+  // link can override the stored language for this visit until the next save.
+  settingsBase = settingsSnapshot();
+  if (urlLang) settingsBase.lang = settings.lang;
   history = lsGet('ws_history') || [];
   // Popular and Known no longer use the daily chart; drop its old caches.
   try { Object.keys(localStorage).filter(k => k.startsWith('ws_topchart_')).forEach(k => localStorage.removeItem(k)); } catch {}
@@ -294,12 +295,14 @@ function saveTopics() {
   }
   if (lsSet('ws_topics', next)) topicsBase = mine;
 }
-function saveSettings() {
+// A deliberate selection can match this tab's display while another tab
+// has changed the stored value. Preserve other tabs' unrelated choices.
+function saveSettings(selectedKey) {
   const mine = settingsSnapshot();
   const stored = lsGet('ws_settings'), theirs = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
   const base = settingsBase || {}, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const next = {};
-  for (const key of Object.keys(mine)) next[key] = !same(mine[key], base[key]) || !Object.hasOwn(theirs, key) ? mine[key] : theirs[key];
+  for (const key of Object.keys(mine)) next[key] = key === selectedKey || !same(mine[key], base[key]) || !Object.hasOwn(theirs, key) ? mine[key] : theirs[key];
   if (lsSet('ws_settings', next)) settingsBase = mine;
 }
 function settingsSnapshot() {
@@ -484,11 +487,11 @@ function loadStats(mode = curMode) {
   }
   return s;
 }
-function bumpStat(mode = curMode) {
+function bumpStat(mode = curMode, count = 1) {
   const s=loadStats(mode);
-  s.count++;lsSet('ws_stats_'+mode,{date:s.date,count:s.count});
+  s.count+=count;lsSet('ws_stats_'+mode,{date:s.date,count:s.count});
   const today=todayKey(),wk=lsGet('ws_weekly_'+mode)||{};
-  wk[today]=(wk[today]||0)+1;
+  wk[today]=(wk[today]||0)+count;
   const cutoff=new Date();cutoff.setDate(cutoff.getDate()-14);
   for(const key of Object.keys(wk))if(key<todayKey(cutoff))delete wk[key];
   lsSet('ws_weekly_'+mode,wk);syncActivityDisplay();
@@ -533,13 +536,12 @@ function applyTheme() {
 }
 
 // ── HISTORY TRACKING ──────────────────────────────────────────────────────
-function trackHistory(a) {
+function trackHistory(...views) {
   refreshSavedState(['ws_history']);
-  // Remove duplicate if exists
-  const key = savedKey(a);
-  history = history.filter(h => savedKey(h) !== key);
-  history.unshift({ id:wireId(a.id), src:a.src, title:a.title, body:a.body?.slice(0,150)||'', url:a.url, img:a.img||'', time:Date.now() });
-  if (history.length > 50) history.length = 50;
+  // The pending map already holds one card per edition and page.
+  const keys = new Set(views.map(savedKey));
+  const recent = views.reverse().map(a => ({id:wireId(a.id), src:a.src, title:a.title, body:a.body?.slice(0,150)||'', url:a.url, img:a.img||'', time:Date.now()}));
+  history = recent.concat(history.filter(h => !keys.has(savedKey(h)))).slice(0, 50);
   saveHistory();
 }
 function renderHistory(opening = false) {
@@ -574,14 +576,16 @@ function renderHistory(opening = false) {
 // Building every card before the slide starts made Saved and History taps
 // feel slow on phones.
 const drawerListRest = new WeakMap();
-function fillDrawerList(c, head, rows, tail, opening) {
+function fillDrawerList(c, head, rows, tail, opening, renderRow = row => row) {
   clearTimeout(drawerListRest.get(c));
+  // Delay formatting Saved rows as well as inserting their HTML.
+  const batch = (from, to) => rows.slice(from, to).map(renderRow).join('');
   const first = opening ? 8 : rows.length;
-  c.innerHTML = head + rows.slice(0, first).join('') + (first < rows.length ? '' : tail);
+  c.innerHTML = head + batch(0, first) + (first < rows.length ? '' : tail);
   // The rest goes in small batches so a long library never blocks a frame.
   const more = (from, wait) => drawerListRest.set(c, setTimeout(() => {
     const to = from + 12;
-    c.insertAdjacentHTML('beforeend', rows.slice(from, to).join('') + (to < rows.length ? '' : tail));
+    c.insertAdjacentHTML('beforeend', batch(from, to) + (to < rows.length ? '' : tail));
     if (to < rows.length) more(to, 0);
   }, wait));
   if (first < rows.length) more(first, 400);
@@ -914,7 +918,7 @@ function persistFeedReserve() {
   clearTimeout(reserveTimer);
   const key=feedContextKey(),gen=fillGeneration;
   const store=()=>{
-    if(gen!==fillGeneration)return;
+    if(gen!==fillGeneration||gen===pausedFeedGeneration)return;
     // Writing it takes a moment. Never under a moving finger or article.
     if(feedGliding||feedMotionLocked){reserveTimer=setTimeout(store,300);return;}
     const feed=document.getElementById('feed');
@@ -922,22 +926,25 @@ function persistFeedReserve() {
     const nodes=Array.from(feed.querySelectorAll('.card[data-id]'));
     const start=Math.max(0,nodes.indexOf(current));
     const ids=new Set(nodes.slice(start).map(c=>c.dataset.id));
-    // A shared opening can belong to another edition or filter. It must
-    // neither enter the reserve nor evict it while the feed is empty.
+    // Shared openings and outage stand-ins may belong to another filter.
+    // Keep the last usable reserve until this feed has cards to replace it,
+    // including while the Worker is asking us to retry a pending batch.
     const remaining=[...articles.filter(a=>ids.has(a.id)),...queue].filter(a=>!a.outage&&!a.sharedOpening).slice(0,160);
-    if(!remaining.length&&(pendingDeepGeneration===gen||articles.some(a=>a.sharedOpening)))return;
+    if(!remaining.length)return;
     const stored=lsGet('ws_feed_reserves')||{};
-    // An empty context must not evict another context's reserve.
-    if(!remaining.length){if(stored[key]){delete stored[key];lsSet('ws_feed_reserves',stored);}return;}
     stored[key]={at:Date.now(),items:remaining};
     const kept=Object.fromEntries(Object.entries(stored).sort((a,b)=>b[1].at-a[1].at).slice(0,4));
     lsSet('ws_feed_reserves',kept);
   };
   reserveTimer=setTimeout(store,200);
 }
+// Older copies could write a reserve while a source change was pending.
+function reserveMatchesFeed(a) {
+  return validReserveArticle(a)&&a.src===curMode&&(curMode!=='wiki'||!curTopics.size||curTopics.has(a.topic));
+}
 function restoreFeedReserve() {
   const saved=lsGet('ws_feed_reserves')?.[feedContextKey()];
-  return saved && Date.now()-saved.at<7*864e5 && Array.isArray(saved.items) ? saved.items.filter(validReserveArticle) : [];
+  return saved && Date.now()-saved.at<7*864e5 && Array.isArray(saved.items) ? saved.items.filter(reserveMatchesFeed) : [];
 }
 // Only in an outage (see startStartupFallback): real cards this device saved
 // for the same source and language under another depth or filter.
@@ -949,7 +956,7 @@ function restoreOutageReserve() {
   for(const [key,saved] of Object.entries(stored)){
     const [version,mode,lang]=key.split('|');
     if(key===current||version!=='topics-v5'||mode!==curMode||lang!==curLang||!(Date.now()-saved?.at<7*864e5)||!Array.isArray(saved.items))continue;
-    for(const a of saved.items)if(validReserveArticle(a)&&(curMode!=='wiki'||!curTopics.size||curTopics.has(a.topic)))items.push(a);
+    for(const a of saved.items)if(reserveMatchesFeed(a))items.push(a);
   }
   return items;
 }
@@ -976,6 +983,9 @@ function canQueue(a) {
 const WORKER_MIX_LEAD=2,WORKER_MIX_DRY_MS=60000;
 const workerMix={gen:-1,pools:new Map()};
 let lastWorkerTopic='';
+// While a Help or source change waits for its reset, the visible cards
+// still belong to the old selection. Pause refills and reserve writes.
+let pausedFeedGeneration = -1;
 function mixingWorkerTopics(){return curMode==='wiki'&&curTopics.size>1;}
 function workerMixPools(gen=fillGeneration){
   if(workerMix.gen!==gen){workerMix.gen=gen;workerMix.pools.clear();}
@@ -994,22 +1004,30 @@ function nextWorkerTopic(subjects,slot){
   for(let i=1;i<subjects.length;i++){const topic=subjects[(slot+i)%subjects.length];if(rank(topic)<rank(best))best=topic;}
   return best;
 }
-function dealWorkerTopics(gen){
+function dealWorkerTopics(gen,drain){
   if(gen!==fillGeneration)return 0;
   const pools=[...workerMixPools(gen).values()],now=Date.now();
   const live=pools.filter(pool=>pool.dryUntil<=now);
-  const floor=live.length?Math.min(...live.map(workerMixLevel)):Infinity;
+  // During a pause only the cache can answer. At the end of each scan
+  // round, serve what we have even if some topics have no cached cards.
+  const floor=live.length&&!drain?Math.min(...live.map(workerMixLevel)):Infinity;
   let added=0;
   for(let dealing=true;dealing;){
     dealing=false;
     for(const pool of pools)if(pool.cards.length&&pool.dealt<floor+WORKER_MIX_LEAD){queue.push(pool.cards.shift());pool.dealt++;added++;dealing=true;}
   }
+  // A dry topic skips these turns. On recovery it rejoins the current
+  // rotation instead of repaying a minute of missed turns in a single run.
+  if(drain){
+    const turn=Math.max(...pools.map(p=>p.dealt));
+    for(const pool of pools)pool.dealt=turn;
+  }else if(live.length)for(const pool of pools)if(pool.dryUntil>now)pool.dealt=Math.max(pool.dealt,floor);
   if(added){refillAttempts=0;preloadQueueImages();persistFeedReserve();}
   return added;
 }
 // Worker cards for the feed. asked names the topic of a request that was
 // actually sent, so an empty answer marks that topic as dry.
-function acceptWorkerSupply(batch,gen,asked=''){
+function acceptWorkerSupply(batch,gen,asked='',drain=false){
   if(gen!==fillGeneration)return 0;
   if(!mixingWorkerTopics())return acceptSupply(batch,gen);
   const pools=workerMixPools(gen),askedPool=pools.get(asked),before=askedPool?.cards.length;
@@ -1021,7 +1039,7 @@ function acceptWorkerSupply(batch,gen,asked=''){
   // Duplicates and filtered results cannot advance the mix. Let the other
   // topics keep serving cards until this one has something new to offer.
   if(askedPool)askedPool.dryUntil=askedPool.cards.length>before?0:Date.now()+WORKER_MIX_DRY_MS;
-  return dealWorkerTopics(gen);
+  return dealWorkerTopics(gen,drain);
 }
 // The starter pool (scripts/build-starter.mjs) is grouped by source, language
 // and depth and split into shards; each visit draws one random shard of its set.
@@ -1072,7 +1090,7 @@ function loadStarterLibrary(gen,outage=false) {
 const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
-const libraries=new Map(),libraryDraw={gen:-1,draws:0,topicCursor:0,topicVisits:0,topicPools:new Map(),manifest:null,spentTopics:new Set(),spentWaiting:new Set()};
+const libraries=new Map(),libraryDraw={gen:-1,offered:false,topicCursor:0,topicVisits:0,failedGroups:0,topicPools:new Map(),manifest:null,spentTopics:new Set(),spentWaiting:new Set()};
 // A filter change discards the queue, including cards fetched but never seen.
 // Keep up to two full 12-topic draws in memory across all languages. A build
 // change or Start over replaces the drawn sets, invalidating those entries.
@@ -1084,11 +1102,15 @@ function libraryFor(lang=libraryLang()){
   if(!entry)libraries.set(lang,entry={lang,manifest:null,loadedAt:0,task:null,failedUntil:0,drawn:new Map()});
   return entry;
 }
-async function libraryJSON(url,ms,cache='default'){
+async function libraryJSON(url,ms,cache='default',controllers){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
+  controllers?.add(controller);
   try {const response=await fetch(url,{signal:controller.signal,mode:'cors',credentials:'omit',cache});return response.ok?await response.json():{missing:response.status===404};}
-  catch {return null;} finally {clearTimeout(timer);}
+  catch {return null;} finally {clearTimeout(timer);controllers?.delete(controller);}
 }
+// A new feed may reuse a pending manifest. Shards and place indexes belong
+// to the draw that asked for them and can be cancelled when it goes away.
+function libraryFile(url){return libraryJSON(url,6000,'default',supplyControllers);}
 function libraryManifest(library,refresh=false){
   if(!refresh&&library.manifest&&Date.now()-library.loadedAt<30*6e4)return Promise.resolve(library.manifest);
   // lang.js asks for the reader's manifest while the page loads; use that answer once.
@@ -1097,7 +1119,7 @@ function libraryManifest(library,refresh=false){
   library.task??=(early?Promise.race([early,new Promise(resolve=>setTimeout(resolve,4000,null))]):libraryJSON(`${LIBRARY_ROOT}${library.lang}/current.json`,4000,refresh?'reload':'default')).then(data=>{
     library.task=null;
     // A language whose first library isn't up yet is left to the Worker for a while.
-    if(data?.missing)library.failedUntil=Date.now()+30*6e4;
+    if(data?.missing&&(!refresh||!library.manifest))library.failedUntil=Date.now()+30*6e4;
     if(data?.v!==1||!data.sets||typeof data.base!=='string')return null;
     if(library.manifest?.build!==data.build)library.drawn.clear();
     library.manifest=data;library.loadedAt=Date.now();return data;
@@ -1158,7 +1180,7 @@ function announceSpentTopics(){
 }
 // Returns cards, [] when this setting has no undrawn shard left, or null when
 // the library can't serve and the Worker should.
-async function fetchLibraryBatch(gen,retried=false){
+async function fetchLibraryBatch(gen,retried=false,onOpening){
   const groups=libraryFamilyGroups();
   if(!groups)return null;
   const library=libraryFor();
@@ -1171,11 +1193,11 @@ async function fetchLibraryBatch(gen,retried=false){
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
   const newFeed=libraryDraw.gen!==gen;
   if(newFeed){
-    Object.assign(libraryDraw,{gen,draws:0,topicCursor:0,topicVisits:0,manifest:null});
+    Object.assign(libraryDraw,{gen,offered:false,topicCursor:0,topicVisits:0,failedGroups:0,manifest:null});
     libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
   }
   if(libraryDraw.manifest!==manifest.build){
-    libraryDraw.manifest=manifest.build;
+    libraryDraw.manifest=manifest.build;libraryDraw.failedGroups=0;
     libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
   }
   const depths=curMode==='how'?[3]:[1,2,3,4,5].sort((a,b)=>Math.abs(a-depthLevel)-Math.abs(b-depthLevel)||b-a);
@@ -1194,7 +1216,10 @@ async function fetchLibraryBatch(gen,retried=false){
     const drawn=library.drawn.get(set)||new Set();
     drawn.add(shard);library.drawn.set(set,drawn);
     if(!Array.isArray(cards))return;
-    libraryDraw.draws++;
+    // An empty or fully filtered selection has no last card to attach an
+    // end notice to. Leave it to the Worker if every shard was like this.
+    libraryDraw.offered ||= curMode!=='wiki'||(!curTopics.size&&!helpOnly())
+      ||cards.some(a=>a?.src==='wiki'&&canQueue(a));
     if(curMode!=='wiki')return;
     const i=recentWikiShards.findIndex(e=>e.drawn===drawn&&e.shard===shard);
     if(i>=0)recentWikiShards.splice(i,1);
@@ -1214,7 +1239,7 @@ async function fetchLibraryBatch(gen,retried=false){
     }
     return null;
   };
-  const fetchShard=([set,shard,unread])=>unread||libraryJSON(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`,6000);
+  const fetchShard=([set,shard,unread])=>unread||libraryFile(`${LIBRARY_ROOT}${library.lang}/${manifest.base}${set}/${shard}.json`);
   // A previous feed may have prefetched a topic's last shard without showing
   // its cards. Reopen just the spent groups once when a new feed starts.
   if(newFeed)for(const group of groups){
@@ -1224,9 +1249,9 @@ async function fetchLibraryBatch(gen,retried=false){
       for(const set of sets)library.drawn.delete(set);
     }
   }
-  const end=()=>{if(libraryDraw.draws)libraryExhausted=true;return libraryDraw.draws?[]:null;};
+  const end=()=>{if(!libraryDraw.offered)return null;libraryExhausted=true;return [];};
   const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
-  const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true):[];
+  const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true,onOpening):[];
   if(groups.length===1){
     const choice=pick(families,false);
     if(!choice)return end();
@@ -1242,10 +1267,10 @@ async function fetchLibraryBatch(gen,retried=false){
 
   // Rotate through the selected topics in groups of at most three. Keep only
   // one shard per topic in memory, and do not mark a stale request as consumed.
-  const buffers=libraryDraw.topicPools,spent=[];
+  const buffers=libraryDraw.topicPools,spent=[],remaining=groups.length-libraryDraw.failedGroups;
   const choose=()=>{
     const next=[];
-    for(let i=0;i<groups.length&&next.length<3;i++){
+    for(let i=0;i<remaining&&next.length<3;i++){
       const index=(libraryDraw.topicCursor+i)%groups.length;
       const pool=buffers.get(index);
       const choice=pool?.length?null:pick(groups[index],false);
@@ -1255,12 +1280,40 @@ async function fetchLibraryBatch(gen,retried=false){
     return next;
   };
   const plans=choose();
-  if(!plans.length)return end();
+  if(!plans.length){
+    if(!libraryDraw.failedGroups)return end();
+    libraryDraw.failedGroups=0;return unavailable();
+  }
   noteSpentTopics(spent);
+  let failed=0;
   if(plans.some(plan=>plan.choice)){
-    const results=await Promise.all(plans.map(({choice})=>choice?fetchShard(choice):null));
+    const read=async plan=>{
+      if(!plan.choice)return null;
+      const cards=await fetchShard(plan.choice);
+      if(gen===fillGeneration&&Array.isArray(cards)){
+        plan.pool=shuffled(cards.filter(a=>a?.src==='wiki'));
+        // Show one eligible card while slower topics load. Keep its place
+        // in the mix so feedSeen skips it without giving its topic two turns.
+        if(onOpening&&!articles.length&&!queue.length){
+          const first=plan.pool.find(canQueue);
+          if(first){libraryDraw.offered=true;onOpening(first);}
+        }
+      }
+      return cards;
+    };
+    const results=await Promise.all(plans.map(read));
     if(gen!==fillGeneration)return [];
-    if(!retried&&results.some(cards=>cards?.missing))return renew();
+    if(!retried&&results.some(cards=>cards?.missing)){
+      // A missing file may signal a new build. If the build is unchanged
+      // or refresh fails, keep the healthy siblings and retry only the miss.
+      const refreshed=await libraryManifest(library,true);
+      if(gen!==fillGeneration)return [];
+      if(refreshed&&(manifest.build!==refreshed.build||manifest.base!==refreshed.base))return fetchLibraryBatch(gen,true,onOpening);
+      await Promise.all(results.map(async(cards,i)=>{
+        if(cards?.missing)results[i]=await read(plans[i]);
+      }));
+      if(gen!==fillGeneration)return [];
+    }
     for(let i=0;i<plans.length;i++){
       const cards=results[i],plan=plans[i];
       // A second 404 from the refreshed immutable build is not retryable.
@@ -1268,11 +1321,16 @@ async function fetchLibraryBatch(gen,retried=false){
       if(!Array.isArray(cards)&&!cards?.missing)continue;
       record(plan.choice,cards);
       if(!Array.isArray(cards))continue;
-      plan.pool=shuffled(cards.filter(a=>a?.src==='wiki'));
       buffers.set(plan.index,plan.pool);
     }
-    if(!plans.some(p=>p.pool))return unavailable();
+    // Only pause after a full rotation fails. Other topics may still
+    // have buffered cards or undrawn shards worth trying.
+    if(!results.some(Array.isArray)&&!plans.some(p=>p.pool?.length)){
+      failed=libraryDraw.failedGroups+plans.length+spent.length;
+    }
   }
+  libraryDraw.failedGroups=failed%groups.length;
+  if(failed===groups.length)return unavailable();
   const opening=libraryDraw.topicVisits<groups.length;
   libraryDraw.topicVisits+=plans.length;
   libraryDraw.topicCursor=(plans.at(-1).index+1)%groups.length;
@@ -1354,7 +1412,7 @@ async function fetchLibraryTravel(gen,retried=false){
     let rows=null;
     if(places.length){
       if(!(manifest.places>0))return null;
-      const files=await Promise.all(places.map(place=>libraryJSON(`${LIBRARY_ROOT}${lang}/${manifest.base}places/${placeHash(place,manifest.places)}.json`,6000)));
+      const files=await Promise.all(places.map(place=>libraryFile(`${LIBRARY_ROOT}${lang}/${manifest.base}places/${placeHash(place,manifest.places)}.json`)));
       if(gen!==fillGeneration)return [];
       if(!retried&&files.some(file=>file?.missing))return await libraryRenewed(library,gen)?fetchLibraryTravel(gen,true):[];
       // A failed index download would turn into a short, finished result:
@@ -1386,7 +1444,6 @@ async function fetchLibraryTravel(gen,retried=false){
     for(const row of rows){
       if(row.offset===null||row.pos<row.cards.length||Date.now()<row.retryAt)continue;
       if((newSearch&&!style)||Date.now()<workerCooldownUntil||fillBudget?.remaining===0)break;
-      if(fillBudget)fillBudget.remaining--;
       const {data,invalid}=await travelPage(gen,lang,row.place,style,row.offset);
       if(gen!==fillGeneration||libraryTravel.key!==key)return [];
       if(invalid){travelInvalid=true;travelExhausted=true;return [];}
@@ -1431,7 +1488,7 @@ async function fetchLibraryTravel(gen,retried=false){
   for(let tries=0;tries<3;tries++){
     const shard=libraryShard(library,set,count,false);
     if(shard<0){travelExhausted=true;return [];}
-    const cards=await libraryJSON(`${LIBRARY_ROOT}${lang}/${manifest.base}${set}/${shard}.json`,6000);
+    const cards=await libraryFile(`${LIBRARY_ROOT}${lang}/${manifest.base}${set}/${shard}.json`);
     if(gen!==fillGeneration)return [];
     if(!Array.isArray(cards)){
       if(cards?.missing&&!retried)return await libraryRenewed(library,gen)?fetchLibraryTravel(gen,true):[];
@@ -1468,7 +1525,7 @@ function startStartupFallback(gen,outage=false) {
     try {
       // An offline reserve can follow a shared opening. The pending link
       // gate still holds these cards until the link resolves or is dismissed.
-      const needsFeed=()=>gen===fillGeneration&&!articles.some(a=>!a.sharedOpening);
+      const needsFeed=()=>gen===fillGeneration&&gen!==pausedFeedGeneration&&!articles.some(a=>!a.sharedOpening);
       if(!needsFeed())return;
       // Preferences may have changed since this reserve was written.
       let backup=restoreFeedReserve().filter(canQueue),standIn=false;
@@ -1588,7 +1645,12 @@ async function fetchCachedSupply(pending,gen){
  if((pending.cachedScan||0)>=8)return [];
  const params=new URLSearchParams(pending.params);params.delete('draw');params.delete('resume');params.set('cached','1');
  const scan=pending.cachedScan||0;pending.cachedScan=scan+1;
- params.set('batch',String((Number(params.get('batch'))+scan*8)%64));
+ // Share the same eight cache windows across the selected topics. Keep
+ // the original pending request intact for its live retry after the pause.
+ const topics=curTopics.size>1&&curTopics.has(params.get('topic'))?[...curTopics]:[];
+ if(topics.length)params.set('topic',topics[(topics.indexOf(params.get('topic'))+scan)%topics.length]);
+ const windowIndex=topics.length?Math.floor(scan/topics.length):scan;
+ params.set('batch',String((Number(params.get('batch'))+windowIndex*8)%64));
  const controller=new AbortController();supplyControllers.add(controller);const timer=setTimeout(()=>controller.abort(),3000);
  try{
   const response=await fetch((params.has('topic')?'/api/topics?':'/api/articles?')+params,{signal:controller.signal,cache:'no-store'});
@@ -1600,31 +1662,33 @@ async function fetchCachedSupply(pending,gen){
 // Recover unfinished random batches without blocking the next fresh refill.
 // Two background lanes at most; source resets abort every associated request.
 function collectLateSupply(pending,gen) {
+  const active=()=>gen===fillGeneration&&pending.context===feedContextKey();
   const token={gen};lateSupplyTasks.add(token);
   const params=new URLSearchParams(pending.params);if(!params.has('topic'))params.set('resume','1');
   (async()=>{
-    for(let attempt=0;attempt<5&&gen===fillGeneration;attempt++){
+    for(let attempt=0;attempt<5&&active();attempt++){
       if(Date.now()<workerCooldownUntil)return;
       const controller=new AbortController();supplyControllers.add(controller);
       const timer=setTimeout(()=>controller.abort(),params.has('topic')?10000:7500);
       try{
         const response=await fetch((params.has('topic')?'/api/topics?':'/api/articles?')+params,{signal:controller.signal,cache:'no-store'});
-        if(gen!==fillGeneration)return;
+        if(!active())return;
         if(!response.ok){
           if(response.status===429||response.status===503)await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')));
           return;
         }
         const data=await response.json();
-        if(gen!==fillGeneration)return;
+        if(!active())return;
         acceptWorkerSupply(data.articles,gen);ensureFeedAhead();
         if(data.partial&&['upstream_rate_limited','work_rate_limited'].includes(data.code)){await noteWorkerCooldown(response,gen,workerSourceKey(params.get('mode'),params.get('lang')),data);return;}
         if(!data.partial)return;
       }catch{return;}finally{clearTimeout(timer);supplyControllers.delete(controller);}
     }
-  })().finally(()=>{lateSupplyTasks.delete(token);if(gen===fillGeneration&&queue.length<QUEUE_MIN)scheduleRefill();});
+  })().finally(()=>{lateSupplyTasks.delete(token);if(active()&&queue.length<QUEUE_MIN)scheduleRefill();});
 }
 function fillQueue() {
-  const gen=fillGeneration;
+  const gen=fillGeneration,active=()=>gen===fillGeneration&&gen!==pausedFeedGeneration;
+  if(!active())return Promise.resolve();
   if(supplyTask?.gen===gen)return supplyTask.promise;
   if(queue.length>=QUEUE_TARGET)return Promise.resolve();
   const task={gen,promise:null};supplyTask=task;
@@ -1633,12 +1697,13 @@ function fillQueue() {
     const topical=curMode==='wiki'&&(curTopics.size>0||helpOnly());
     const useWorker=curMode==='wiki'||!travelFilters.place&&!travelFilters.style;
     const direct=curMode==='wiki'?fetchWikiRandom:fetchVoyage;
+    const onOpening=card=>{if(active()&&acceptSupply([card],gen,false))ensureFeedAhead();};
     let requests=0;
     try {
-      while(gen===fillGeneration&&queue.length<QUEUE_TARGET&&requests++<5){
+      while(active()&&queue.length<QUEUE_TARGET&&requests++<5){
         let added=0;
-        const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen):null;
-        if(gen!==fillGeneration)return;
+        const shelf=libraryExhausted?[]:libraryFamilies()&&Date.now()>=libraryFor().failedUntil?await fetchLibraryBatch(gen,false,onOpening):null;
+        if(!active())return;
         if(shelf){
           // A draw across several topics or Help types arrives already interleaved.
           added=acceptSupply(shelf,gen,!(libraryFamilyGroups()?.length>1));ensureFeedAhead();
@@ -1646,17 +1711,24 @@ function fillQueue() {
           continue;
         }
         if(useWorker){
+          const cached=mixingWorkerTopics()&&articles.length&&Date.now()<workerCooldownUntil&&pendingWorkerBatch?.cacheRecovery?pendingWorkerBatch:null;
           const batch=await fetchWorkerBatch(gen);
-          added=acceptWorkerSupply(batch,gen,lastWorkerTopic);
+          if(!active())return;
+          const drain=cached&&(!cached.cacheRecovery||cached.cachedScan>=8||cached.cachedScan%curTopics.size===0);
+          added=acceptWorkerSupply(batch,gen,lastWorkerTopic,drain);
           // Mixed topics: cards can wait for a topic not asked yet, so ask it next.
-          if(!added&&lastWorkerTopic&&mixingWorkerTopics())continue;
+          if(!added&&mixingWorkerTopics()&&(lastWorkerTopic||cached?.cacheRecovery&&cached.cachedScan<8))continue;
         }
-        if(gen!==fillGeneration)return;
+        if(!active())return;
         // Filtered travel can still use indexed guides during a cooldown.
         // travelPage checks the Worker's deadline before any live request.
         const ownServer=curMode==='how'&&!useWorker;
-        if(!added&&!topical&&!pendingWorkerBatch&&(ownServer||budget.remaining>0&&Date.now()>=workerCooldownUntil&&Date.now()>=apiCooldownUntil))added=acceptSupply(await direct(),gen,!topical&&!(ownServer&&travelFilters.place));
-        if(gen!==fillGeneration)return;
+        if(!added&&!topical&&!pendingWorkerBatch&&(ownServer||budget.remaining>0&&Date.now()>=workerCooldownUntil&&Date.now()>=apiCooldownUntil)){
+          const cards=await direct();
+          if(!active())return;
+          added=acceptSupply(cards,gen,!topical&&!(ownServer&&travelFilters.place));
+        }
+        if(!active())return;
         // Render each successful batch immediately, not after a chain of API calls.
         ensureFeedAhead();
         if(!added)break;
@@ -1664,8 +1736,8 @@ function fillQueue() {
     } finally {
       if(fillBudget===budget)fillBudget=null;
       if(supplyTask===task){supplyTask=null;}
-      if(gen===fillGeneration&&queue.length<QUEUE_MIN)scheduleRefill();
-      if(gen===fillGeneration)syncTravelEnd();
+      if(active()&&queue.length<QUEUE_MIN)scheduleRefill();
+      if(active())syncTravelEnd();
     }
   })();
   return task.promise;
@@ -1923,7 +1995,13 @@ async function openSharedArticle(params, gen, card) {
   card?.remove();
   const {article} = result;
   Object.defineProperty(article, 'sharedOpening', {value:true});
-  queue = queue.filter(a => a.id !== article.id);
+  // A prefetched match can still be waiting for another topic to catch up.
+  if (feedSeen.has(article.id)) {
+    queue = queue.filter(a => a.id !== article.id);
+    if (workerMix.gen === gen) {
+      for (const pool of workerMix.pools.values()) pool.cards = pool.cards.filter(a => a.id !== article.id);
+    }
+  }
   feedSeen.add(article.id);
   articles.unshift(article);
   renderCard(article);
@@ -1972,7 +2050,8 @@ async function boot() {
     ensureFeedAhead();
     // Connected, but nothing answered: the cards this device holds beat an
     // empty feed, as in an outage the Worker reports.
-    if(supplyUnreachable&&articles.every(a=>a.sharedOpening)){
+    // A travel index can still give a definitive empty answer after a failed live search.
+    if(supplyUnreachable&&!travelExhausted&&articles.every(a=>a.sharedOpening)){
       await startStartupFallback(gen,true);
       if(gen!==fillGeneration)return;
       globalThis.WSFeedStatus?.waiting();
@@ -1994,6 +2073,7 @@ function resetFeed() {
   travelOffset=0;travelExhausted=false;travelInvalid=false;travelSuggestion='';travelContinuing=false;travelRetries=0;libraryExhausted=false;libraryTravel.key='';
   fillGeneration++;pendingDeepGeneration=-1;
   supplyControllers.forEach(controller=>controller.abort());
+  imageCardId='';imageMoves=0;imageTargets=[];
   articles=[];queue=[];feedSeen.clear();supplyTask=null;
   pendingWorkerBatch=null;supplyUnreachable=false;lateSupplyTasks.clear();restoreWorkerCooldown();
   clearTimeout(refillTimer);refillTimer=null;refillAttempts=0;clearTimeout(reserveTimer);
@@ -2356,7 +2436,7 @@ function updateTopicBadge() {
 
 // Saved Articles rebuilds its list only when what it shows has changed, so
 // reopening the drawer costs nothing.
-let likedListKey = '';
+let likedListKey = '', likedListItems = [];
 function renderLikedList(opening = false) {
   const heading=document.getElementById('collectionHeading');
   if(heading){const collection=activeCollection===null?null:collections[activeCollection];heading.textContent=collection?.name||'';heading.hidden=!collection;}
@@ -2364,16 +2444,20 @@ function renderLikedList(opening = false) {
   renderCollectionShare();
   const c = document.getElementById('likedList');
   let items = [...liked.values()].reverse();
-  const key = [activeCollection, JSON.stringify(collections), !navigator.onLine, deletedCollection ? 1 : 0,
-    items.map(a => a.id + '\u0001' + a.title + '\u0001' + (a.img || '')).join('\u0002')].join('\u0003');
-  if (key === likedListKey && c.childElementCount) return;
-  likedListKey = key;
-  clearTimeout(drawerListRest.get(c));
   // Filter by active collection
   if (activeCollection !== null && collections[activeCollection]) {
     const ids = new Set(collections[activeCollection].ids);
     items = items.filter(a => ids.has(a.id));
   }
+  // Each save is a new copy. An import and a feed card can have the same
+  // ID, title and image but different links and introductions.
+  const offline = !navigator.onLine;
+  const key = JSON.stringify([activeCollection, collections, offline, !!deletedCollection]);
+  if (key === likedListKey && c.childElementCount && items.length === likedListItems.length &&
+      items.every((article, index) => article === likedListItems[index])) return;
+  likedListKey = key;
+  likedListItems = items;
+  clearTimeout(drawerListRest.get(c));
   if (!items.length) {
     const msg = activeCollection !== null
       ? 'No articles in this collection yet. Add some from the "All" tab.'
@@ -2387,8 +2471,12 @@ function renderLikedList(opening = false) {
     c.insertAdjacentHTML('afterbegin', undoNotice());
     return;
   }
-  const offline = !navigator.onLine;
-  const row = a => {
+  const tail = activeCollection !== null ? `<div style="text-align:center;margin-top:12px;"><button class="li-btn" id="deleteCollBtn">Delete this collection</button></div>` : '';
+  fillDrawerList(c, undoNotice(), items, tail, opening, savedRowRenderer(activeCollection, collections, offline));
+}
+// Later batches belong to the same tab and collection list as the first.
+function savedRowRenderer(activeCollection, collections, offline) {
+  return a => {
     const inColls = collections.filter(col => col.ids.includes(a.id)).map(col => col.name);
     const collLabel = inColls.length ? `<div style="font-size:11px;color:var(--accent);margin-bottom:8px;"> ${esc(inColls.join(', '))}</div>` : '';
     const voyage = a.src !== 'wiki';
@@ -2400,15 +2488,13 @@ function renderLikedList(opening = false) {
       <div class="li-ttl" dir="auto">${esc(a.title)}</div>
       <div class="li-body" dir="auto">${esc(a.body.slice(0,130))}</div>
       <div class="li-acts">
-        <button class="li-btn" data-read="${esc(a.url)}">${atlasIcon.arrow}<span>Read</span></button>
+        <button class="li-btn" data-read="${esc(a.id)}">${atlasIcon.arrow}<span>Read</span></button>
         <button class="li-btn" data-share-url="${esc(a.url)}" data-share-title="${esc(a.title)}" data-share-id="${esc(a.id)}">${atlasIcon.share}<span>Share</span></button>
         <button class="li-btn" data-collect="${esc(a.id)}" title="Save to collection">${atlasIcon.bookmark}<span>Collect</span></button>
         <button class="li-btn" ${activeCollection !== null ? `data-uncollect="${esc(a.id)}" aria-label="Remove from this collection" title="Remove from this collection"` : `data-unlike="${esc(a.id)}"`}><svg class="atlas-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><span>Remove</span></button>
       </div>
     </div>`;
   };
-  const tail = activeCollection !== null ? `<div style="text-align:center;margin-top:12px;"><button class="li-btn" id="deleteCollBtn">Delete this collection</button></div>` : '';
-  fillDrawerList(c, undoNotice(), items.map(row), tail, opening);
 }
 function undoNotice() {
   return deletedCollection ? `<div class="coll-undo" role="status"><span>Collection deleted</span><button class="li-btn" id="undoDeleteBtn">Undo</button></div>` : '';
@@ -2416,8 +2502,10 @@ function undoNotice() {
 document.getElementById('likedList').addEventListener('click', ev => {
   const btn = ev.target.closest('.li-btn'); if (!btn) return;
   if (btn.dataset.read) {
-    if (!navigator.onLine) { const a = [...liked.values()].find(a => a.url === btn.dataset.read); if(a) openAmbient({article:a}); }
-    else window.open(btn.dataset.read,'_blank','noopener');
+    const article = liked.get(btn.dataset.read);
+    if (!article) return;
+    if (!navigator.onLine) openAmbient({article}, btn);
+    else window.open(article.url,'_blank','noopener');
   }
   else if (btn.dataset.collect) openCollectionChooser(btn.dataset.collect);
   else if (btn.dataset.unlike)   removeLike(btn.dataset.unlike);
@@ -2486,7 +2574,7 @@ function syncHelpUI() {
 function syncHelpTypeUI() {
   const available = availableHelpTypeIds(), selected = activeHelpTypes();
   document.querySelectorAll('.help-type-options').forEach(panel => {
-    panel.hidden = curMode !== 'wiki' || !helpOnly();
+    panel.hidden = !helpOnly();
     panel.dataset.helpCount = String(available.length);
     panel.querySelectorAll('[data-help-type]').forEach(button => {
       button.hidden = !available.includes(button.dataset.helpType);
@@ -2504,9 +2592,12 @@ function setHelpTypes(types) {
   clearTimeout(setHelpTypes.timer);
   const generation = fillGeneration;
   // Several quick changes become one new draw, with a distinct supply context.
-  if (curMode === 'wiki' && helpOnly()) setHelpTypes.timer = setTimeout(() => {
-    if (generation === fillGeneration && curMode === 'wiki' && helpOnly()) resetFeed();
-  }, 250);
+  if (curMode === 'wiki' && helpOnly()) {
+    pausedFeedGeneration = generation;
+    setHelpTypes.timer = setTimeout(() => {
+      if (generation === fillGeneration && curMode === 'wiki' && helpOnly()) resetFeed();
+    }, 250);
+  }
 }
 // Keep the three choices on one line when they fit; otherwise stack them.
 function fitHelpChoices(group) {
@@ -2595,7 +2686,7 @@ function setLang(c) {
   loadToday();
   applyLangUI();
   syncActivityDisplay();
-  saveSettings();
+  saveSettings('lang');
   const url = new URL(location.href);
   if (url.searchParams.has('lang')) { url.searchParams.set('lang', c); window.history.replaceState(null, '', url); }
   if (changed) resetFeed();
@@ -2635,10 +2726,15 @@ function setMode(m, reset = true) {
 }
 // The switch slides on the compositor. Reloading the feed in the same task
 // held the slide back by several frames on phones, so it waits one frame.
-let feedResetFrame = 0;
+let feedResetGeneration = -1;
 function resetFeedSoon() {
-  if (feedResetFrame) return;
-  feedResetFrame = requestAnimationFrame(() => setTimeout(() => { feedResetFrame = 0; resetFeed(); }));
+  const generation = fillGeneration;
+  if (feedResetGeneration === generation) return;
+  feedResetGeneration = pausedFeedGeneration = generation;
+  if (fillBudget) fillBudget.remaining = 0; // Cancel lookahead on an outgoing Travel search.
+  requestAnimationFrame(() => setTimeout(() => {
+    if (generation === fillGeneration) resetFeed();
+  }));
 }
 // Explicit source activation hands keyboard navigation back to the reader.
 // Startup/deep-link setMode(..., false) leaves focus alone.
@@ -2795,7 +2891,7 @@ function setTheme(val) {
 }
 function setDepth(val) {
   const level = parseInt(val) || 3, changed = level !== depthLevel;
-  depthLevel = level; saveSettings(); syncAllToggles(); toast(`Depth: ${DEPTH_LABELS[depthLevel]}`);
+  depthLevel = level; saveSettings('depth'); syncAllToggles(); toast(`Depth: ${DEPTH_LABELS[depthLevel]}`);
   if (changed) resetFeed();
 }
 
@@ -2879,6 +2975,7 @@ document.querySelectorAll('.depth-steps').forEach(container => {
 
 // History panel
 function openHistoryPanel() {
+  flushViews();
   closeBurger();
   closeSettings();
   document.getElementById('hp').classList.add('open');
@@ -2892,7 +2989,7 @@ document.getElementById('historyList').addEventListener('click', ev => {
   const hi = ev.target.closest('.hi'); if (!hi?.dataset.url) return;
   // Imports use ?curid= links while history can hold the article's title URL.
   const saved = !navigator.onLine && liked.get(hi.dataset.key);
-  if (saved) openAmbient({article: saved});
+  if (saved) openAmbient({article: saved}, hi);
   else window.open(hi.dataset.url, '_blank', 'noopener');
 });
 
@@ -2974,16 +3071,23 @@ document.getElementById('privacyDialog').addEventListener('click', function(ev) 
 });
 document.addEventListener('keydown', ev => {
   if (ev.key!=='Escape') return;
+  // Offline reading sits above the Saved or History drawer. Dismiss one layer.
+  if (document.getElementById('ambientOverlay').classList.contains('open')) {
+    closeAmbient();
+    return;
+  }
   closePrivacy();
   document.getElementById('mapOverlay').classList.remove('open');
   document.getElementById('langDd').classList.remove('open');
-  closeAllPanels(); closeBurger(); closeTopicSheet(); closeAmbient();
+  closeAllPanels(); closeBurger(); closeTopicSheet();
   document.getElementById('feed').focus();
 });
 
 // ── AMBIENT MODE ───────────────────────────────────────────────────────────
-function openAmbient(card) {
+let ambientTrigger = null;
+function openAmbient(card, trigger = null) {
   const a = card.article || articles.find(x => x.id===card.dataset.id) || liked.get(card.dataset.id); if (!a) return;
+  ambientTrigger = trigger;
   document.getElementById('ambientTitle').textContent   = a.title;
   document.getElementById('ambientExcerpt').textContent = a.body;
   const bg = document.getElementById('ambientBg');
@@ -2996,7 +3100,11 @@ function closeAmbient() {
   const ov = document.getElementById('ambientOverlay');
   if (!ov.classList.contains('open')) return;
   ov.classList.remove('open');
-  document.getElementById('feed').focus();
+  const trigger = ambientTrigger;
+  ambientTrigger = null;
+  // A cross-tab update may have replaced the original row.
+  if (trigger?.isConnected && trigger.closest('#lp.open, #hp.open')) trigger.focus({preventScroll:true});
+  else document.getElementById('feed').focus();
 }
 
 document.getElementById('ambientOverlay').addEventListener('click', ev => {
@@ -4537,7 +4645,7 @@ function smoothMapZoom(map, tiles, canvas) {
     if (map._animatingZoom) map._onZoomTransitionEnd();
     // A pointer that stays put keeps its place, so rounding can't add up.
     if (!frame || !point.equals(at)) { point = at; place = map.containerPointToLatLng(at); }
-    goal = clamp(zoom); ease = ms;
+    goal = clamp(zoom); ease = reduced?.matches ? 0 : ms;
     if (frame) return;
     if (Math.abs(goal - map.getZoom()) < 1e-6) return;
     stopMap.call(map);
@@ -4554,7 +4662,7 @@ function smoothMapZoom(map, tiles, canvas) {
   const step = (by, at = map.getSize().divideBy(2)) => {
     if (!by) return map;
     const from = zoomNow();
-    zoomTo(by > 0 ? Math.floor(from + .01) + by : Math.ceil(from - .01) + by, at, reduced?.matches ? 0 : 80);
+    zoomTo(by > 0 ? Math.floor(from + .01) + by : Math.ceil(from - .01) + by, at, 80);
     return map;
   };
   map.zoomIn = (by = 1) => step(by);
@@ -4567,6 +4675,8 @@ function smoothMapZoom(map, tiles, canvas) {
   canvas.addEventListener('wheel', ev => {
     ev.preventDefault(); ev.stopPropagation();
     if (!ev.deltaY || map.dragging?.moving()) return;
+    // The wheel stops here in capture, before the opening panel's other listeners.
+    mapUserMoved = true;
     const by = mapWheelZoom(ev);
     zoomTo(zoomNow() + by, map.mouseEventToContainerPoint(ev), ev.ctrlKey ? 30 : 70);
   }, { passive: false, capture: true });
@@ -4691,7 +4801,7 @@ document.getElementById('mapOverlay').addEventListener('click', ev => {
 
 // Prevent browser zoom on map (trackpad pinch-to-zoom sends wheel+ctrlKey)
 const mapContainer = document.getElementById('mapOverlay');
-['pointerdown', 'wheel', 'keydown'].forEach(type => document.getElementById('mapCanvas').addEventListener(type, () => { mapUserMoved = true; }, { passive: true }));
+['pointerdown', 'keydown'].forEach(type => document.getElementById('mapCanvas').addEventListener(type, () => { mapUserMoved = true; }, { passive: true }));
 mapContainer.addEventListener('wheel', ev => {
   if (ev.ctrlKey) ev.preventDefault();
 }, { passive: false });
@@ -4839,17 +4949,20 @@ const _viewedIds = new Set();
 // has been still for a moment and the browser is idle, so they never land
 // under a moving finger or article.
 const _pendingViews = new Map();
-let _viewFlushTimer = 0;
-function recordView(key, a) {
-  if (_viewedIds.has(key)) return;
-  _viewedIds.add(key);
-  bumpStat(a.id.startsWith('v') ? 'how' : 'wiki');
-  trackHistory(a);
-}
+let _viewFlushTimer = 0, _viewFlushVersion = 0;
 function flushViews() {
+  _viewFlushVersion++;
   if (_viewFlushTimer) { clearTimeout(_viewFlushTimer); _viewFlushTimer = 0; }
-  for (const [key, a] of _pendingViews) recordView(key, a);
+  if (!_pendingViews.size) return;
+  // A run of quick swipes needs one history write and one activity update
+  // per source, even when more than 50 cards were seen before settling.
+  const views = [..._pendingViews.values()];
+  for (const key of _pendingViews.keys()) _viewedIds.add(key);
   _pendingViews.clear();
+  const guides = views.filter(a => a.id.startsWith('v')).length;
+  if (guides) bumpStat('how', guides);
+  if (guides < views.length) bumpStat('wiki', views.length - guides);
+  trackHistory(...views.slice(-50));
 }
 // Fetch and decode the photos of the next two cards while the reader is on this
 // one, so two quick swipes don't decode them as the cards slide in.
@@ -4864,11 +4977,17 @@ function warmNextCard() {
   }
 }
 function scheduleViewFlush() {
+  const version = ++_viewFlushVersion;
   clearTimeout(_viewFlushTimer);
   _viewFlushTimer = setTimeout(() => {
     _viewFlushTimer = 0;
     if (feedGliding || feedMotionLocked) return scheduleViewFlush();
-    const settled = () => { flushViews(); warmNextCard(); };
+    const settled = () => {
+      // Another gesture or a page exit can intervene during the idle wait.
+      if (version !== _viewFlushVersion) return;
+      if (feedGliding || feedMotionLocked) return scheduleViewFlush();
+      flushViews(); warmNextCard();
+    };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(settled, {timeout: 1000});
     else settled();
   }, 250);
@@ -4878,9 +4997,9 @@ function markViewed(card, defer = false) {
   if (!a) return;
   const key = savedKey(a);
   if (_viewedIds.has(key)) return;
-  if (!defer) { flushViews(); recordView(key, a); return; }
   _pendingViews.set(key, a);
-  scheduleViewFlush();
+  if (defer) scheduleViewFlush();
+  else flushViews();
 }
 function trackScrollView(defer = false) {
   if (document.body.classList.contains('settings-open') || document.hidden) return;
@@ -4893,6 +5012,7 @@ document.addEventListener('visibilitychange', () => {
   else { loadToday(); requestAnimationFrame(() => trackScrollView()); }
 });
 let _scrollTick = false;
+window.addEventListener('pagehide', flushViews);
 document.getElementById('feed').addEventListener('scroll', () => {
   if (_scrollTick || feedGliding) return; // coalesce to one rAF per frame; a glide records its view on landing
   _scrollTick = true;

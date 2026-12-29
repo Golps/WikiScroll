@@ -46,7 +46,7 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
     history:[],_viewedIds:new Set(),savedKey:a=>new URL(a.url).hostname+'|'+a.id,
     Image:class {},
     navigator:{onLine:true},
-    window:{addEventListener(){}},
+    window:{addEventListener(name,listen){if(name==='online')this.reconnect=listen;}},
     document:{getElementById:id => id==='feed'?feed:id==='hint'?hint:spinner, querySelectorAll:()=>[], addEventListener(){}},
     requestAnimationFrame:()=>1,
     setTimeout(fn,delay){const id=++timerId;timers.set(id,{fn,delay});return id;},
@@ -622,6 +622,69 @@ test('the Worker serves when the library is unreachable or lacks the language', 
   filling=h.run('fillQueue()');await settle();
   assert.equal(h.requests.length,1,'a missing French library falls back');assert.equal(h.shards.length,0);h.requests[0]([]);await filling;
   assert.ok(h.run("libraryFor('fr').failedUntil-Date.now()")>20*6e4);
+});
+
+// A dropped connection can leave a filtered feed with no starter cards.
+// The static library is independent of an active Worker Retry-After deadline.
+async function interruptedLibrary(part,status=0){
+  const topics=part==='mixed'?['science','history','geo','arts']:['science'];
+  const h=harness({librarySets:Object.fromEntries(topics.map(name=>['topic-en-'+name+'-3',3]))});
+  h.context.topics=topics;
+  installFeedReset(h);
+  const fetch=h.context.fetch;
+  h.context.fetch=async(url,options)=>{
+    if(part==='manifest'||!url.endsWith('current.json')){
+      if(status&&(part!=='mixed'||url.includes('-science-')))return new Response(null,{status});
+      throw new TypeError('connection lost');
+    }
+    return fetch(url,options);
+  };
+  h.context.pause=Response.json({code:'work_rate_limited'},{status:429,headers:{'Retry-After':'180'}});
+  await h.run("curTopics=new Set(topics);fetchWorkerBatch=liveFetchWorkerBatch;noteWorkerCooldown(pause,fillGeneration,'wiki|en')");
+  await h.run('fillQueue()');
+  assert.equal(h.nodes.length,0);
+  assert.ok(h.run('libraryFor().failedUntil>Date.now()'));
+  h.context.fetch=fetch;
+  await h.run('fillQueue()');
+  assert.equal(h.nodes.length,0,'passive retries must respect the library pause');
+  return h;
+}
+
+test('reconnecting retries a dropped library request during a Worker pause',async()=>{
+  for(const part of ['manifest','shard','mixed']){
+    const h=await interruptedLibrary(part);
+    const deadline=h.run('workerCooldownUntil');
+    h.run("libraryFor('fr').failedUntil=Date.now()+60000;libraryFor('fr').interrupted=true;");
+    h.context.window.reconnect();await settle();
+    assert.ok(h.run("libraryFor('fr').failedUntil>Date.now()"));
+    assert.ok(h.nodes.length>0,part+' should recover immediately');
+    assert.equal(h.run('workerCooldownUntil'),deadline);
+    assert.equal(h.directCalls,0);
+  }
+});
+
+test('Try again can recover a dropped library request without waiting for the Worker',async()=>{
+  const h=await interruptedLibrary('manifest');
+  let retry;
+  h.context.uiIcon=()=>'';
+  h.context.document.getElementById('feed').appendChild=()=>{};
+  h.context.document.createElement=()=>({querySelector:()=>({addEventListener:(_,fn)=>{retry=fn;}})});
+  h.context.boot=()=>h.run('fillQueue()');
+  h.run(source.slice(source.indexOf('function showError('),source.indexOf('// Service messages'))+'showError()');
+  const deadline=h.run('workerCooldownUntil');
+  retry();await settle();
+  assert.ok(h.nodes.length>0,'the selected topic should be readable');
+  assert.equal(h.run('workerCooldownUntil'),deadline);
+});
+
+test('reconnecting preserves pauses caused by library HTTP responses',async()=>{
+  for(const [part,status] of [['manifest',404],['manifest',429],['shard',503],['mixed',503]]){
+    const h=await interruptedLibrary(part,status);
+    const deadline=h.run('libraryFor().failedUntil');
+    h.context.window.reconnect();await settle();
+    assert.equal(h.run('libraryFor().failedUntil'),deadline);
+    assert.equal(h.nodes.length,0);
+  }
 });
 
 test('each library language draws from its own build', async () => {

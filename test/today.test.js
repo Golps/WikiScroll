@@ -300,6 +300,17 @@ test('average spacing is about one in forty', () => {
 });
 
 
+test('TIFF photos use the 960px JPEG rendition even when the original is small', async () => {
+  const {cardImage} = await import('../worker/today.js');
+  const {imageURL} = await import('../worker/supply.js');
+  const url = width => 'https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d9/Edward_Christopher_Williams.tif/lossy-page1-' + width + 'px-Edward_Christopher_Williams.tif.jpg?utm_content=thumbnail';
+  const thumbnail = {source: url(330)};
+  const originalimage = {source: 'https://upload.wikimedia.org/wikipedia/commons/d/d9/Edward_Christopher_Williams.tif?utm_source=en.wikipedia.org', width: 640};
+  assert.equal(imageURL(thumbnail.source), url(960));
+  assert.equal(cardImage({thumbnail}), url(960));
+  assert.equal(cardImage({thumbnail, originalimage}), url(960));
+});
+
 test('anniversary photos from either Wikimedia host qualify, in a width Wikimedia serves', async () => {
   const {cardImage} = await import('../worker/today.js');
   const q = '?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail';

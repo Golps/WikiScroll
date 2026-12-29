@@ -402,7 +402,7 @@ document.addEventListener('error', event => {
   }
   // A 960px thumbnail Wikimedia can't serve right now (not yet rendered, or
   // rate-limited) often exists at the smaller standard 500px width.
-  const smaller = img.getAttribute('src')?.replace(/\/((?:lang[a-z-]+-)?)960px-([^/?]+)(\?[^/]*)?$/, '/$1500px-$2$3');
+  const smaller = img.getAttribute('src')?.replace(/\/((?:lang[a-z-]+-|lossy-page[1-9]\d*-)?)960px-([^/?]+)(\?[^/]*)?$/, '/$1500px-$2$3');
   if (!img.dataset.imageSmaller && navigator.onLine && smaller && smaller !== img.getAttribute('src')) {
     img.dataset.imageSmaller = '1';
     img.src = smaller;
@@ -2184,7 +2184,7 @@ const feedZoomed = () => window.visualViewport?.scale > 1.05;
 
 // ── RENDER ─────────────────────────────────────────────────────────────────
 function backdropImage(src) {
-  return src.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1250px-$2$3');
+  return src.replace(/\/((?:lang[a-z-]+-|lossy-page[1-9]\d*-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1250px-$2$3');
 }
 function renderCard(a) {
   const isHow   = a.src==='how', isLiked=liked.has(savedKey(a));

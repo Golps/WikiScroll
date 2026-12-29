@@ -1,4 +1,5 @@
 import {expireJobs,WORK_TIMEOUT_MS} from './runtime.js';
+import {imageURL} from './supply.js';
 // "On this day" Easter egg. Wikipedia's own daily feed names the articles
 // behind today's anniversaries; cards are matched by exact page ID, never by
 // guessing dates from article text. Only each entry's first linked page (its
@@ -14,13 +15,13 @@ export const MONTH_DAY = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 // Card photos are 960px: Wikimedia serves thumbnails only in standard widths
 // (250, 330, 500, 960, 1280...; 800px now fails on both hosts). The feed's own
 // thumbnails come from both upload. and thumb.wikimedia.org, with a query
-// string and, for SVG renders, a "langxx-" prefix.
+// string and sometimes a language (SVG) or page (TIFF) prefix.
 export const IMAGE_HOST = /^https:\/\/(?:upload|thumb)\.wikimedia\.org\//;
 export function cardImage(p) {
-  const thumb = p.thumbnail?.source, original = p.originalimage;
-  if (!thumb || !IMAGE_HOST.test(thumb)) return '';
-  if (original?.source && IMAGE_HOST.test(original.source) && original.width <= 960 && !/\.svg(?:\?|$)/i.test(original.source)) return original.source;
-  return thumb.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1960px-$2$3');
+  const thumb = imageURL(p.thumbnail?.source), original = p.originalimage;
+  if (!thumb) return '';
+  if (original?.source && IMAGE_HOST.test(original.source) && original.width <= 960 && !/\.(?:svg|tiff?)(?:\?|$)/i.test(original.source)) return original.source;
+  return thumb;
 }
 
 const SEED_LIMIT = 120;

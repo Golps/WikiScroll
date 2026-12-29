@@ -18,6 +18,8 @@ test('the blurred backdrop uses the 250px standard width and keeps other links a
     'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Lake.jpg/250px-Lake.jpg');
   assert.equal(context.backdropImage('https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Map.svg/langfr-960px-Map.svg.png?x=1'),
     'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Map.svg/langfr-250px-Map.svg.png?x=1');
+  assert.equal(context.backdropImage('https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d9/File.tif/lossy-page1-960px-File.tif.jpg?x=1'),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d9/File.tif/lossy-page1-250px-File.tif.jpg?x=1');
   assert.equal(context.backdropImage('https://upload.wikimedia.org/wikipedia/commons/a/ab/Lake.jpg'),
     'https://upload.wikimedia.org/wikipedia/commons/a/ab/Lake.jpg');
 });

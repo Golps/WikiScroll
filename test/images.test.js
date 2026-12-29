@@ -74,6 +74,13 @@ test('thumb.wikimedia.org retries a missing file in the other upload folder and 
   fail();assert.equal(removed,1,'only try the alternate folder once');
  }
 });
+test('a TIFF preview retries the smaller JPEG rendition of the same page',()=>{
+ const h=harness(),img=new h.Image();
+ const url=width=>'https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d9/Edward_Christopher_Williams.tif/lossy-page1-'+width+'px-Edward_Christopher_Williams.tif.jpg?utm_content=thumbnail';
+ Object.assign(img,{src:url(960),dataset:{fallback:'remove',imageRetried:'1'},isConnected:true,getAttribute:()=>img.src,remove:()=>assert.fail('removed before retry')});
+ h.handlers.get('error')({target:img});
+ assert.equal(img.src,url(500));
+});
 test('a hung image releases its background slot after the deadline',()=>{
  const h=harness();h.run('preloadQueueImages()');h.tick(15000);
  assert.equal(h.run('imageLoads'),4);assert.equal(h.started.length,8);

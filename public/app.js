@@ -4868,8 +4868,8 @@ const TODAY_LABELS = {born: 'Born on this day', died: 'Died on this day', event:
 const TODAY_CHANCE = 1 / 30, TODAY_MIN_GAP = 10;
 let todayInfo = null, todayLoading = null, cardsSinceToday = 0;
 function monthDay(date = new Date()) { return String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0'); }
-function todayData() {
-  const md = monthDay();
+function todayData(date = new Date()) {
+  const md = monthDay(date);
   if (todayInfo && todayInfo.md === md && todayInfo.lang === curLang) return todayInfo;
   loadToday();
   return null;
@@ -4898,20 +4898,21 @@ function loadToday() {
     if (todayInfo?.md !== md || todayInfo?.lang !== lang) setTimeout(() => { if (todayLoading === key) todayLoading = null; }, 60000);
   });
 }
-function todayShown(md) {
+function todayShown(md, year) {
   const saved = lsGet('ws_today_shown');
-  return new Set(saved?.md === md && saved.lang === curLang && Array.isArray(saved.ids) ? saved.ids : []);
+  return new Set(saved?.md === md && saved.year === year && saved.lang === curLang && Array.isArray(saved.ids) ? saved.ids : []);
 }
 function rollTodaySurprise() {
   cardsSinceToday++;
   if (curMode !== 'wiki' || curTopics.size || helpOnly() || depthLevel > 3 || articles.length < 3) return null;
   if (cardsSinceToday < TODAY_MIN_GAP || Math.random() >= TODAY_CHANCE) return null;
-  const info = todayData(); if (!info) return null;
-  const shown = todayShown(info.md);
+  const now = new Date();
+  const info = todayData(now); if (!info) return null;
+  const year = now.getFullYear(), shown = todayShown(info.md, year);
   const pick = shuffled(info.seeds).find(a => !feedSeen.has(a.id) && !shown.has(a.id) && !hiddenMature(a) && !articles.some(x => x.id === a.id));
   if (!pick) return null;
   feedSeen.add(pick.id); shown.add(pick.id);
-  lsSet('ws_today_shown', {md: info.md, lang: curLang, ids: [...shown].slice(-200)});
+  lsSet('ws_today_shown', {md: info.md, year, lang: curLang, ids: [...shown].slice(-200)});
   cardsSinceToday = 0;
   return {...pick};
 }

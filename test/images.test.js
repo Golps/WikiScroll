@@ -60,6 +60,20 @@ test('a photo linked to any wiki’s own upload folder tries Commons',()=>{
   h.handlers.get('error')({target:img});assert.equal(src,'https://upload.wikimedia.org/wikipedia/commons/thumb/9/9f/River.jpg/500px-River.jpg',folder);
  }
 });
+test('thumb.wikimedia.org retries a missing file in the other upload folder and preserves the query',()=>{
+ for(const [folder,alternate] of [['wikipedia/commons','wikipedia/en'],['wikipedia/es','wikipedia/commons'],['wikivoyage/de','wikipedia/commons']]){
+  const h=harness(),img=new h.Image();let removed=0;
+  const url=(where,width)=>`https://thumb.wikimedia.org/${where}/thumb/9/9f/River.jpg/${width}px-River.jpg?utm_source=de.wikivoyage.org&utm_content=thumbnail`;
+  let src=url(folder,960);
+  Object.assign(img,{dataset:{fallback:'remove'},isConnected:true,getAttribute:()=>src,remove:()=>removed++});
+  Object.defineProperty(img,'src',{set(v){src=v;},get(){return src;}});
+  const fail=()=>h.handlers.get('error')({target:img});
+  fail();h.tick(1500);assert.equal(src,url(folder,960));
+  fail();assert.equal(src,url(folder,500));
+  fail();assert.equal(src,url(alternate,500));assert.equal(removed,0);
+  fail();assert.equal(removed,1,'only try the alternate folder once');
+ }
+});
 test('a hung image releases its background slot after the deadline',()=>{
  const h=harness();h.run('preloadQueueImages()');h.tick(15000);
  assert.equal(h.run('imageLoads'),4);assert.equal(h.started.length,8);

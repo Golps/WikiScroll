@@ -114,6 +114,11 @@ function startBatch(key,lang,mode,depth,cache,ctx,work) {
   const entry={ready,complete:null,snapshot:()=>[],finished:false,work,deadline:Date.now()+work.timeLeft()};
   inFlight.set(id,entry);
   entry.complete=(async()=>{
+    // Charge one permit per job, including readers arriving during the check.
+    // Share a plain result so each caller can build its own 429 response.
+    if(!await permit(work.env,'WORK_LIMIT','feed')){
+      const denied={limited:true};deliver(denied);return denied;
+    }
     // Popular and Known sample Wikipedia's vital articles (vital.js).
     if(mode==='wiki'&&depth<=2){
       const info={};
@@ -183,7 +188,7 @@ function startBatch(key,lang,mode,depth,cache,ctx,work) {
   return entry;
 }
 
-async function articles(request,url,ctx,env,work) {
+async function articles(request,url,ctx,work) {
   const mode=url.searchParams.get('mode')||'wiki';
   const requested=url.searchParams.get('lang')||'en';
   const n=Number(url.searchParams.get('n')||20);
@@ -204,13 +209,13 @@ async function articles(request,url,ctx,env,work) {
   const age=valid?Date.now()-Date.parse(stored.cached_at):Infinity;
   if(valid&&age<RETAIN_SECONDS*1000){
     const stale=!draw&&age>=FRESH_MS;
-    if(stale&&!inFlight.has(key.url)&&await permit(env,'WORK_LIMIT','feed'))ctx.waitUntil(startBatch(key,lang,mode,depth,cache,ctx,work).complete);
+    if(stale&&!inFlight.has(key.url))ctx.waitUntil(startBatch(key,lang,mode,depth,cache,ctx,work).complete);
     return json({...stored,articles:stored.articles.slice(0,n),stale},200,{'X-Cache':draw?'REPLAY':stale?'STALE':'HIT'});
   }
-  if(!inFlight.has(key.url)&&!await permit(env,'WORK_LIMIT','feed'))return limited();
   const pending=startBatch(key,lang,mode,depth,cache,ctx,work);
   ctx.waitUntil(pending.complete);
   let result=await within(url.searchParams.get('resume')==='1'?pending.complete:pending.ready,RESPONSE_BUDGET_MS);
+  if(result?.limited)return limited();
   if(!result)result={articles:pending.snapshot(),cached_at:new Date().toISOString()};
   // A coalesced request reports the shared job's failure and retry time.
   work.absorb(pending.work);
@@ -341,8 +346,9 @@ async function handle(request,env,ctx,work) {
         expireJobs(travelPending);
         try{const hit=await cache?.match(key);if(hit)return json(await hit.json(),200,{'X-Cache':'HIT'});}catch{}
         if(travelPending.has(key.url))return replay(await travelPending.get(key.url));
-        if(!await permit(env,'WORK_LIMIT','travel'))return limited();
         const job=(async()=>{
+        // The permit is part of the shared job, just like the search.
+        if(!await permit(env,'WORK_LIMIT','travel'))return limited();
         const started=Date.now(),limit=String(places.length>1?Math.ceil(30/places.length):30);
         const searches=await Promise.all((places.length?places:[null]).map(async(place,i)=>{
           if(cursor[i]===null)return {place,pages:[],next:null};
@@ -427,7 +433,7 @@ async function handle(request,env,ctx,work) {
         return request.method==='HEAD'?new Response(null,response):response;
       }
       if(url.pathname==='/api/articles'){
-        const response=await articles(request,url,ctx,env,work);
+        const response=await articles(request,url,ctx,work);
         return request.method==='HEAD'?new Response(null,response):response;
       }
       return json({error:'Not found'},404);

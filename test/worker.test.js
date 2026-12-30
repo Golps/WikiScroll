@@ -125,6 +125,66 @@ test('overlapping requests share in-flight work; batch and depth have distinct c
     assert.equal(count,6);assert.equal(cache.entries.size,3);
   },cache);
 });
+for(const [scope,path,otherPath] of [
+  ['feed','articles?batch=54','articles?batch=55'],
+  ['topics','topics?topic=space&batch=54','topics?topic=space&batch=55'],
+  ['travel','travel?style=culture','travel?style=nature'],
+])test(scope+' readers share a pending work permit per page and can retry a denial',async()=>{
+  let permits=0,upstream=0,refilled=false,release;
+  const gate=new Promise(resolve=>release=resolve);
+  const WORK_LIMIT={async limit({key}){
+    if(key!=='wikiscroll:'+scope)return {success:true};
+    const success=++permits===1||refilled;
+    await gate;
+    return {success};
+  }};
+  const cache=edgeCache(),kyoto=page(7,{title:'Kyoto'});
+  await mocked(async url=>{
+    upstream++;
+    if(new URL(url).searchParams.has('cmtitle'))return Response.json({query:{categorymembers:[kyoto]}});
+    return data([kyoto]);
+  },async(api,jobs)=>{
+    const ask=(page,REQUEST_LIMIT=allow)=>api.fetch(new Request('https://wikiscroll.com/api/'+page),{WORK_LIMIT,REQUEST_LIMIT},jobs);
+    const readers=[ask(path),ask(path),ask(scope==='feed'?path+'&resume=1':path)];
+    await settle();
+    const blocked=ask(path,{limit:async()=>({success:false})});
+    const other=[ask(otherPath),ask(otherPath)];
+    await settle();release();
+    const responses=await Promise.all(readers);
+    assert.deepEqual(responses.map(r=>r.status),[200,200,200]);
+    for(const response of responses)assert.equal((await response.json()).articles[0].title,'Kyoto');
+    assert.equal((await blocked).status,429,'the per-reader limit still runs before joining');
+    for(const response of await Promise.all(other)){
+      assert.equal(response.status,429);assert.equal(response.headers.get('Retry-After'),'60');
+      assert.equal(response.headers.get('Cache-Control'),'no-store');
+    }
+    await jobs.done();
+    assert.equal(permits,2);assert.equal(cache.entries.size,1);
+    if(scope==='travel')assert.equal(upstream,1);
+    assert.equal((await ask(path)).headers.get('X-Cache'),'HIT');
+    refilled=true;
+    assert.equal((await ask(otherPath)).status,200,'retry after denial starts a new job');
+    assert.equal(permits,3);
+  },cache);
+});
+for(const [scope,path,key] of [
+  ['feed','articles?batch=56','articles?version=8&mode=wiki&lang=en&depth=3&batch=56'],
+  ['topics','topics?topic=space&batch=56','topics?v=9&topic=space&lang=en&depth=3&batch=56'],
+])test(scope+' shares a denied refresh without blocking stale cards',async()=>{
+  let permits=0,upstream=0;
+  const cache=edgeCache(),base='https://wikiscroll.com/api/';
+  await cache.put(new Request(base+key),Response.json({articles:[{id:'w90'}],cached_at:new Date(Date.now()-180000).toISOString()}));
+  const WORK_LIMIT={async limit(){permits++;await settle();return {success:false};}};
+  await mocked(async()=>{upstream++;return data([]);},async(api,jobs)=>{
+    const ask=()=>api.fetch(new Request(base+path),{...env,WORK_LIMIT},jobs);
+    for(const response of await Promise.all([ask(),ask(),ask()])){
+      assert.equal(response.headers.get('X-Cache'),'STALE');
+      assert.equal((await response.json()).articles[0].id,'w90');
+    }
+    await jobs.done();
+    assert.equal(permits,1);assert.equal(upstream,0);
+  },cache);
+});
 test('stale edge supply is returned while a refresh runs in the background',async()=>{
   const cache=edgeCache();const key=new Request('https://wikiscroll.com/api/articles?version=8&mode=wiki&lang=en&depth=3&batch=8');
   await cache.put(key,Response.json({articles:[{id:'w9',title:'Previously cached'}],cached_at:new Date(Date.now()-120000).toISOString()}));

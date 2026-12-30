@@ -196,30 +196,33 @@ export async function topicResponse(url,env,ctx,{langs,permit,limited,upstream,w
  function refresh(){
   if(pending.has(key.url))return pending.get(key.url);
   const metered=(request,options)=>suppliedWork?upstream(request,options):work.request(upstream,request,options);
-  let state=progress.get(key.url);
-  if(!state||Date.now()-state.at>300000){state={at:Date.now()};progress.delete(key.url);if(progress.size>=128)progress.delete(progress.keys().next().value);progress.set(key.url,state);}
   let offer;const early=new Promise(resolve=>{offer=articles=>resolve({articles,cached_at:new Date().toISOString()});});
-  const task=topicPages(topic,lang,depth,metered,{help:help&&topic!=='help',helpTypes,supply,state,early:offer}).then(async articles=>{
+  const task=(async()=>{
+   // Register one job even while its work permit is pending.
+   if(!await permit(env,'WORK_LIMIT','topics'))return {limited:true};
+   let state=progress.get(key.url);
+   if(!state||Date.now()-state.at>300000){state={at:Date.now()};progress.delete(key.url);if(progress.size>=128)progress.delete(progress.keys().next().value);progress.set(key.url,state);}
+   const articles=await topicPages(topic,lang,depth,metered,{help:help&&topic!=='help',helpTypes,supply,state,early:offer});
    const payload={articles,cached_at:new Date().toISOString(),...(state.incomplete?{partial:true}:{})};
    if(!state.incomplete){
     if(articles.length&&cache)await cache.put(key,Response.json(payload,{headers:{'Cache-Control':`public, max-age=${RETAIN_SECONDS}`}})).catch(()=>{});
     progress.delete(key.url);
    }
    return payload;
-  }).finally(()=>{if(pending.get(key.url)===task)pending.delete(key.url);});task.deadline=Date.now()+work.timeLeft();task.work=work;task.early=early;pending.set(key.url,task);ctx.waitUntil(task.catch(()=>{}));
+  })().finally(()=>{if(pending.get(key.url)===task)pending.delete(key.url);});task.deadline=Date.now()+work.timeLeft();task.work=work;task.early=early;pending.set(key.url,task);ctx.waitUntil(task.catch(()=>{}));
   return task;
  }
  if(Number.isFinite(age)&&age>=0&&age<RETAIN_SECONDS*1000){
   const stale=!draw&&age>=FRESH_MS;
-  if(stale&&!pending.has(key.url)&&await permit(env,'WORK_LIMIT','topics'))refresh();
+  if(stale&&!pending.has(key.url))refresh();
   return respond({...stored,stale},draw?'REPLAY':stale?'STALE':'HIT');
  }
- if(!pending.has(key.url)&&!await permit(env,'WORK_LIMIT','topics'))return limited();
  let timer;
  try{
   const task=refresh();
   const answer=await Promise.race([task,task.early,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),9000);})].filter(Boolean)).catch(error=>{work.absorb(task.work);throw error;});
   work.absorb(task.work);
+  if(answer?.limited)return limited();
   if(answer)return respond(answer,draw?'FRESH':'MISS');
   const articles=readyArticles(progress.get(key.url)?.chosen||[],topic,lang);
   if(articles.length)return respond({articles,partial:true},draw?'FRESH':'MISS');

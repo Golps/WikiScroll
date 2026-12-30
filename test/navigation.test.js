@@ -77,7 +77,7 @@ function harness(count, height = 700, anims = null, reduced = false, touch = fal
     cancelAnimationFrame: id => raf.delete(id),
     setTimeout(fn, ms) { timers.set(++timer, {fn, at:now + ms}); return timer; },
     clearTimeout(id) { timers.delete(id); },
-    resetFeed() { refreshes++; dispatch('window', 'feed-reset'); }, toast() {}, preloadQueueImages() {},
+    retryFeed() { refreshes++; dispatch('window', 'feed-reset'); }, toast() {}, preloadQueueImages() {},
     ensureFeedAhead() {
       ensureCalls++;
       while (supply > 0) {

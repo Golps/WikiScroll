@@ -1104,9 +1104,18 @@ let libraryExhausted=false;
 function libraryLang(){return curMode==='how'?voyageLang():curLang;}
 function libraryFor(lang=libraryLang()){
   let entry=libraries.get(lang);
-  if(!entry)libraries.set(lang,entry={lang,manifest:null,loadedAt:0,task:null,failedUntil:0,drawn:new Map()});
+  if(!entry)libraries.set(lang,entry={lang,manifest:null,loadedAt:0,task:null,failedUntil:0,interrupted:false,drawn:new Map()});
   return entry;
 }
+// Only a dropped request can be retried early, and only for this edition.
+// Keep HTTP failures, missing editions and Worker/API deadlines intact.
+function retryInterruptedLibrary(){
+  const library=libraries.get(libraryLang());
+  if(!library?.interrupted||navigator.onLine===false)return;
+  library.interrupted=false;
+  library.failedUntil=0;
+}
+function retryFeed(){retryInterruptedLibrary();resetFeed();}
 async function libraryJSON(url,ms,cache='default',controllers){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
   controllers?.add(controller);
@@ -1123,6 +1132,7 @@ function libraryManifest(library,refresh=false){
   if(early)window.WSLibraryPrefetch=null;
   library.task??=(early?Promise.race([early,new Promise(resolve=>setTimeout(resolve,4000,null))]):libraryJSON(`${LIBRARY_ROOT}${library.lang}/current.json`,4000,refresh?'reload':'default')).then(data=>{
     library.task=null;
+    library.interrupted=data===null;
     // A language whose first library isn't up yet is left to the Worker for a while.
     if(data?.missing&&(!refresh||!library.manifest))library.failedUntil=Date.now()+30*6e4;
     if(data?.v!==1||!data.sets||typeof data.base!=='string')return null;
@@ -1255,7 +1265,11 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     }
   }
   const end=()=>{if(!libraryDraw.offered)return null;libraryExhausted=true;return [];};
-  const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
+  const unavailable=interrupted=>{
+    library.interrupted=interrupted;
+    library.failedUntil=Date.now()+6e4;
+    return null;
+  };
   const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true,onOpening):[];
   if(groups.length===1){
     const choice=pick(families,false);
@@ -1264,7 +1278,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     if(gen!==fillGeneration)return [];
     if(!Array.isArray(cards)){
       if(cards?.missing&&!retried)return renew();
-      return unavailable();
+      return unavailable(cards===null);
     }
     record(choice,cards);
     return cards.filter(a=>a?.src===curMode);
@@ -1287,7 +1301,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
   const plans=choose();
   if(!plans.length){
     if(!libraryDraw.failedGroups)return end();
-    libraryDraw.failedGroups=0;return unavailable();
+    libraryDraw.failedGroups=0;return unavailable(libraryDraw.interrupted);
   }
   noteSpentTopics(spent);
   let failed=0;
@@ -1331,11 +1345,13 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     // Only pause after a full rotation fails. Other topics may still
     // have buffered cards or undrawn shards worth trying.
     if(!results.some(Array.isArray)&&!plans.some(p=>p.pool?.length)){
+      // A single HTTP error keeps the entire failed rotation on backoff.
+      libraryDraw.interrupted=(!libraryDraw.failedGroups||libraryDraw.interrupted)&&results.every(cards=>cards===null);
       failed=libraryDraw.failedGroups+plans.length+spent.length;
     }
   }
   libraryDraw.failedGroups=failed%groups.length;
-  if(failed===groups.length)return unavailable();
+  if(failed===groups.length)return unavailable(libraryDraw.interrupted);
   const opening=libraryDraw.topicVisits<groups.length;
   libraryDraw.topicVisits+=plans.length;
   libraryDraw.topicCursor=(plans.at(-1).index+1)%groups.length;
@@ -1792,7 +1808,7 @@ function scheduleRefill() {
     if(queue.length<QUEUE_MIN)scheduleRefill();
   },delay);
 }
-window.addEventListener('online',()=>{refillAttempts=0;restoreWorkerCooldown();preloadQueueImages();fillQueue();});
+window.addEventListener('online',()=>{refillAttempts=0;retryInterruptedLibrary();restoreWorkerCooldown();preloadQueueImages();fillQueue();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){ensureFeedAhead();preloadQueueImages();fillQueue();}});
 function flushQueue(n=8) {
   const batch=withTodaySurprises(queue.splice(0,n));
@@ -2176,7 +2192,7 @@ const feedZoomed = () => window.visualViewport?.scale > 1.05;
       ptrTimer = null;
       ptr.classList.remove('loading');
       if (pullBlocked()) return;
-      resetFeed();
+      retryFeed();
       toast('Feed refreshed');
     }, 600);
   }, {passive:true});
@@ -2321,7 +2337,7 @@ function showError() {
   const msg=offline?"You're offline. Reconnect and try again. Your saved articles are still available.":'We’ll retry automatically.';
   const card = document.createElement('div'); card.className='card feed-error'+(offline?'':' feed-waiting');
   card.innerHTML = `<div class="err"><div class="err-ico">${uiIcon(offline?'offline':(isHow?'map':'sources'))}</div><div class="err-ttl">${title}</div><div class="err-msg">${msg}</div><button class="err-btn">Try again</button>${offline?'':'<p class="feed-waiting-saved">Your saved articles are still available.</p>'}</div>`;
-  card.querySelector('.err-btn').addEventListener('click', resetFeed);
+  card.querySelector('.err-btn').addEventListener('click', retryFeed);
   document.getElementById('feed').appendChild(card);
 }
 

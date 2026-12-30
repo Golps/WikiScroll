@@ -1223,8 +1223,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     if(!Array.isArray(cards))return;
     // An empty or fully filtered selection has no last card to attach an
     // end notice to. Leave it to the Worker if every shard was like this.
-    libraryDraw.offered ||= curMode!=='wiki'||(!curTopics.size&&!helpOnly())
-      ||cards.some(a=>a?.src==='wiki'&&canQueue(a));
+    libraryDraw.offered ||= cards.some(a=>a?.src===curMode&&canQueue(a));
     if(curMode!=='wiki')return;
     const i=recentWikiShards.findIndex(e=>e.drawn===drawn&&e.shard===shard);
     if(i>=0)recentWikiShards.splice(i,1);

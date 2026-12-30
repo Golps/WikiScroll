@@ -611,6 +611,44 @@ test('a used-up library setting ends without falling back to the live feed', asy
   h.run('scheduleRefill()');assert.equal(h.run('refillTimer'),null,'no refills after the end');
 });
 
+test('a default library opening with no readable cards stays eligible for live recovery',async()=>{
+  for(const mode of ['wiki','how'])for(const kind of ['empty','hidden','wrong source']){
+    const h=harness({librarySets:{[mode==='wiki'?'wiki-en-3':'how-en']:1}});
+    if(mode==='how')h.change("curMode='how'");
+    const original=h.context.fetch;
+    const hidden=mode==='wiki'?{mature:1}:{img:''};
+    const cards=kind==='empty'?[]:kind==='hidden'?[{...article(1,mode),...hidden}]:[article(1,mode==='wiki'?'how':'wiki')];
+    h.context.fetch=url=>url.endsWith('/current.json')?original(url):Response.json(cards);
+    let calls=0;
+    h.context.workerRequest=async()=>++calls===1?[]:batch(117,500,mode);
+    await h.run('fillQueue()');
+    const label=mode+' '+kind;
+    assert.equal(calls,1,label);
+    assert.equal(h.run('libraryExhausted'),false,label);
+    assert.ok(h.run('refillTimer'),label);
+    await h.fire(700);
+    assert.equal(calls,2,label);
+    assert.equal(h.state().articles[0],mode==='wiki'?'w500':'v500',label);
+  }
+});
+
+test('a default library with readable cards still ends after its last shard',async()=>{
+  for(const mode of ['wiki','how']){
+    const h=harness({librarySets:{[mode==='wiki'?'wiki-en-3':'how-en']:2}});
+    if(mode==='how')h.change("curMode='how'");
+    const original=h.context.fetch;
+    let shards=0;
+    h.context.fetch=url=>url.endsWith('/current.json')?original(url):Response.json(++shards===1?[]:batch(20,1,mode));
+    h.context.workerRequest=async()=>assert.fail('an exhausted library must not switch to the Worker');
+    await h.run('fillQueue()');
+    assert.equal(shards,2);
+    assert.equal(h.state().articles[0],mode==='wiki'?'w1':'v1');
+    assert.equal(h.run('libraryExhausted'),true);
+    assert.equal(h.run('refillTimer'),null);
+    assert.equal(h.directCalls,0);
+  }
+});
+
 test('the Worker serves when the library is unreachable or lacks the language', async () => {
   let h=harness({librarySets:null});
   let filling=h.run('fillQueue()');await settle();

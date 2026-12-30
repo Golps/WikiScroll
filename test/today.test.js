@@ -30,6 +30,43 @@ test('surprise candidates need a photo and an introduction, and never come from 
   assert.equal(seeds.find(a => a.id === 'w1').title, 'Page 1');
 });
 
+test('a death repeated as an event keeps its badge but stays out of the surprise sample', () => {
+  // June 29, 1967. Wikipedia lists the same subject under selected and deaths.
+  const actor = page(409842);
+  const {matches, seeds} = parseToday({
+    selected: [{year: 1967, text: 'Selected explanation', pages: [actor, page(1)]}],
+    events: [
+      {year: 1967, pages: [page(2)]},
+      {year: 1945, pages: [page(3)]},
+      {year: 1967, pages: [page(4)]},
+      {year: 1967, pages: [page(5)]},
+      {year: 1967, pages: [page(6)]},
+    ],
+    deaths: [
+      {year: 1967, pages: [actor, page(4)]},
+      {year: 1967, pages: [page(2)]},
+      {year: 1969, pages: [page(3)]},
+      {year: 1967, pages: [page(5, {namespace: {id: 1}})]},
+      {year: 1967, pages: [page(6, {type: 'disambiguation'})]},
+    ],
+  }, 'en');
+  assert.deepEqual(matches.w409842, {k: 'event', y: 1967, text: 'Selected explanation'});
+  assert.equal(matches.w1, undefined);
+  assert.deepEqual(seeds.map(a => a.id), ['w3', 'w4', 'w5', 'w6']);
+});
+
+test('an overlapping death cannot consume a reservoir slot or suppress another anniversary', () => {
+  const p = page(37190);
+  const events = Array.from({length: 119}, (_, i) => ({year: 1170, pages: [page(i + 1)]}));
+  const deaths = [{year: 1170, pages: [page(37190, {thumbnail: undefined})]}, {year: 2025, pages: [page(120)]}];
+  const {seeds} = parseToday({
+    selected: [{year: 1170, pages: [p]}], events, births: [{year: 1934, pages: [page(120)]}], deaths,
+  }, 'en', () => assert.fail('120 eligible subjects fit without a replacement draw'));
+  assert.equal(seeds.length, 120);
+  assert.equal(seeds.at(-1).id, 'w120');
+  assert.deepEqual(parseToday({events: [{year: 1170, pages: [p]}]}, 'es').seeds.map(a => a.id), ['w37190']);
+});
+
 test('a missing or broken feed yields nothing rather than an error', () => {
   for (const value of [null, {}, {births: 'x'}, {events: [{pages: [{pageid: -1}]}]}]) assert.deepEqual(parseToday(value, 'en').matches, {});
 });
@@ -89,6 +126,21 @@ test('only unique eligible candidates count toward the sample, even after the ca
   assert.ok(!seeds.some(s => ['w121', 'w123'].includes(s.id)));
 });
 
+test('a cached surprise list from before the death filter is rebuilt and then reused', async () => {
+  const calls = [], cache = cacheStore(), url = new URL('https://w.test/api/today?lang=en&md=12-29');
+  const entry = {year: 1170, pages: [page(37190)]};
+  cache.m.set('https://wikiscroll.com/__today/v4/en/12-29', Response.json({seeds: [{id: 'w37190'}]}));
+  const opts = {...options(() => ({events: [entry], deaths: [entry]}), calls),
+    work: {cache, timeLeft: () => 10000}};
+  const fresh = await (await todayResponse(url, {}, opts)).json();
+  assert.deepEqual(fresh.seeds, []);
+  assert.deepEqual(fresh.matches.w37190, {k: 'event', y: 1170});
+  const hit = await todayResponse(url, {}, opts);
+  assert.equal(hit.headers.get('X-Cache'), 'HIT');
+  assert.deepEqual(await hit.json(), fresh);
+  assert.equal(calls.length, 1);
+});
+
 test('explanations use the same feed and cache as badges, including older badge-only responses', async () => {
   const calls = [], cache = cacheStore();
   const opts = {...options(() => ({events: [{text: 'Se inaugura el museo.', pages: [page(1)]}]}), calls),
@@ -98,7 +150,7 @@ test('explanations use the same feed and cache as badges, including older badge-
   assert.equal(fresh.matches.w1.text, 'Se inaugura el museo.');
   assert.deepEqual(await get('09-23'), fresh);
   const old = {lang: 'es', matches: {w1: {k: 'event', y: 1999}}, seeds: []};
-  cache.m.set('https://wikiscroll.com/__today/v4/es/09-22', Response.json(old));
+  cache.m.set('https://wikiscroll.com/__today/v5/es/09-22', Response.json(old));
   assert.deepEqual(await get('09-22'), old);
   assert.deepEqual(calls, ['https://es.wikipedia.org/api/rest_v1/feed/onthisday/all/09/23']);
 });
@@ -116,7 +168,7 @@ test('the endpoint validates input and caches each language and date', async () 
     assert.equal(calls.length, 1); assert.equal(again.headers.get('X-Cache'), 'HIT');
     const unsupported = await todayResponse(new URL('https://w.test/api/today?lang=ja&md=09-23'), {}, options(() => ({}), calls));
     assert.deepEqual((await unsupported.json()).matches, {});
-    assert.match(cache.m.get('https://wikiscroll.com/__today/v4/ja/09-23').headers.get('Cache-Control'), /max-age=21600/, 'editions without the list are settled for the day');
+    assert.match(cache.m.get('https://wikiscroll.com/__today/v5/ja/09-23').headers.get('Cache-Control'), /max-age=21600/, 'editions without the list are settled for the day');
   } finally { globalThis.caches = original; }
 });
 
@@ -128,7 +180,7 @@ test('a failed feed is a temporary error, never a cached empty day', async () =>
     assert.equal(failed.status, 503, 'the browser must not accept a timeout as a day without anniversaries');
     assert.equal(failed.headers.get('Retry-After'), '120');
     assert.equal(failed.headers.get('Cache-Control'), 'no-store', 'browsers never keep the failure');
-    assert.match(cache.m.get('https://wikiscroll.com/__today/v4/es/09-23').headers.get('Cache-Control'), /max-age=120/, 'the edge retries after two minutes');
+    assert.match(cache.m.get('https://wikiscroll.com/__today/v5/es/09-23').headers.get('Cache-Control'), /max-age=120/, 'the edge retries after two minutes');
     const during = await todayResponse(url, {}, options(() => feed, calls));
     assert.equal(during.status, 503, 'the short failure marker is served as an error too');
     assert.equal(calls.length, 1, 'no extra upstream request while the marker lasts');

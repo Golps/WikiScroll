@@ -4,14 +4,36 @@ import {runInNewContext} from 'node:vm';
 import {LANGS} from '../worker/languages.js';
 import assert from 'node:assert/strict';
 import {decodeCollection,collectionResponse} from '../worker/collections.js';
+const previewImage='https://wikiscroll.com/images/og-discovery-v12.png';
 const c={v:1,name:'A curious weekend',items:[{id:'w123',lang:'en',title:'Mountains & sea',body:'A place to explore.'}]};
 const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
 test('collection snapshot round trips Unicode',()=>assert.deepEqual(decodeCollection(encode({...c,name:'Café & coast'})),{...c,name:'Café & coast'}));
 test('collection rejects external URLs, malformed IDs and oversized links',()=>{assert.throws(()=>decodeCollection(encode({...c,items:[{...c.items[0],id:'https://evil.test'}]})));assert.throws(()=>decodeCollection('x'.repeat(12001)));assert.throws(()=>decodeCollection(encode({...c,items:[]})));});
-test('collection image serves a prebuilt PNG without source lookups or runtime rendering',async()=>{
- let calls=0;const env={ASSETS:{fetch:async request=>{calls++;assert.equal(new URL(request.url).pathname,'/images/og-discovery-v12.png');return new Response(new Uint8Array([137,80,78,71]));}}};
- const response=await collectionResponse(new Request('https://wikiscroll.com/collection.png?c='+encode({...c,name:'<img>'})),{},env);
- assert.equal(response.status,200);assert.equal(response.headers.get('Content-Type'),'image/png');assert.equal(calls,1);assert.equal((await response.arrayBuffer()).byteLength,4);
+test('legacy collection images serve the static PNG without forwarding or caching collection data',async()=>{
+ const requests=[];
+ const env={ASSETS:{fetch:async request=>{
+  requests.push(request.url);
+  return new Response(new Uint8Array([137,80,78,71]),{headers:{'Cache-Control':'public,max-age=86400'}});
+ }}};
+ const url='https://wikiscroll.com/collection.png?v=46&c='+encode({...c,name:'<img>'});
+ const response=await collectionResponse(new Request(url),{},env);
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get('Content-Type'),'image/png');
+ assert.deepEqual(requests,[previewImage]);
+ assert.equal((await response.arrayBuffer()).byteLength,4);
+ assert.equal(response.headers.get('Cache-Control'),'no-store');
+});
+test('legacy collection image failures stay out of public caches',async()=>{
+ const request=new Request('https://wikiscroll.com/collection.png?c='+encode(c));
+ const denied=await collectionResponse(request,{},{},{charge:()=>false});
+ assert.equal(denied.status,503);
+ assert.equal(denied.headers.get('Retry-After'),'5');
+ assert.equal(denied.headers.get('Cache-Control'),'no-store');
+ const missing=await collectionResponse(request,{},{ASSETS:{
+  fetch:async()=>new Response(null,{status:404,headers:{'Cache-Control':'public,max-age=3600'}})
+ }});
+ assert.equal(missing.status,404);
+ assert.equal(missing.headers.get('Cache-Control'),'no-store');
 });
 test('invalid shared collection returns 400, HEAD returns no body',async()=>{assert.equal((await collectionResponse(new Request('https://wikiscroll.com/collection?c=bad'),{})).status,400);const res=await collectionResponse(new Request('https://wikiscroll.com/collection?c='+encode(c),{method:'HEAD'}),{});assert.equal(await res.text(),'');});
 
@@ -81,6 +103,18 @@ test('a collection whose every article is gone answers 404, and an unanswered lo
  });
 });
 
+function assertPreviewImage(html){
+ const png=readFileSync(new URL('../public'+new URL(previewImage).pathname,import.meta.url));
+ assert.equal(png.toString('ascii',12,16),'IHDR');
+ assert.ok(html.includes('property="og:image" content="'+previewImage+'"'));
+ // PNG's IHDR stores the width and height as big-endian integers.
+ assert.equal(Number(html.match(/property="og:image:width" content="(\d+)"/)?.[1]),png.readUInt32BE(16));
+ assert.equal(Number(html.match(/property="og:image:height" content="(\d+)"/)?.[1]),png.readUInt32BE(20));
+}
+test('the reader declares the actual dimensions of the static preview image',()=>{
+ assertPreviewImage(readFileSync(new URL('../src/components/ReaderHead.astro',import.meta.url),'utf8'));
+});
+
 test('a 30-article multilingual collection shares, previews and imports using only its name and references',async()=>{
  const name='世界の発見'.repeat(16);
  const items=[...LANGS].flatMap(lang=>[{id:'w123',lang},{id:lang==='en'?'v456':'w456',lang}]);
@@ -104,7 +138,10 @@ test('a 30-article multilingual collection shares, previews and imports using on
   assert.equal(response.status,200);const html=await response.text();
   assert.match(html,/30 DISCOVERIES/);
   assert.ok(html.includes('rel="canonical" href="https://wikiscroll.com/collection?c='+code+'"'));
-  assert.equal(html.match(/collection\.png\?v=\d+&amp;c=([\w-]+)/)[1],code);
+  assert.ok(html.includes('property="og:url" content="https://wikiscroll.com/collection?c='+code+'"'));
+  assertPreviewImage(html);
+  assert.ok(html.includes('name="twitter:image" content="'+previewImage+'"'));
+  assert.doesNotMatch(html,/\/collection\.png/);
   const link=html.match(/importCollection=([\w-]+)/)[1];
   assert.equal(link,code,'verified titles, excerpts and image URLs must not inflate the import link');
   const imported=await get('/api/collection',link);await settle();

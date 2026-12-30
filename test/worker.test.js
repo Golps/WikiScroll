@@ -78,6 +78,17 @@ test('unfurl escapes article text and request URL',()=>{
   assert.match(html,/&lt;script&gt;/);
   assert.match(html,/&amp;lang=en/);
 });
+test('link previews finish a sentence or mark a shortened excerpt',()=>{
+  const fuji='Mount Fuji (富士山・富士の山, Fujisan, Fuji no Yama) is an active stratovolcano located on the Japanese island of Honshu, with a summit elevation of 3,776.24 m (12,389 ft 3 in).';
+  const render=body=>renderUnfurl({title:'Mount Fuji',body},'https://wikiscroll.com/?a=w46496','en');
+  const html=render(fuji+' It is the highest mountain in Japan, the second-highest volcano on any Asian island.');
+  for(const name of ['description','og:description','twitter:description'])assert.ok(html.includes(name+'" content="'+fuji+'"'));
+  const ja='嵐山は桜や紅葉の名所である。'.repeat(6);
+  assert.ok(render(ja+'山'.repeat(150)).includes('og:description" content="'+ja+'"'));
+  assert.ok(render('volcano '.repeat(30)).includes('og:description" content="'+'volcano '.repeat(24).trimEnd()+'…"'));
+  assert.ok(render('山'.repeat(198)+'🗻'.repeat(4)).includes('og:description" content="'+'山'.repeat(198)+'🗻…"'));
+  assert.ok(render('One intact sentence.').includes('og:description" content="One intact sentence."'));
+});
 test('Retry-After seconds and HTTP dates are honored',()=>{
   assert.equal(retryDelay('180',0),180000);
   assert.equal(retryDelay('Thu, 01 Jan 1970 00:03:00 GMT',0),180000);
@@ -123,6 +134,66 @@ test('overlapping requests share in-flight work; batch and depth have distinct c
     await api.fetch(request('batch=4&depth=3'),env,jobs);await jobs.done();
     await api.fetch(request('batch=3&depth=4'),env,jobs);await jobs.done();
     assert.equal(count,6);assert.equal(cache.entries.size,3);
+  },cache);
+});
+for(const [scope,path,otherPath] of [
+  ['feed','articles?batch=54','articles?batch=55'],
+  ['topics','topics?topic=space&batch=54','topics?topic=space&batch=55'],
+  ['travel','travel?style=culture','travel?style=nature'],
+])test(scope+' readers share a pending work permit per page and can retry a denial',async()=>{
+  let permits=0,upstream=0,refilled=false,release;
+  const gate=new Promise(resolve=>release=resolve);
+  const WORK_LIMIT={async limit({key}){
+    if(key!=='wikiscroll:'+scope)return {success:true};
+    const success=++permits===1||refilled;
+    await gate;
+    return {success};
+  }};
+  const cache=edgeCache(),kyoto=page(7,{title:'Kyoto'});
+  await mocked(async url=>{
+    upstream++;
+    if(new URL(url).searchParams.has('cmtitle'))return Response.json({query:{categorymembers:[kyoto]}});
+    return data([kyoto]);
+  },async(api,jobs)=>{
+    const ask=(page,REQUEST_LIMIT=allow)=>api.fetch(new Request('https://wikiscroll.com/api/'+page),{WORK_LIMIT,REQUEST_LIMIT},jobs);
+    const readers=[ask(path),ask(path),ask(scope==='feed'?path+'&resume=1':path)];
+    await settle();
+    const blocked=ask(path,{limit:async()=>({success:false})});
+    const other=[ask(otherPath),ask(otherPath)];
+    await settle();release();
+    const responses=await Promise.all(readers);
+    assert.deepEqual(responses.map(r=>r.status),[200,200,200]);
+    for(const response of responses)assert.equal((await response.json()).articles[0].title,'Kyoto');
+    assert.equal((await blocked).status,429,'the per-reader limit still runs before joining');
+    for(const response of await Promise.all(other)){
+      assert.equal(response.status,429);assert.equal(response.headers.get('Retry-After'),'60');
+      assert.equal(response.headers.get('Cache-Control'),'no-store');
+    }
+    await jobs.done();
+    assert.equal(permits,2);assert.equal(cache.entries.size,1);
+    if(scope==='travel')assert.equal(upstream,1);
+    assert.equal((await ask(path)).headers.get('X-Cache'),'HIT');
+    refilled=true;
+    assert.equal((await ask(otherPath)).status,200,'retry after denial starts a new job');
+    assert.equal(permits,3);
+  },cache);
+});
+for(const [scope,path,key] of [
+  ['feed','articles?batch=56','articles?version=8&mode=wiki&lang=en&depth=3&batch=56'],
+  ['topics','topics?topic=space&batch=56','topics?v=9&topic=space&lang=en&depth=3&batch=56'],
+])test(scope+' shares a denied refresh without blocking stale cards',async()=>{
+  let permits=0,upstream=0;
+  const cache=edgeCache(),base='https://wikiscroll.com/api/';
+  await cache.put(new Request(base+key),Response.json({articles:[{id:'w90'}],cached_at:new Date(Date.now()-180000).toISOString()}));
+  const WORK_LIMIT={async limit(){permits++;await settle();return {success:false};}};
+  await mocked(async()=>{upstream++;return data([]);},async(api,jobs)=>{
+    const ask=()=>api.fetch(new Request(base+path),{...env,WORK_LIMIT},jobs);
+    for(const response of await Promise.all([ask(),ask(),ask()])){
+      assert.equal(response.headers.get('X-Cache'),'STALE');
+      assert.equal((await response.json()).articles[0].id,'w90');
+    }
+    await jobs.done();
+    assert.equal(permits,1);assert.equal(upstream,0);
   },cache);
 });
 test('stale edge supply is returned while a refresh runs in the background',async()=>{
@@ -229,6 +300,49 @@ test('bot deep links get article-specific metadata',async()=>{
     assert.match(upstreamURL,/fr.wikipedia.org/);assert.equal(response.headers.get('Cache-Control'),'private, no-store');
   });
 });
+test('shared guides can reuse only a verified photo for that edition and page without new upstream requests',async()=>{
+  const original=globalThis.HTMLRewriter,cache=edgeCache();
+  const file='Kyoto-Arashiyama-Nonomiya-banner.jpg';
+  const image='https://thumb.wikimedia.org/wikipedia/commons/thumb/7/71/'+file+'/960px-'+file;
+  let requests=0,attr;
+  globalThis.HTMLRewriter=class {
+    on(selector,handler){assert.equal(selector,'head');this.handler=handler;return this;}
+    transform(response){this.handler.element({setAttribute(name,value){attr=[name,value];}});return response;}
+  };
+  try{
+    await mocked(async url=>{
+      requests++;
+      if(new URL(url).hostname==='commons.wikimedia.org')return data([page(99,{title:'File:'+file,imageinfo:[{thumburl:image,width:2100,height:300}]})]);
+      return data([page(3977,{title:'嵐山',thumbnail:undefined,images:[{ns:6,title:'ファイル:'+file}]})]);
+    },async(api,jobs)=>{
+      const path='https://wikiscroll.com/?a=v3977&lang=ja';
+      const validators={'If-None-Match':'"home"','If-Modified-Since':'Sat, 12 Dec 2026 10:00:00 GMT'};
+      const assets={...env,ASSETS:{fetch:async req=>
+        req.headers.has('If-None-Match')||req.headers.has('If-Modified-Since')?new Response(null,{status:304}):
+        new Response('<head></head>',{headers:{'Content-Type':'text/html',ETag:'"home"','Last-Modified':validators['If-Modified-Since']}})}};
+      const open=(url,headers={})=>api.fetch(new Request(url,{headers}),assets,jobs);
+      for(const query of ['?a=v3977&lang=','?a=v3977&lang=ko','?a=w46496&lang='])await open('https://wikiscroll.com/'+query,{'User-Agent':'iMessageBot'});
+      assert.equal((await open(path,validators)).status,304,'an ordinary shell may still revalidate');
+      await open(path+'&img='+image);
+      assert.equal(attr,undefined);assert.equal(requests,0,'a cold visit never requests a preview');
+      const preview=await api.fetch(new Request(path,{headers:{'User-Agent':'iMessageBot'}}),env,jobs);
+      assert.ok((await preview.text()).includes(image));await jobs.done();
+      const calls=requests;
+      for(const other of [path.replace('ja','en'),path.replace('3977','3978'),path.replace('v3977','w3977')])await open(other);
+      assert.equal(attr,undefined);
+      const response=await open(path,validators);
+      assert.equal(response.status,200);assert.equal(response.headers.has('ETag'),false);assert.equal(response.headers.has('Last-Modified'),false);
+      assert.deepEqual(attr,['data-guide-photo-ja-v3977',image]);
+      assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+      attr=undefined;
+      assert.equal((await open('https://wikiscroll.com/',validators)).status,304);
+      for(const [key,value] of cache.entries)cache.entries.set(key,Response.json({...await value.clone().json(),img:'https://thumb.wikimedia.org.evil.test/image.jpg'}));
+      assert.equal((await open(path)).headers.get('Cache-Control'),'no-cache');
+      assert.equal(attr,undefined);assert.equal(requests,calls);
+    },cache);
+  }finally{globalThis.HTMLRewriter=original;}
+});
+
 test('travel filters are relayed to Wikivoyage and preserve pagination without requiring photos',async()=>{
  let upstreamURL;
  await mocked(async url=>{if(new URL(url).searchParams.has('generator'))upstreamURL=new URL(url);return Response.json({query:{pages:{7:page(7,{thumbnail:undefined,title:'Kyoto',extract:'Kyoto is a city in Japan, famous for its temples, gardens and old wooden streets.'})}},continue:{gsroffset:20}});},async worker=>{
@@ -570,6 +684,41 @@ test('a misspelled place that finds nothing comes back with a suggestion',async(
   },async worker=>{
     const body=await (await worker.fetch(new Request('https://wikiscroll.com/api/travel?lang=en&place=Japn'),env,ctx)).json();
     assert.deepEqual(body,{articles:[],next:null,suggestion:'Japan'});
+  });
+});
+test('travel corrections round-trip qualified names and combining marks through the place filter',async()=>{
+  const cases=[
+    ['Ayrr','ayr (Scotland)','Ayr (Scotland)'],
+    ['Georjia','Georgia (U.S. state)','Georgia (U.S. state)'],
+    ['Monreal','Montre\u0301al','Montréal'],
+  ];
+  const searched=[];
+  await mocked(async url=>{
+    const p=new URL(url).searchParams;
+    if(p.get('list')==='search'){
+      const suggestion=cases.find(([place])=>place===p.get('srsearch'))?.[1];
+      return Response.json({query:{searchinfo:{suggestion},search:[]}});
+    }
+    if(p.has('generator'))searched.push(JSON.parse(p.get('gsrsearch')));
+    return data([]);
+  },async(worker,jobs)=>{
+    const ask=async place=>(await worker.fetch(new Request('https://wikiscroll.com/api/travel?lang=en&place='+encodeURIComponent(place)),env,jobs)).json();
+    for(const [place,,expected] of cases){
+      const {suggestion}=await ask(place);
+      assert.equal(suggestion,expected);
+      await ask(suggestion);
+      assert.equal(searched.at(-1),expected);
+    }
+  });
+});
+test('a travel correction must fit one place without truncation',async()=>{
+  let suggestion;
+  await mocked(async url=>new URL(url).searchParams.get('list')==='search'
+    ?Response.json({query:{searchinfo:{suggestion},search:[]}}):data([]),async(worker,jobs)=>{
+    for(suggestion of ['Paris, Tokyo','Rio ou Lima','a'.repeat(81),'ß'+'a'.repeat(79),'páris',{title:'Paris'}]){
+      const response=await worker.fetch(new Request('https://wikiscroll.com/api/travel?lang=fr&place=Paris'),env,jobs);
+      assert.deepEqual(await response.json(),{articles:[],next:null});
+    }
   });
 });
 test('a travel guide without an introduction is found through its opening text',async()=>{

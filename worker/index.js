@@ -114,6 +114,11 @@ function startBatch(key,lang,mode,depth,cache,ctx,work) {
   const entry={ready,complete:null,snapshot:()=>[],finished:false,work,deadline:Date.now()+work.timeLeft()};
   inFlight.set(id,entry);
   entry.complete=(async()=>{
+    // Charge one permit per job, including readers arriving during the check.
+    // Share a plain result so each caller can build its own 429 response.
+    if(!await permit(work.env,'WORK_LIMIT','feed')){
+      const denied={limited:true};deliver(denied);return denied;
+    }
     // Popular and Known sample Wikipedia's vital articles (vital.js).
     if(mode==='wiki'&&depth<=2){
       const info={};
@@ -183,7 +188,7 @@ function startBatch(key,lang,mode,depth,cache,ctx,work) {
   return entry;
 }
 
-async function articles(request,url,ctx,env,work) {
+async function articles(request,url,ctx,work) {
   const mode=url.searchParams.get('mode')||'wiki';
   const requested=url.searchParams.get('lang')||'en';
   const n=Number(url.searchParams.get('n')||20);
@@ -204,13 +209,13 @@ async function articles(request,url,ctx,env,work) {
   const age=valid?Date.now()-Date.parse(stored.cached_at):Infinity;
   if(valid&&age<RETAIN_SECONDS*1000){
     const stale=!draw&&age>=FRESH_MS;
-    if(stale&&!inFlight.has(key.url)&&await permit(env,'WORK_LIMIT','feed'))ctx.waitUntil(startBatch(key,lang,mode,depth,cache,ctx,work).complete);
+    if(stale&&!inFlight.has(key.url))ctx.waitUntil(startBatch(key,lang,mode,depth,cache,ctx,work).complete);
     return json({...stored,articles:stored.articles.slice(0,n),stale},200,{'X-Cache':draw?'REPLAY':stale?'STALE':'HIT'});
   }
-  if(!inFlight.has(key.url)&&!await permit(env,'WORK_LIMIT','feed'))return limited();
   const pending=startBatch(key,lang,mode,depth,cache,ctx,work);
   ctx.waitUntil(pending.complete);
   let result=await within(url.searchParams.get('resume')==='1'?pending.complete:pending.ready,RESPONSE_BUDGET_MS);
+  if(result?.limited)return limited();
   if(!result)result={articles:pending.snapshot(),cached_at:new Date().toISOString()};
   // A coalesced request reports the shared job's failure and retry time.
   work.absorb(pending.work);
@@ -228,8 +233,19 @@ async function articles(request,url,ctx,env,work) {
   return json({...result,articles:result.articles.slice(0,n),partial:!pending.finished,...(paused?{code:work.reason}:{})},200,{'X-Cache':draw?'FRESH':'MISS',...(paused?{'Retry-After':String(work.retrySeconds())}:{})});
 }
 
+function previewExcerpt(body) {
+  const text=body.replace(/\s*—\s*/g, ', ').trim();
+  const chars=Array.from(text);
+  if(chars.length<=200)return text;
+  // Prefer a complete sentence. A decimal point is not a sentence break.
+  const sentence=text.match(/^.{59,199}(?:[。！？]|[.!?؟](?=\s))/u);
+  if(sentence)return sentence[0];
+  const clipped=chars.slice(0,199).join(''),space=clipped.lastIndexOf(' ');
+  return (space>=100?clipped.slice(0,space):clipped).trimEnd()+'…';
+}
+
 export function renderUnfurl(meta,url,lang) {
-  const title=escape(meta.title+' | WikiScroll'),description=escape(meta.body.replace(/\s*—\s*/g, ', ').slice(0,200));
+  const title=escape(meta.title+' | WikiScroll'),description=escape(previewExcerpt(meta.body));
   const img=escape(meta.img||'https://wikiscroll.com/images/og-discovery-v12.png');
   const canonical=escape(url);
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${title}</title><meta name="robots" content="noindex,follow"><meta name="description" content="${description}"><link rel="canonical" href="${canonical}"><meta property="og:type" content="article"><meta property="og:url" content="${canonical}"><meta property="og:title" content="${title}"><meta property="og:description" content="${description}"><meta property="og:image" content="${img}"><meta property="og:site_name" content="WikiScroll"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${img}"></head><body><h1>${title}</h1><p>${description}</p><a href="${canonical}">Open in WikiScroll</a></body></html>`;
@@ -330,8 +346,9 @@ async function handle(request,env,ctx,work) {
         expireJobs(travelPending);
         try{const hit=await cache?.match(key);if(hit)return json(await hit.json(),200,{'X-Cache':'HIT'});}catch{}
         if(travelPending.has(key.url))return replay(await travelPending.get(key.url));
-        if(!await permit(env,'WORK_LIMIT','travel'))return limited();
         const job=(async()=>{
+        // The permit is part of the shared job, just like the search.
+        if(!await permit(env,'WORK_LIMIT','travel'))return limited();
         const started=Date.now(),limit=String(places.length>1?Math.ceil(30/places.length):30);
         const searches=await Promise.all((places.length?places:[null]).map(async(place,i)=>{
           if(cursor[i]===null)return {place,pages:[],next:null};
@@ -386,8 +403,14 @@ async function handle(request,env,ctx,work) {
         // A misspelled place finds nothing: offer the search engine's correction.
         if(!found.length&&places.length===1&&cursor[0]===0){
           const hint=await upstream(apiURL(lang,'how',{list:'search',srsearch:places[0],srnamespace:'0',srinfo:'suggestion',srlimit:'1',srprop:''}));
-          const suggestion=String(hint?.query?.searchinfo?.suggestion||'').replace(/[^\p{L}\p{N}\s'-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,80);
-          if(suggestion&&fold(suggestion)!==fold(places[0]))body.suggestion=suggestion.charAt(0).toLocaleUpperCase(lang)+suggestion.slice(1);
+          // The search button resubmits this as one place. Keep the same
+          // qualifiers and accents as a typed destination, without truncation.
+          const raw=hint?.query?.searchinfo?.suggestion;
+          const names=typeof raw==='string'&&raw.length<=80?parsePlaces(raw,requested):[];
+          if(names.length===1&&fold(names[0])!==fold(places[0])){
+            const suggestion=names[0].charAt(0).toLocaleUpperCase(lang)+names[0].slice(1);
+            if(suggestion.length<=80)body.suggestion=suggestion;
+          }
           if(!hint)complete=false;
         }
         // Only a page where every guide's introduction arrived is cached. A
@@ -410,14 +433,16 @@ async function handle(request,env,ctx,work) {
         return request.method==='HEAD'?new Response(null,response):response;
       }
       if(url.pathname==='/api/articles'){
-        const response=await articles(request,url,ctx,env,work);
+        const response=await articles(request,url,ctx,work);
         return request.method==='HEAD'?new Response(null,response):response;
       }
       return json({error:'Not found'},404);
     }
     if(!['GET','HEAD'].includes(request.method))return new Response('Method not allowed',{status:405,headers:{Allow:'GET, HEAD'}});
-    const id=url.searchParams.get('a'),lang=url.searchParams.get('lang')||'en';
-    if(id&&/^[wv][1-9]\d{0,11}$/.test(id)&&LANGS.has(lang)&&BOTS.test(request.headers.get('User-Agent')||'')){
+    const id=url.searchParams.get('a'),lang=url.searchParams.get('lang')??'en';
+    const guide=/^v[1-9]\d{0,11}$/.test(id)&&VOYAGE_LANGS.has(lang);
+    const preview=BOTS.test(request.headers.get('User-Agent')||'');
+    if(preview&&(guide||(/^w[1-9]\d{0,11}$/.test(id)&&LANGS.has(lang)))){
       let meta;try{meta=await verifiedArticle(id,lang,env,ctx,work);}catch{return new Response('Preview temporarily unavailable',{status:503,headers:{'Retry-After':'60'}});}
       if(meta){
         // Never let a cached bot response become a human's app shell.
@@ -442,12 +467,29 @@ async function handle(request,env,ctx,work) {
       headers.set('Vary','Accept');
       return new Response(response.body,{status:response.status,headers});
     }
+    // PageImages omits some Wikivoyage banners. A preview may have
+    // verified one already. Never initiate or wait for that work here.
+    let photo='';
+    if(guide&&!preview&&page==='home'&&request.method==='GET'){
+      const meta=await verifiedArticle(id,lang,env,ctx,work,{cacheOnly:true});
+      if(meta?.id===id&&meta.lang===lang)photo=imageURL(meta.img);
+      if(photo){
+        // A 304 for the ordinary shell would omit the new photo.
+        request=new Request(request);
+        request.headers.delete('If-None-Match');request.headers.delete('If-Modified-Since');
+      }
+    }
     let response=await env.ASSETS.fetch(request);
     if(response.status===404&&url.pathname.startsWith('/_astro/'))return fromAnotherRelease(request,url,env,response);
     if(response.headers.get('content-type')?.includes('text/html')){
       const headers=new Headers(response.headers);headers.set('Cache-Control','no-cache');headers.set('Vary','Accept, User-Agent');
       if(page==='home')headers.set('Link',HOME_LINKS);
+      if(photo&&response.ok){
+        headers.set('Cache-Control','private, no-store');
+        headers.delete('ETag');headers.delete('Last-Modified');
+      }
       response=new Response(response.body,{status:response.status,headers});
+      if(photo&&response.ok)response=new HTMLRewriter().on('head',{element(el){el.setAttribute(`data-guide-photo-${lang}-${id}`,photo);}}).transform(response);
       const mapKey=env.CARTO_BASEMAP_KEY;
       if(page==='home'&&typeof mapKey==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(mapKey)){
         response=new HTMLRewriter().on('meta[name="carto-basemap-key"]',{element(el){el.setAttribute('content',mapKey);}}).transform(response);

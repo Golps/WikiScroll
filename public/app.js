@@ -402,7 +402,7 @@ document.addEventListener('error', event => {
   }
   // A 960px thumbnail Wikimedia can't serve right now (not yet rendered, or
   // rate-limited) often exists at the smaller standard 500px width.
-  const smaller = img.getAttribute('src')?.replace(/\/((?:lang[a-z-]+-)?)960px-([^/?]+)(\?[^/]*)?$/, '/$1500px-$2$3');
+  const smaller = img.getAttribute('src')?.replace(/\/((?:lang[a-z-]+-|lossy-page[1-9]\d*-)?)960px-([^/?]+)(\?[^/]*)?$/, '/$1500px-$2$3');
   if (!img.dataset.imageSmaller && navigator.onLine && smaller && smaller !== img.getAttribute('src')) {
     img.dataset.imageSmaller = '1';
     img.src = smaller;
@@ -411,7 +411,7 @@ document.addEventListener('error', event => {
   // The library picks Commons or the wiki's own upload folder from the dumps;
   // the thumbnail path is the same in both, so a link that still fails tries the
   // other one: any wiki's own folder tries Commons, Commons tries English Wikipedia's.
-  const moved = img.getAttribute('src')?.replace(/^(https:\/\/upload\.wikimedia\.org\/)(?:wikipedia\/commons|(wikipedia|wikivoyage)\/[a-z-]+)\/thumb\//, (_, host, local) => host + (local ? 'wikipedia/commons' : 'wikipedia/en') + '/thumb/');
+  const moved = img.getAttribute('src')?.replace(/^(https:\/\/(?:upload|thumb)\.wikimedia\.org\/)(?:wikipedia\/commons|(wikipedia|wikivoyage)\/[a-z-]+)\/thumb\//, (_, host, local) => host + (local ? 'wikipedia/commons' : 'wikipedia/en') + '/thumb/');
   if (!img.dataset.imageMoved && navigator.onLine && moved && moved !== img.getAttribute('src')) {
     img.dataset.imageMoved = '1';
     img.src = moved;
@@ -436,19 +436,21 @@ function shuffled(items) {
 // politician", "species of beetle") or the matching "is a …" phrase from the
 // opening sentence. When nothing is conclusive the card keeps the neutral
 // Discovery label instead of a wrong guess.
+// Test the whole description before splitting on "of". A band of stars
+// would otherwise be classified from the single head noun "band".
 const CATEGORY_RULES = [
   ['biology', /\b(species|breed|subspecies|genus|family of (?:plants|insects|birds|fish|fungi|moths|beetles|snails|flowering plants)|plant|tree|shrub|grass|fungus|fungi|lichen|moss|algae?|bacteri\w*|virus|moth|beetle|butterfly|snail|slug|frog|toad|salamander|fish|shark|bird|mammal|rodent|reptile|lizard|snake|turtle|insect|wasp|spider|crustacean|moll?usc|coral|orchid|flowering plant|organism|protein|gene|enzyme|cultivar)\b/],
   ['sports', /\b(footballer|football|soccer|basketball|baseball|softball|cricketer|cricket|rugby|tennis|golfer|golf|ice hockey|hockey|hurler|hurling|volleyball|handball|olympics?|athlete|sprinter|swimmer|cyclist|boxer|wrestler|martial artist|racing driver|motorsport|racehorse|jockey|runner|judoka|player|sports?|sportsperson|championships?|tournament|league|referee|stadium|racecourse)\b/, /\b(television|tv|film|video game|novel)\b/],
   ['people', /\b(born \d{3,4}|politician|prime minister|president|minister|statesman|attorney|senator|legislator|mayor|governor|civil servant|administrator|official|stateswoman|actor|actress|singer|rapper|musician|composer|conductor|pianist|guitarist|violinist|writer|author|poet|novelist|playwright|screenwriter|journalist|painter|sculptor|artist|illustrator|photographer|architect|scientist|physicist|chemist|biologist|botanist|zoologist|entomologist|mathematician|astronomer|philosopher|historian|economist|sociologist|psychologist|anthropologist|linguist|scholar|academic|professor|engineer|inventor|explorer|bishop|archbishop|prelate|priest|cardinal|pope|rabbi|imam|monk|nun|saint|missionary|theologian|king|queen|emperor|empress|prince|princess|duke|duchess|countess|earl|baron|baroness|monarch|pharaoh|sultan|nobleman|noblewoman|aristocrat|general(?! (?:election|assembly|hospital|store|secretary|manager))|admiral|officer|soldier|judge|lawyer|jurist|diplomat|activist|businessman|businesswoman|businessperson|entrepreneur|executive|director|producer|comedian|fashion model|dancer|chef|physician|surgeon|nurse|teacher|educator|presenter|broadcaster|youtuber|socialite|spy|pirate|person)\b/],
-  ['music', /\b(album|song|single|ep by|extended play|mixtape|soundtrack|band|musical group|orchestra|choir|opera|operetta|symphony|concerto|sonata|string quartet|musical instrument|record label|music festival|musical composition|hymn|anthem|discography|music genre|genre of music|musical genre)\b/],
+  ['music', /\b(album|song|single|ep by|extended play|mixtape|soundtrack|band|musical group|orchestra|choir|opera|operetta|symphony|concerto|sonata|string quartet|musical instrument|record label|music festival|musical composition|hymn|anthem|discography|music genre|genre of music|musical genre)\b/, /^(?:continuous )?band of stars\b/],
   ['arts', /\b(film|movie|documentary|television|tv series|tv program|tv programme|sitcom|miniseries|telenovela|web series|soap opera|talk show|game show|novel|novella|book|short story|poem|poetry|play|stage play|musical|painting|sculpture|fresco|mosaic|comic|comics|webcomic|manga|anime|video game|artwork|mural|literary|magazine|periodical|newspaper|art museum|museum|art gallery|gallery|theatre|theater|ballet|dance|art movement)\b/],
-  ['space', /\b(star|galaxy|galaxies|asteroid|minor planet|comet|exoplanet|nebula|constellation|moon of|natural satellite|dwarf planet|planet|crater|spacecraft|space probe|space telescope|space station|space mission|observatory|telescope|astronomical|meteorite|meteor shower)\b/],
+  ['space', /\b(star|band of stars|galaxy|galaxies|asteroid|minor planet|comet|exoplanet|nebula|constellation|moon of|natural satellite|dwarf planet|planet|crater|spacecraft|space probe|space telescope|space station|space mission|observatory|telescope|astronomical|meteorite|meteor shower)\b/],
   ['food', /\b(dish|dishes|cuisine|food|foods|beverage|drink|cocktail|liqueur|beer|wine|brewery|winery|distillery|cheese|bread|soup|stew|dessert|pastry|cake|cookie|biscuit|sauce|condiment|spice|restaurant|pub|bar|saloon|tavern|café|cafe|snack|confectionery|candy|noodles?|dumplings?|sausage|salad)\b/],
   ['architecture', /\b(building|church|cathedral|basilica|chapel|mosque|temple|synagogue|shrine|monastery|abbey|priory|convent|castle|palace|fort|fortress|citadel|tower|bridge|viaduct|skyscraper|house|mansion|manor|villa|lighthouse|windmill|watermill|mill|dam|historic district|architectural|mausoleum|monument|memorial|courthouse|city hall|town hall|hotel)\b/],
   ['history', /\b(battle|war|siege|uprising|revolt|rebellion|revolution|coup|treaty|dynasty|empire|(?<!united )kingdom|caliphate|military unit|regiment|battalion|brigade|(?:infantry|army|armou?red|airborne|cavalry|military) division|army|navy|air force|squadron|fleet|historical|ancient|medieval|archaeological|massacre|expedition)\b/],
-  ['geo', /\b(city|town|village|hamlet|municipality|commune|parish|county|district|region|province|prefecture|canton|state of|census-designated place|unincorporated community|neighbou?rhood|suburb|locality|settlement|island|islands|archipelago|atoll|river|tributary|stream|creek|lake|lagoon|mountain|mountain range|peak|hill|volcano|glacier|valley|canyon|gorge|desert|cave|bay|gulf|strait|peninsula|cape|national park|protected area|nature reserve|forest|waterfall|beach|reservoir|country|capital|road|highway|state route|motorway|street)\b/],
+  ['geo', /\b(city|town|village|hamlet|municipality|commune|parish|county|district|region|province|prefecture|canton|state of(?! (?:matter|the atmosphere|harmony|freedom|medically)\b)|census-designated place|unincorporated community|neighbou?rhood|suburb|locality|settlement|island|islands|archipelago|atoll|river|tributary|stream|creek|lake|lagoon|mountain|mountain range|peak|hill|volcano|glacier|valley|canyon|gorge|desert|cave|bay|gulf|strait|peninsula|cape|national park|protected area|nature reserve|forest|waterfall|beach|reservoir|country|capital|road|highway|state route|motorway|street)\b/],
   ['tech', /\b(software|computer|programming language|operating system|website|web browser|mobile app|smartphone|electronic|device|aircraft|airliner|helicopter|glider|drone|locomotive|railway station|train station|metro station|station|bus route|bus|train|tram|automobile|car|motorcycle|vehicle|truck|engine|ship|boat|submarine|warship|cutter|frigate|destroyer|rocket|missile|weapon|firearm|rifle|pistol|knife|tool|machine|robot|technology|semiconductor|microprocessor|protocol|algorithm|file format|codec|satellite|camera)\b/],
-  ['science', /\b(chemical|compound|molecule|molecular formula|element|isotope|mineral|disease|disorder|syndrome|infection|medical|medicine|drug|medication|surgery|surgical|dentistry|anatomy|anatomical|theorem|conjecture|equation|mathematical|mathematics|physics|chemistry|scientific|phenomenon|biology|ecology|geology|geological|particle|hypothesis|field of study|academic discipline|branch of)\b/],
+  ['science', /\b(state of (?:matter|the atmosphere)|chemical|compound|molecule|molecular formula|element|isotope|mineral|disease|disorder|syndrome|infection|medical|medicine|drug|medication|surgery|surgical|dentistry|anatomy|anatomical|theorem|conjecture|equation|mathematical|mathematics|physics|chemistry|scientific|phenomenon|biology|ecology|geology|geological|particle|hypothesis|field of study|academic discipline|branch of)\b/],
 ];
 function categoryPhrase(a) {
   if (typeof a?.desc === 'string' && a.desc.trim()) return a.desc.trim().slice(0, 160);
@@ -1104,9 +1106,18 @@ let libraryExhausted=false;
 function libraryLang(){return curMode==='how'?voyageLang():curLang;}
 function libraryFor(lang=libraryLang()){
   let entry=libraries.get(lang);
-  if(!entry)libraries.set(lang,entry={lang,manifest:null,loadedAt:0,task:null,failedUntil:0,drawn:new Map()});
+  if(!entry)libraries.set(lang,entry={lang,manifest:null,loadedAt:0,task:null,failedUntil:0,interrupted:false,drawn:new Map()});
   return entry;
 }
+// Only a dropped request can be retried early, and only for this edition.
+// Keep HTTP failures, missing editions and Worker/API deadlines intact.
+function retryInterruptedLibrary(){
+  const library=libraries.get(libraryLang());
+  if(!library?.interrupted||navigator.onLine===false)return;
+  library.interrupted=false;
+  library.failedUntil=0;
+}
+function retryFeed(){retryInterruptedLibrary();resetFeed();}
 async function libraryJSON(url,ms,cache='default',controllers){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
   controllers?.add(controller);
@@ -1123,6 +1134,7 @@ function libraryManifest(library,refresh=false){
   if(early)window.WSLibraryPrefetch=null;
   library.task??=(early?Promise.race([early,new Promise(resolve=>setTimeout(resolve,4000,null))]):libraryJSON(`${LIBRARY_ROOT}${library.lang}/current.json`,4000,refresh?'reload':'default')).then(data=>{
     library.task=null;
+    library.interrupted=data===null;
     // A language whose first library isn't up yet is left to the Worker for a while.
     if(data?.missing&&(!refresh||!library.manifest))library.failedUntil=Date.now()+30*6e4;
     if(data?.v!==1||!data.sets||typeof data.base!=='string')return null;
@@ -1223,8 +1235,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     if(!Array.isArray(cards))return;
     // An empty or fully filtered selection has no last card to attach an
     // end notice to. Leave it to the Worker if every shard was like this.
-    libraryDraw.offered ||= curMode!=='wiki'||(!curTopics.size&&!helpOnly())
-      ||cards.some(a=>a?.src==='wiki'&&canQueue(a));
+    libraryDraw.offered ||= cards.some(a=>a?.src===curMode&&canQueue(a));
     if(curMode!=='wiki')return;
     const i=recentWikiShards.findIndex(e=>e.drawn===drawn&&e.shard===shard);
     if(i>=0)recentWikiShards.splice(i,1);
@@ -1255,7 +1266,11 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     }
   }
   const end=()=>{if(!libraryDraw.offered)return null;libraryExhausted=true;return [];};
-  const unavailable=()=>{library.failedUntil=Date.now()+6e4;return null;};
+  const unavailable=interrupted=>{
+    library.interrupted=interrupted;
+    library.failedUntil=Date.now()+6e4;
+    return null;
+  };
   const renew=async()=>await libraryRenewed(library,gen)?fetchLibraryBatch(gen,true,onOpening):[];
   if(groups.length===1){
     const choice=pick(families,false);
@@ -1264,7 +1279,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     if(gen!==fillGeneration)return [];
     if(!Array.isArray(cards)){
       if(cards?.missing&&!retried)return renew();
-      return unavailable();
+      return unavailable(cards===null);
     }
     record(choice,cards);
     return cards.filter(a=>a?.src===curMode);
@@ -1287,7 +1302,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
   const plans=choose();
   if(!plans.length){
     if(!libraryDraw.failedGroups)return end();
-    libraryDraw.failedGroups=0;return unavailable();
+    libraryDraw.failedGroups=0;return unavailable(libraryDraw.interrupted);
   }
   noteSpentTopics(spent);
   let failed=0;
@@ -1331,11 +1346,13 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     // Only pause after a full rotation fails. Other topics may still
     // have buffered cards or undrawn shards worth trying.
     if(!results.some(Array.isArray)&&!plans.some(p=>p.pool?.length)){
+      // A single HTTP error keeps the entire failed rotation on backoff.
+      libraryDraw.interrupted=(!libraryDraw.failedGroups||libraryDraw.interrupted)&&results.every(cards=>cards===null);
       failed=libraryDraw.failedGroups+plans.length+spent.length;
     }
   }
   libraryDraw.failedGroups=failed%groups.length;
-  if(failed===groups.length)return unavailable();
+  if(failed===groups.length)return unavailable(libraryDraw.interrupted);
   const opening=libraryDraw.topicVisits<groups.length;
   libraryDraw.topicVisits+=plans.length;
   libraryDraw.topicCursor=(plans.at(-1).index+1)%groups.length;
@@ -1792,7 +1809,7 @@ function scheduleRefill() {
     if(queue.length<QUEUE_MIN)scheduleRefill();
   },delay);
 }
-window.addEventListener('online',()=>{refillAttempts=0;restoreWorkerCooldown();preloadQueueImages();fillQueue();});
+window.addEventListener('online',()=>{refillAttempts=0;retryInterruptedLibrary();restoreWorkerCooldown();preloadQueueImages();fillQueue();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){ensureFeedAhead();preloadQueueImages();fillQueue();}});
 function flushQueue(n=8) {
   const batch=withTodaySurprises(queue.splice(0,n));
@@ -1975,7 +1992,9 @@ async function resolveDeepLink(params, gen) {
       if (readable(body)) {
         const desc = typeof p.description === 'string' ? stripHtml(p.description).slice(0,160) : '';
         const url = p.fullurl || `https://${domain}/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`;
-        return {article:{id:aid, src, title:p.title, body, img:p.thumbnail?.source || '', url, ...(desc ? {desc} : {})}};
+        const cached = guide && document.head?.getAttribute(`data-guide-photo-${lang}-${aid}`);
+        const img = p.thumbnail?.source || (/^https:\/\/(?:upload|thumb)\.wikimedia\.org\//.test(cached) ? cached : '');
+        return {article:{id:aid, src, title:p.title, body, img, url, ...(desc ? {desc} : {})}};
       }
     }
   }
@@ -2176,7 +2195,7 @@ const feedZoomed = () => window.visualViewport?.scale > 1.05;
       ptrTimer = null;
       ptr.classList.remove('loading');
       if (pullBlocked()) return;
-      resetFeed();
+      retryFeed();
       toast('Feed refreshed');
     }, 600);
   }, {passive:true});
@@ -2184,7 +2203,7 @@ const feedZoomed = () => window.visualViewport?.scale > 1.05;
 
 // ── RENDER ─────────────────────────────────────────────────────────────────
 function backdropImage(src) {
-  return src.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1250px-$2$3');
+  return src.replace(/\/((?:lang[a-z-]+-|lossy-page[1-9]\d*-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1250px-$2$3');
 }
 function renderCard(a) {
   const isHow   = a.src==='how', isLiked=liked.has(savedKey(a));
@@ -2321,7 +2340,7 @@ function showError() {
   const msg=offline?"You're offline. Reconnect and try again. Your saved articles are still available.":'We’ll retry automatically.';
   const card = document.createElement('div'); card.className='card feed-error'+(offline?'':' feed-waiting');
   card.innerHTML = `<div class="err"><div class="err-ico">${uiIcon(offline?'offline':(isHow?'map':'sources'))}</div><div class="err-ttl">${title}</div><div class="err-msg">${msg}</div><button class="err-btn">Try again</button>${offline?'':'<p class="feed-waiting-saved">Your saved articles are still available.</p>'}</div>`;
-  card.querySelector('.err-btn').addEventListener('click', resetFeed);
+  card.querySelector('.err-btn').addEventListener('click', retryFeed);
   document.getElementById('feed').appendChild(card);
 }
 
@@ -4868,8 +4887,8 @@ const TODAY_LABELS = {born: 'Born on this day', died: 'Died on this day', event:
 const TODAY_CHANCE = 1 / 30, TODAY_MIN_GAP = 10;
 let todayInfo = null, todayLoading = null, cardsSinceToday = 0;
 function monthDay(date = new Date()) { return String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0'); }
-function todayData() {
-  const md = monthDay();
+function todayData(date = new Date()) {
+  const md = monthDay(date);
   if (todayInfo && todayInfo.md === md && todayInfo.lang === curLang) return todayInfo;
   loadToday();
   return null;
@@ -4898,20 +4917,21 @@ function loadToday() {
     if (todayInfo?.md !== md || todayInfo?.lang !== lang) setTimeout(() => { if (todayLoading === key) todayLoading = null; }, 60000);
   });
 }
-function todayShown(md) {
+function todayShown(md, year) {
   const saved = lsGet('ws_today_shown');
-  return new Set(saved?.md === md && saved.lang === curLang && Array.isArray(saved.ids) ? saved.ids : []);
+  return new Set(saved?.md === md && saved.year === year && saved.lang === curLang && Array.isArray(saved.ids) ? saved.ids : []);
 }
 function rollTodaySurprise() {
   cardsSinceToday++;
   if (curMode !== 'wiki' || curTopics.size || helpOnly() || depthLevel > 3 || articles.length < 3) return null;
   if (cardsSinceToday < TODAY_MIN_GAP || Math.random() >= TODAY_CHANCE) return null;
-  const info = todayData(); if (!info) return null;
-  const shown = todayShown(info.md);
+  const now = new Date();
+  const info = todayData(now); if (!info) return null;
+  const year = now.getFullYear(), shown = todayShown(info.md, year);
   const pick = shuffled(info.seeds).find(a => !feedSeen.has(a.id) && !shown.has(a.id) && !hiddenMature(a) && !articles.some(x => x.id === a.id));
   if (!pick) return null;
   feedSeen.add(pick.id); shown.add(pick.id);
-  lsSet('ws_today_shown', {md: info.md, lang: curLang, ids: [...shown].slice(-200)});
+  lsSet('ws_today_shown', {md: info.md, year, lang: curLang, ids: [...shown].slice(-200)});
   cardsSinceToday = 0;
   return {...pick};
 }

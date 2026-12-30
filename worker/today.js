@@ -1,4 +1,5 @@
 import {expireJobs,WORK_TIMEOUT_MS} from './runtime.js';
+import {imageURL} from './supply.js';
 // "On this day" Easter egg. Wikipedia's own daily feed names the articles
 // behind today's anniversaries; cards are matched by exact page ID, never by
 // guessing dates from article text. Only each entry's first linked page (its
@@ -14,13 +15,13 @@ export const MONTH_DAY = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 // Card photos are 960px: Wikimedia serves thumbnails only in standard widths
 // (250, 330, 500, 960, 1280...; 800px now fails on both hosts). The feed's own
 // thumbnails come from both upload. and thumb.wikimedia.org, with a query
-// string and, for SVG renders, a "langxx-" prefix.
+// string and sometimes a language (SVG) or page (TIFF) prefix.
 export const IMAGE_HOST = /^https:\/\/(?:upload|thumb)\.wikimedia\.org\//;
 export function cardImage(p) {
-  const thumb = p.thumbnail?.source, original = p.originalimage;
-  if (!thumb || !IMAGE_HOST.test(thumb)) return '';
-  if (original?.source && IMAGE_HOST.test(original.source) && original.width <= 960 && !/\.svg(?:\?|$)/i.test(original.source)) return original.source;
-  return thumb.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1960px-$2$3');
+  const thumb = imageURL(p.thumbnail?.source), original = p.originalimage;
+  if (!thumb) return '';
+  if (original?.source && IMAGE_HOST.test(original.source) && original.width <= 960 && !/\.(?:svg|tiff?)(?:\?|$)/i.test(original.source)) return original.source;
+  return thumb;
 }
 
 const SEED_LIMIT = 120;
@@ -34,13 +35,25 @@ function explanation(value) {
   return chars.length <= 240 ? text : chars.slice(0, 239).join('').trimEnd() + '…';
 }
 
+function subject(entry) {
+  const p = entry?.pages?.[0];
+  return Number.isSafeInteger(p?.pageid) && p.pageid > 0 && (p.namespace?.id ?? 0) === 0 && p.type !== 'disambiguation' ? p : null;
+}
+
 export function parseToday(feed, lang, random = Math.random) {
   const matches = {}, seeds = [];
+  // A selected event can repeat a death. Keep the first explanation, but
+  // exclude that exact subject and year before sampling surprise cards.
+  const deaths = new Set();
+  for (const entry of Array.isArray(feed?.deaths) ? feed.deaths : []) {
+    const p = subject(entry);
+    if (p && Number.isInteger(entry.year)) deaths.add(p.pageid + ':' + entry.year);
+  }
   let eligible = 0;
   for (const [group, kind] of Object.entries(KINDS)) {
     for (const entry of Array.isArray(feed?.[group]) ? feed[group] : []) {
-      const p = entry?.pages?.[0];
-      if (!Number.isSafeInteger(p?.pageid) || p.pageid < 1 || (p.namespace?.id ?? 0) !== 0 || p.type === 'disambiguation') continue;
+      const p = subject(entry);
+      if (!p) continue;
       const id = 'w' + p.pageid;
       const year = Number.isInteger(entry.year) ? entry.year : null;
       // A page listed twice (e.g. selected and events) keeps its first reading.
@@ -48,6 +61,7 @@ export function parseToday(feed, lang, random = Math.random) {
       matches[id] = year === null || kind === 'holiday' ? {k: kind} : {k: kind, y: year};
       const text = explanation(entry.text);
       if (text) matches[id].text = text;
+      if (kind === 'event' && deaths.has(p.pageid + ':' + year)) continue;
       const title = strip(p.titles?.normalized || p.title?.replace(/_/g, ' '));
       const body = strip(p.extract), img = cardImage(p), url = p.content_urls?.desktop?.page;
       // Surprise appearances: births, events and holidays with a photo and a
@@ -72,7 +86,7 @@ export async function todayResponse(url, ctx, {langs, permit, limited, env, feed
   // browser keeps retrying, and browsers never cache the failure.
   const unavailable = () => Response.json({error: 'On this day is temporarily unavailable.'}, {status: 503, headers: {'Cache-Control': 'no-store', 'Retry-After': String(RETRY_TTL)}});
   expireJobs(pending);
-  const key = new Request(`https://wikiscroll.com/__today/v4/${lang}/${md}`), cache = work ? work.cache : globalThis.caches?.default;
+  const key = new Request(`https://wikiscroll.com/__today/v5/${lang}/${md}`), cache = work ? work.cache : globalThis.caches?.default;
   try {
     const hit = await cache?.match(key);
     if (hit) { const stored = await hit.json(); return stored?.failed ? unavailable() : Response.json(stored, {headers: {...headers(3600), 'X-Cache': 'HIT'}}); }

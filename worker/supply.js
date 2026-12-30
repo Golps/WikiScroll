@@ -54,7 +54,7 @@ export function createSupply() {
 }
 export function imageURL(source) {
   if (!/^https:\/\/(?:upload|thumb)\.wikimedia\.org\//.test(source || '')) return '';
-  return source.replace(/\/((?:lang[a-z-]+-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1960px-$2$3');
+  return source.replace(/\/((?:lang[a-z-]+-|lossy-page[1-9]\d*-)?)\d+px-([^/?]+)(\?[^/]*)?$/, '/$1960px-$2$3');
 }
 
 // During a Wikimedia cooldown, edge-cache reads remain safe: no refresh,

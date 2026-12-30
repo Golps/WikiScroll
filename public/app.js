@@ -1975,7 +1975,9 @@ async function resolveDeepLink(params, gen) {
       if (readable(body)) {
         const desc = typeof p.description === 'string' ? stripHtml(p.description).slice(0,160) : '';
         const url = p.fullurl || `https://${domain}/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`;
-        return {article:{id:aid, src, title:p.title, body, img:p.thumbnail?.source || '', url, ...(desc ? {desc} : {})}};
+        const cached = guide && document.head?.getAttribute(`data-guide-photo-${lang}-${aid}`);
+        const img = p.thumbnail?.source || (/^https:\/\/(?:upload|thumb)\.wikimedia\.org\//.test(cached) ? cached : '');
+        return {article:{id:aid, src, title:p.title, body, img, url, ...(desc ? {desc} : {})}};
       }
     }
   }

@@ -17,10 +17,11 @@ async function opening(p,id,lang,work){
  if(!data?.query?.pages?.[id.slice(1)])return false;
  p.extract=leadFromText(data.query.pages[id.slice(1)].extract);return true;
 }
-export async function verifiedArticle(id,lang,env,ctx,work=createWork(env,ctx)) {
+export async function verifiedArticle(id,lang,env,ctx,work=createWork(env,ctx),{cacheOnly=false}={}) {
  expireJobs(pending);
  const key=new Request(`https://wikiscroll.com/__verified/v6/${lang}/${id}`),cache=work.cache;
  try {const hit=await cache?.match(key);if(hit)return await hit.json();}catch{}
+ if(cacheOnly)return null;
  if(pending.has(key.url))return pending.get(key.url);
  const job=(async()=>{
   const data=await work.upstream(api(id,lang,params([id.slice(1)],id[0]==='v')));

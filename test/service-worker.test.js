@@ -202,6 +202,17 @@ test('offline About and home documents stay separate, including article deep lin
  }
 });
 
+test('a shared guide photo stays out of the offline homepage',async()=>{
+ const cache=cacheStore(),home=built('/').toString();
+ await cache.put('/',new Response(home));
+ const guide=home.replace('<head>','<head data-guide-photo-ja-v3977="photo">');
+ assert.notEqual(home,guide);
+ const sw=harness({cache,fetcher:async()=>new Response(guide,{headers:{'Cache-Control':'private, no-store'}})});
+ const result=await sw.request('/?a=v3977&lang=ja');
+ assert.equal(await result.response.text(),guide);await result.done();
+ assert.equal(await (await cache.match('/')).text(),home);
+});
+
 test('a live page from another release cannot replace the working offline page',async()=>{
  const loader=code.match(/\/lang\.js\?v=\d+/)[0];
  for(const path of ['/','/about/']){

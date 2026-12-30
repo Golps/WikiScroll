@@ -78,7 +78,7 @@ test('invalid, removed, wrong-source and wrong-edition copies never silently sub
     c.buttons['.shared-continue'].onclick();
     assert.equal(c.articles[0].id, 'w999');
   }
-  for (const search of ['?a=w123&lang=invalid','?a=v123&lang=ar','?a=w0','?a=bad']) {
+  for (const search of ['?a=w123&lang=','?a=v123&lang=','?a=w123&lang=invalid','?a=v123&lang=ar','?a=w0','?a=bad']) {
     let requests = 0;
     const c = reader(search, {fetch:async () => { requests++; return live(); }});
     await c.boot();
@@ -95,6 +95,26 @@ test('a short Japanese guide that fits a travel card opens through its shared li
   await c.boot();
   assert.equal(c.articles[0]?.body,extract);
   assert.equal(requests,1,'no second request for an already readable introduction');
+});
+
+test('a verified banner fills a missing shared guide image without replacing the current photo', async () => {
+  const photo='https://thumb.wikimedia.org/wikipedia/commons/thumb/7/71/Kyoto-Arashiyama-Nonomiya-banner.jpg/960px-Kyoto-Arashiyama-Nonomiya-banner.jpg';
+  const direct='https://upload.wikimedia.org/wikipedia/commons/c/c1/Arashiyama_(8741759830).jpg';
+  for(const [key,cached,current,expected] of [
+    ['ja-v3977',photo,undefined,photo], ['ja-v3977',photo,direct,direct],
+    ['en-v3977',photo,undefined,''], ['ja-v3978',photo,undefined,''], ['ja-v3977','https://example.org/test.jpg',undefined,''],
+  ]){
+    let calls=0;
+    const c=reader('?a=v3977&lang=ja',{fetch:async()=>{
+      calls++;
+      return Response.json({query:{pages:{3977:{ns:0,pageid:3977,title:'嵐山',
+        extract:'嵐山（あらしやま）は、京都市西部にある標高382メートルの山。',thumbnail:current?{source:current}:undefined}}}});
+    }});
+    c.LANGS.push({c:'ja'});c.VOYAGE_LANGS.add('ja');
+    c.document.head={getAttribute:name=>name==='data-guide-photo-'+key?cached:null};
+    await c.boot();
+    assert.equal(c.articles[0].img,expected);assert.equal(calls,1);
+  }
 });
 
 test('network failure falls back to the exact guide, omitted language means English', async () => {

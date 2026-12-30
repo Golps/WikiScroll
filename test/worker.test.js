@@ -572,6 +572,41 @@ test('a misspelled place that finds nothing comes back with a suggestion',async(
     assert.deepEqual(body,{articles:[],next:null,suggestion:'Japan'});
   });
 });
+test('travel corrections round-trip qualified names and combining marks through the place filter',async()=>{
+  const cases=[
+    ['Ayrr','ayr (Scotland)','Ayr (Scotland)'],
+    ['Georjia','Georgia (U.S. state)','Georgia (U.S. state)'],
+    ['Monreal','Montre\u0301al','Montréal'],
+  ];
+  const searched=[];
+  await mocked(async url=>{
+    const p=new URL(url).searchParams;
+    if(p.get('list')==='search'){
+      const suggestion=cases.find(([place])=>place===p.get('srsearch'))?.[1];
+      return Response.json({query:{searchinfo:{suggestion},search:[]}});
+    }
+    if(p.has('generator'))searched.push(JSON.parse(p.get('gsrsearch')));
+    return data([]);
+  },async(worker,jobs)=>{
+    const ask=async place=>(await worker.fetch(new Request('https://wikiscroll.com/api/travel?lang=en&place='+encodeURIComponent(place)),env,jobs)).json();
+    for(const [place,,expected] of cases){
+      const {suggestion}=await ask(place);
+      assert.equal(suggestion,expected);
+      await ask(suggestion);
+      assert.equal(searched.at(-1),expected);
+    }
+  });
+});
+test('a travel correction must fit one place without truncation',async()=>{
+  let suggestion;
+  await mocked(async url=>new URL(url).searchParams.get('list')==='search'
+    ?Response.json({query:{searchinfo:{suggestion},search:[]}}):data([]),async(worker,jobs)=>{
+    for(suggestion of ['Paris, Tokyo','Rio ou Lima','a'.repeat(81),'ß'+'a'.repeat(79),'páris',{title:'Paris'}]){
+      const response=await worker.fetch(new Request('https://wikiscroll.com/api/travel?lang=fr&place=Paris'),env,jobs);
+      assert.deepEqual(await response.json(),{articles:[],next:null});
+    }
+  });
+});
 test('a travel guide without an introduction is found through its opening text',async()=>{
   const cache=edgeCache(),asked=[];
   const opening='\n== Regiones ==\nJapón está formado por cuatro islas principales y muchas islas menores, siendo la más notable Okinawa. Honshu se divide en cinco regiones.\n\n== Ciudades ==\nTokio - la capital.';

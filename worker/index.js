@@ -386,8 +386,14 @@ async function handle(request,env,ctx,work) {
         // A misspelled place finds nothing: offer the search engine's correction.
         if(!found.length&&places.length===1&&cursor[0]===0){
           const hint=await upstream(apiURL(lang,'how',{list:'search',srsearch:places[0],srnamespace:'0',srinfo:'suggestion',srlimit:'1',srprop:''}));
-          const suggestion=String(hint?.query?.searchinfo?.suggestion||'').replace(/[^\p{L}\p{N}\s'-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,80);
-          if(suggestion&&fold(suggestion)!==fold(places[0]))body.suggestion=suggestion.charAt(0).toLocaleUpperCase(lang)+suggestion.slice(1);
+          // The search button resubmits this as one place. Keep the same
+          // qualifiers and accents as a typed destination, without truncation.
+          const raw=hint?.query?.searchinfo?.suggestion;
+          const names=typeof raw==='string'&&raw.length<=80?parsePlaces(raw,requested):[];
+          if(names.length===1&&fold(names[0])!==fold(places[0])){
+            const suggestion=names[0].charAt(0).toLocaleUpperCase(lang)+names[0].slice(1);
+            if(suggestion.length<=80)body.suggestion=suggestion;
+          }
           if(!hint)complete=false;
         }
         // Only a page where every guide's introduction arrived is cached. A

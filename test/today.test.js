@@ -280,6 +280,27 @@ test('a failed roll inserts nothing, and each surprise appears once per day', ()
   assert.deepEqual([...store.ws_today_shown.ids].sort(), ['w7', 'w8'], 'only two candidates, so only two surprises');
 });
 
+test('surprise history survives a reload but expires on the same date next year', () => {
+  let saved;
+  function visit(year, lang = 'en') {
+    const {c, store, run} = client({random: () => 0});
+    c.Date = class extends Date { constructor() { super(year, 0, 1, 0, 30); } };
+    c.curLang = lang;
+    vm.runInContext('todayInfo.md = monthDay(); todayInfo.lang = curLang', c);
+    store.ws_today_shown = saved;
+    const pick = run(10)[9];
+    saved = store.ws_today_shown;
+    return pick;
+  }
+  assert.equal(visit(2025), 'w7');
+  assert.equal(visit(2025), 'w8', 'a reload keeps the current local day');
+  assert.equal(visit(2026), 'w7', 'a new year starts a fresh set');
+  assert.equal(saved.year, 2026, 'use the local year at midnight');
+  assert.equal(visit(2026, 'fr'), 'w7', 'the edition still matters');
+  saved = {md: '01-01', lang: 'en', ids: ['w7', 'w8']};
+  assert.equal(visit(2026), 'w7', 'an older record without a year cannot identify today');
+});
+
 test('surprises stay out of filtered, deep, help-only and travel feeds', () => {
   for (const options of [{topics: ['science']}, {depth: 4}, {depth: 5}, {help: true}, {mode: 'how'}])
     assert.ok(client({random: () => 0, ...options}).run(60).every(id => !['w7', 'w8'].includes(id)), JSON.stringify(options));

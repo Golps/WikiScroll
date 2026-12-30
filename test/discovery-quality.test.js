@@ -28,6 +28,26 @@ test('category labels follow the head noun of the short description', () => {
   assert.equal(label({body: 'Cream of crab soup is a soup prepared with cream and crab meat.'}), 'food');
 });
 
+test('English category labels distinguish astronomical bands and physical states', () => {
+  const c = vm.createContext({TOPIC_MAP: topics});
+  vm.runInContext(slice('// ── CATEGORY LABELS', '// ── READING ACTIVITY'), c);
+  // Descriptions from the English starter, including Main sequence, Gas,
+  // Plasma (physics), Solid, and examples of "state" used for a condition.
+  for (const [desc, expected] of [
+    ['Continuous band of stars that appears on plots of stellar color versus brightness', 'space'],
+    ['State of matter', 'science'],
+    ['Short-term state of the atmosphere', 'science'],
+    ['State of medically-controlled temporary loss of sensation or awareness', null],
+    ['State of freedom from constraint', null],
+    ['State of harmony in the absence of hostility and violence', null],
+    ['Hong Kong Cantopop boy band', 'music'],
+    ['Japanese rock band', 'music'],
+    ['Politics in the US state of Florida', 'geo'],
+    ['Municipality type D in Salfit, State of Palestine', 'geo'],
+    ['State of the Holy Roman Empire (898–1801)', 'history'],
+  ]) assert.equal(c.detectCategory({desc})?.id ?? null, expected, desc);
+});
+
 function deepLink(search, pages) {
   const requests = [];
   const c = vm.createContext({URL, AbortController, setTimeout, clearTimeout,

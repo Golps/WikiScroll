@@ -136,6 +136,8 @@ self.addEventListener('activate',event=>{
 // During a rollout the live page may already need the next loader or stylesheet.
 // Keep the active worker's offline copy usable even if the new install fails.
 async function savePage(cache,key,response){
+  // A shared guide can include a photo for just that visit.
+  if(/\bno-store\b/i.test(response.headers.get('Cache-Control')))return;
   if(SHELL.includes(key))await checkPage(key,response);
   await cache.put(key,response);
 }

@@ -78,6 +78,17 @@ test('unfurl escapes article text and request URL',()=>{
   assert.match(html,/&lt;script&gt;/);
   assert.match(html,/&amp;lang=en/);
 });
+test('link previews finish a sentence or mark a shortened excerpt',()=>{
+  const fuji='Mount Fuji (富士山・富士の山, Fujisan, Fuji no Yama) is an active stratovolcano located on the Japanese island of Honshu, with a summit elevation of 3,776.24 m (12,389 ft 3 in).';
+  const render=body=>renderUnfurl({title:'Mount Fuji',body},'https://wikiscroll.com/?a=w46496','en');
+  const html=render(fuji+' It is the highest mountain in Japan, the second-highest volcano on any Asian island.');
+  for(const name of ['description','og:description','twitter:description'])assert.ok(html.includes(name+'" content="'+fuji+'"'));
+  const ja='嵐山は桜や紅葉の名所である。'.repeat(6);
+  assert.ok(render(ja+'山'.repeat(150)).includes('og:description" content="'+ja+'"'));
+  assert.ok(render('volcano '.repeat(30)).includes('og:description" content="'+'volcano '.repeat(24).trimEnd()+'…"'));
+  assert.ok(render('山'.repeat(198)+'🗻'.repeat(4)).includes('og:description" content="'+'山'.repeat(198)+'🗻…"'));
+  assert.ok(render('One intact sentence.').includes('og:description" content="One intact sentence."'));
+});
 test('Retry-After seconds and HTTP dates are honored',()=>{
   assert.equal(retryDelay('180',0),180000);
   assert.equal(retryDelay('Thu, 01 Jan 1970 00:03:00 GMT',0),180000);
@@ -229,6 +240,49 @@ test('bot deep links get article-specific metadata',async()=>{
     assert.match(upstreamURL,/fr.wikipedia.org/);assert.equal(response.headers.get('Cache-Control'),'private, no-store');
   });
 });
+test('shared guides can reuse only a verified photo for that edition and page without new upstream requests',async()=>{
+  const original=globalThis.HTMLRewriter,cache=edgeCache();
+  const file='Kyoto-Arashiyama-Nonomiya-banner.jpg';
+  const image='https://thumb.wikimedia.org/wikipedia/commons/thumb/7/71/'+file+'/960px-'+file;
+  let requests=0,attr;
+  globalThis.HTMLRewriter=class {
+    on(selector,handler){assert.equal(selector,'head');this.handler=handler;return this;}
+    transform(response){this.handler.element({setAttribute(name,value){attr=[name,value];}});return response;}
+  };
+  try{
+    await mocked(async url=>{
+      requests++;
+      if(new URL(url).hostname==='commons.wikimedia.org')return data([page(99,{title:'File:'+file,imageinfo:[{thumburl:image,width:2100,height:300}]})]);
+      return data([page(3977,{title:'嵐山',thumbnail:undefined,images:[{ns:6,title:'ファイル:'+file}]})]);
+    },async(api,jobs)=>{
+      const path='https://wikiscroll.com/?a=v3977&lang=ja';
+      const validators={'If-None-Match':'"home"','If-Modified-Since':'Sat, 12 Dec 2026 10:00:00 GMT'};
+      const assets={...env,ASSETS:{fetch:async req=>
+        req.headers.has('If-None-Match')||req.headers.has('If-Modified-Since')?new Response(null,{status:304}):
+        new Response('<head></head>',{headers:{'Content-Type':'text/html',ETag:'"home"','Last-Modified':validators['If-Modified-Since']}})}};
+      const open=(url,headers={})=>api.fetch(new Request(url,{headers}),assets,jobs);
+      for(const query of ['?a=v3977&lang=','?a=v3977&lang=ko','?a=w46496&lang='])await open('https://wikiscroll.com/'+query,{'User-Agent':'iMessageBot'});
+      assert.equal((await open(path,validators)).status,304,'an ordinary shell may still revalidate');
+      await open(path+'&img='+image);
+      assert.equal(attr,undefined);assert.equal(requests,0,'a cold visit never requests a preview');
+      const preview=await api.fetch(new Request(path,{headers:{'User-Agent':'iMessageBot'}}),env,jobs);
+      assert.ok((await preview.text()).includes(image));await jobs.done();
+      const calls=requests;
+      for(const other of [path.replace('ja','en'),path.replace('3977','3978'),path.replace('v3977','w3977')])await open(other);
+      assert.equal(attr,undefined);
+      const response=await open(path,validators);
+      assert.equal(response.status,200);assert.equal(response.headers.has('ETag'),false);assert.equal(response.headers.has('Last-Modified'),false);
+      assert.deepEqual(attr,['data-guide-photo-ja-v3977',image]);
+      assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+      attr=undefined;
+      assert.equal((await open('https://wikiscroll.com/',validators)).status,304);
+      for(const [key,value] of cache.entries)cache.entries.set(key,Response.json({...await value.clone().json(),img:'https://thumb.wikimedia.org.evil.test/image.jpg'}));
+      assert.equal((await open(path)).headers.get('Cache-Control'),'no-cache');
+      assert.equal(attr,undefined);assert.equal(requests,calls);
+    },cache);
+  }finally{globalThis.HTMLRewriter=original;}
+});
+
 test('travel filters are relayed to Wikivoyage and preserve pagination without requiring photos',async()=>{
  let upstreamURL;
  await mocked(async url=>{if(new URL(url).searchParams.has('generator'))upstreamURL=new URL(url);return Response.json({query:{pages:{7:page(7,{thumbnail:undefined,title:'Kyoto',extract:'Kyoto is a city in Japan, famous for its temples, gardens and old wooden streets.'})}},continue:{gsroffset:20}});},async worker=>{

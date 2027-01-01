@@ -4,7 +4,7 @@
    dictionary as soon as it arrives. Bump VERSION when any dictionary changes, and
    update the matching entries in the service worker's DICTIONARIES. */
 (() => {
-  const VERSION = 25;
+  const VERSION = 26;
   const pending = {};
   function load(lang) {
     if (lang === 'en' || !/^[a-z]{2}$/.test(lang)) return Promise.resolve(false);

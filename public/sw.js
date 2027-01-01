@@ -1,6 +1,6 @@
-const CACHE='wikiscroll-atlas-v224';
-const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=53','/about.js?v=50','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=27','/i18n.js?v=61','/features.js?v=84','/webmcp.js?v=5','/','/app.js?v=197','/atlas.js?v=64','/manifest.json',/* ASTRO_STYLES */];
-const DICTIONARIES=['/translations/es.js?v=25','/translations/fr.js?v=25','/translations/de.js?v=25','/translations/it.js?v=25','/translations/pt.js?v=25','/translations/ru.js?v=25','/translations/ja.js?v=25','/translations/zh.js?v=25','/translations/ar.js?v=25','/translations/hi.js?v=25','/translations/ko.js?v=25','/translations/nl.js?v=25','/translations/pl.js?v=25','/translations/he.js?v=25'];
+const CACHE='wikiscroll-atlas-v225';
+const SHELL=['/images/ui-icons.svg?v=5','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=54','/about.js?v=51','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=28','/i18n.js?v=61','/features.js?v=84','/webmcp.js?v=5','/','/app.js?v=197','/atlas.js?v=64','/manifest.json',/* ASTRO_STYLES */];
+const DICTIONARIES=['/translations/es.js?v=26','/translations/fr.js?v=26','/translations/de.js?v=26','/translations/it.js?v=26','/translations/pt.js?v=26','/translations/ru.js?v=26','/translations/ja.js?v=26','/translations/zh.js?v=26','/translations/ar.js?v=26','/translations/hi.js?v=26','/translations/ko.js?v=26','/translations/nl.js?v=26','/translations/pl.js?v=26','/translations/he.js?v=26'];
 const DIGESTS={/* SHELL_DIGESTS */};
 // Wikimedia serves article images from both hosts (thumb.wikimedia.org since 2026).
 const IMAGE_HOSTS=new Set(['upload.wikimedia.org','thumb.wikimedia.org']);

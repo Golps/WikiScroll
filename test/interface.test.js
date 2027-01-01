@@ -18,10 +18,16 @@ test('a full storage quota gives up the feed reserve instead of losing saves', (
     removeItem(key) { store.delete(key); },
   };
   const c = vm.createContext({HELP_TYPE_IDS,helpTypes:[...HELP_TYPE_IDS],localStorage, JSON});
+  store.set('ws_read', 'r'.repeat(50));
   vm.runInContext(slice(app, 'function lsSet(', 'function loadPersistedState('), c);
   vm.runInContext('lsSet("ws_liked", [{id: "w1", title: "' + 'A'.repeat(200) + '"}])', c);
   assert.ok(store.has('ws_liked'), 'the save is kept');
   assert.equal(store.has('ws_feed_reserves'), false, 'the disposable reserve made room');
+  assert.ok(store.has('ws_read'), 'the record of read articles stays while the reserve is enough');
+  vm.runInContext('lsSet("ws_liked", "' + 'B'.repeat(990) + '")', c);
+  assert.equal(store.has('ws_read'), false, 'a save comes before the record of read articles');
+  vm.runInContext('lsSet("ws_read", "' + 'r'.repeat(500) + '")', c);
+  assert.ok(store.get('ws_liked').length > 900, 'writing that record never evicts a save');
   store.set('ws_feed_reserves', 'y');
   vm.runInContext('lsSet("ws_feed_reserves", "' + 'z'.repeat(2000) + '")', c);
   assert.ok(store.has('ws_liked'), 'writing the reserve never evicts anything else');

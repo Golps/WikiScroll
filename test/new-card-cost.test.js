@@ -38,7 +38,7 @@ test('a swipe records the article once the card has landed, not while it is stil
   const card = {dataset: {id: 'w1'}, nextElementSibling: next};
   const context = vm.createContext({
     articles: [{id: 'w1'}, {id: 'w2'}], savedKey: a => a.id,
-    bumpStat() {}, trackHistory: a => views.push(a.id), revealToday() {},
+    bumpStat() {}, rememberRead() {}, trackHistory: a => views.push(a.id), revealToday() {},
     getCurrentFeedCard: () => card, feedGliding: false, feedMotionLocked: false,
     document: {addEventListener() {}, hidden: false, body: {classList: {contains: () => false}}},
     requestAnimationFrame() {}, updateKbHints() {},
@@ -82,7 +82,7 @@ function viewSession() {
     setTimeout:fn => timers.push(fn), clearTimeout() {}, requestIdleCallback:fn => idle.push(fn),
     window:{addEventListener:(name, fn) => { events[name] = fn; }},
     document:{addEventListener:(name, fn) => { events[name] = fn; }, getElementById:() => null},
-    syncActivityDisplay() { renders++; }, getCurrentFeedCard:() => null,
+    rememberRead() {}, syncActivityDisplay() { renders++; }, getCurrentFeedCard:() => null,
   });
   vm.runInContext(
     section('function lsGet(', '// Page IDs repeat') +

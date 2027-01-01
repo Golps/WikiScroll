@@ -95,9 +95,13 @@ function lsSet(k, v) {
   try { localStorage.setItem(k, value); return true; }
   catch {
     // A full quota must not silently lose saves, collections or settings: the
-    // feed reserve is only a cache, so give its space back and retry once.
-    if (k === 'ws_feed_reserves') return false;
-    try { localStorage.removeItem('ws_feed_reserves'); localStorage.setItem(k, value); return true; } catch { return false; }
+    // feed reserve and the record of read articles only serve the feed, so
+    // give their space back, one at a time, and retry.
+    if (k === 'ws_feed_reserves' || k === 'ws_read') return false;
+    for (const cache of ['ws_feed_reserves', 'ws_read']) {
+      try { localStorage.removeItem(cache); localStorage.setItem(k, value); return true; } catch {}
+    }
+    return false;
   }
 }
 
@@ -1101,6 +1105,68 @@ function loadStarterLibrary(gen,outage=false) {
 // ends on a card that says so. The Worker and the live API serve only when
 // the library can't (other languages, a failure).
 const LIBRARY_ROOT='https://cards.wikiscroll.com/v1/';
+// Articles this device has shown, so that a small set (Popular has about 800)
+// doesn't repeat itself from one visit to the next. Two Bloom filters of 8 KB:
+// they answer "read before?" but hold no titles or order, and can't be read
+// back as a list. About 1 unread article in 250 counts as read and only waits
+// longer. New articles go into the first; once it holds READ_ROTATE it becomes
+// the second, so the last 5,000 to 10,000 are remembered. This never leaves
+// the device, and it chooses nothing but the order: unread before read.
+const READ_BITS=65536,READ_HASHES=7,READ_ROTATE=5000;
+const readRecord={raw:undefined,now:null,old:null,count:0};
+function readBits(key){
+  // FNV-1a, finished as in MurmurHash3, because most keys differ by a digit.
+  let h=0x811c9dc5;
+  for(let i=0;i<key.length;i++)h=Math.imul(h^key.charCodeAt(i),0x01000193);
+  const mix=x=>{x=Math.imul(x^x>>>16,0x85ebca6b);x=Math.imul(x^x>>>13,0xc2b2ae35);return (x^x>>>16)>>>0;};
+  const a=mix(h),b=mix(h^0x9e3779b9)|1;
+  return Array.from({length:READ_HASHES},(_,i)=>(a+Math.imul(i,b)>>>0)%READ_BITS);
+}
+function addRead(key){
+  let added=false;
+  for(const bit of readBits(key)){const mask=1<<(bit&7);if(!(readRecord.now[bit>>3]&mask)){readRecord.now[bit>>3]|=mask;added=true;}}
+  if(added)readRecord.count++;
+}
+// Takes up what another tab stored since. Without a record, the last articles
+// in History are the ones known to be read.
+function loadReadRecord(){
+  let raw=null;
+  try {raw=localStorage.getItem('ws_read');} catch {}
+  if(raw===readRecord.raw)return;
+  const filter=text=>{const bytes=Uint8Array.from(atob(text),c=>c.charCodeAt(0));if(bytes.length!==READ_BITS/8)throw Error('Read record size');return bytes;};
+  readRecord.raw=raw;
+  try {
+    const stored=JSON.parse(raw);
+    Object.assign(readRecord,{now:filter(stored.now),old:filter(stored.old),count:Number(stored.count)||0});
+  } catch {
+    Object.assign(readRecord,{now:new Uint8Array(READ_BITS/8),old:new Uint8Array(READ_BITS/8),count:0});
+    for(const a of history)if(a?.id)addRead(savedKey(a));
+  }
+}
+function wasRead(a){
+  if(!readRecord.now)loadReadRecord();
+  const bits=readBits(savedKey(a));
+  return [readRecord.now,readRecord.old].some(filter=>bits.every(bit=>filter[bit>>3]&1<<(bit&7)));
+}
+function rememberRead(keys){
+  loadReadRecord();
+  for(const key of keys)addRead(key);
+  if(readRecord.count>=READ_ROTATE)Object.assign(readRecord,{old:readRecord.now,now:new Uint8Array(READ_BITS/8),count:0});
+  const text=filter=>btoa(String.fromCharCode(...filter)),value={v:1,count:readRecord.count,now:text(readRecord.now),old:text(readRecord.old)};
+  if(lsSet('ws_read',value))readRecord.raw=JSON.stringify(value);
+}
+// Articles of this feed's draws that were read before, by set. They wait until
+// the unread ones at the chosen depth are used up.
+const readAside=new Map();
+function takeReadAside(wanted){
+  const taken=[];
+  while(readAside.size&&taken.length<wanted)for(const [set,entry] of readAside){
+    const card=entry.cards.shift();
+    if(!entry.cards.length)readAside.delete(set);
+    if(canQueue(card)&&taken.length<wanted)taken.push(card);
+  }
+  return taken;
+}
 const LIBRARY_LANGS=new Set(['en','es','fr','de','it','pt','ru','ja','zh','ar','hi','ko','he','nl','pl']);
 // One manifest, failure pause and drawn-shard record per language.
 const libraries=new Map(),libraryDraw={gen:-1,offered:false,topicCursor:0,topicVisits:0,failedGroups:0,topicPools:new Map(),manifest:null,spentTopics:new Set(),spentWaiting:new Set()};
@@ -1109,6 +1175,8 @@ const libraries=new Map(),libraryDraw={gen:-1,offered:false,topicCursor:0,topicV
 // change or Start over replaces the drawn sets, invalidating those entries.
 const recentWikiShards=[];
 let libraryExhausted=false;
+// The feed that opened on articles from an earlier visit's draws (resumeUnread).
+let resumedFeed=-1;
 function libraryLang(){return curMode==='how'?voyageLang():curLang;}
 function libraryFor(lang=libraryLang()){
   let entry=libraries.get(lang);
@@ -1215,10 +1283,11 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
   // A build without this feed's sets (an older library) leaves it to the Worker.
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
   const newFeed=libraryDraw.gen!==gen;
-  if(newFeed)Object.assign(libraryDraw,{gen,offered:false,topicCursor:0,topicVisits:0});
+  if(newFeed)Object.assign(libraryDraw,{gen,offered:gen===resumedFeed,topicCursor:0,topicVisits:0});
   if(newFeed||libraryDraw.manifest!==manifest.build){
     libraryDraw.manifest=manifest.build;libraryDraw.failedGroups=0;
     libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
+    readAside.clear();loadReadRecord();
   }
   const depths=curMode==='how'?[3]:[1,2,3,4,5].sort((a,b)=>Math.abs(a-depthLevel)-Math.abs(b-depthLevel)||b-a);
   const resume=set=>{
@@ -1244,6 +1313,21 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     recentWikiShards.unshift({drawn,shard,gen,cards});
     if(recentWikiShards.length>24)recentWikiShards.pop();
   };
+  // Keeps the unread cards of a draw and puts the others aside. A reread
+  // choice holds cards that were put aside before.
+  const keepUnread=([set,shard,,reread],cards)=>{
+    if(reread)return cards;
+    const unread=[],read=[];
+    for(const a of cards)(wasRead(a)?read:unread).push(a);
+    if(read.length){const held=readAside.get(set)?.cards||[];readAside.set(set,{shard,cards:[...held,...shuffled(read)]});}
+    return unread;
+  };
+  const again=sets=>{
+    const set=sets.find(set=>readAside.get(set)?.cards.length);
+    if(!set)return null;
+    const {shard,cards}=readAside.get(set);readAside.delete(set);
+    return [set,shard,cards,true];
+  };
   const pick=(choices,reserve=true)=>{
     for(const d of depths){
       const open=choices.map(f=>f(d)).filter(set=>(manifest.sets[set]||0)>(library.drawn.get(set)?.size||0));
@@ -1254,6 +1338,10 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
         const unread=choices.map(f=>resume(f(d))).filter(Boolean);
         if(unread.length)return unread[Math.floor(Math.random()*unread.length)];
       }
+      // Everything at this depth has been read: start it again rather than
+      // move the reader to a depth they didn't choose.
+      const reread=again(choices.map(f=>f(d)));
+      if(reread)return reread;
     }
     return null;
   };
@@ -1284,7 +1372,9 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
       return unavailable(cards===null);
     }
     record(choice,cards);
-    return cards.filter(a=>a?.src===curMode);
+    const unread=keepUnread(choice,cards.filter(a=>a?.src===curMode));
+    // An opening never waits for a second file to find something unread.
+    return unread.some(canQueue)||articles.length||queue.length?unread:[...unread,...takeReadAside(QUEUE_TARGET)];
   }
 
   // Rotate through the selected topics in groups of at most three. Keep only
@@ -1313,7 +1403,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
       if(!plan.choice)return null;
       const cards=await fetchShard(plan.choice);
       if(gen===fillGeneration&&Array.isArray(cards)){
-        plan.pool=shuffled(cards.filter(a=>a?.src==='wiki'));
+        plan.pool=shuffled(keepUnread(plan.choice,cards.filter(a=>a?.src==='wiki')));
         // Show one eligible card while slower topics load. Keep its place
         // in the mix so feedSeen skips it without giving its topic two turns.
         if(onOpening&&!articles.length&&!queue.length){
@@ -1344,6 +1434,15 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
       record(plan.choice,cards);
       if(!Array.isArray(cards))continue;
       buffers.set(plan.index,plan.pool);
+    }
+    // As above: an opening with nothing unread starts on articles read before.
+    if(!articles.length&&!queue.length&&readAside.size&&!plans.some(p=>p.pool?.some(canQueue))){
+      for(const plan of plans){
+        const held=plan.choice&&readAside.get(plan.choice[0]);
+        if(!held)continue;
+        readAside.delete(plan.choice[0]);
+        plan.pool=held.cards;buffers.set(plan.index,plan.pool);
+      }
     }
     // Only pause after a full rotation fails. Other topics may still
     // have buffered cards or undrawn shards worth trying.
@@ -1755,7 +1854,8 @@ function fillQueue() {
         if(shelf){
           // A draw across several topics or Help types arrives already interleaved.
           added=acceptSupply(shelf,gen,!(libraryFamilyGroups()?.length>1));ensureFeedAhead();
-          if(libraryExhausted)break;
+          // Files with nothing unread can wait until the queue runs down.
+          if(libraryExhausted||!added&&queue.length>=QUEUE_MIN)break;
           continue;
         }
         if(useWorker){
@@ -1781,6 +1881,9 @@ function fillQueue() {
         ensureFeedAhead();
         if(!added)break;
       }
+      // Nearly everything here has been read. Rather than download file after
+      // file for the last unread articles, fill up with ones read before.
+      if(active()&&queue.length<QUEUE_MIN&&readAside.size&&acceptSupply(takeReadAside(QUEUE_MIN-queue.length),gen,false))ensureFeedAhead();
     } finally {
       if(fillBudget===budget)fillBudget=null;
       if(supplyTask===task){supplyTask=null;}
@@ -2080,6 +2183,7 @@ async function boot() {
     // Keep the target in this startup's retry action even after URL cleanup.
     try { window.history.replaceState({}, '', window.location.pathname); } catch {}
   }
+  if(gen===0&&!deepRequested)resumeUnread(gen);
   const fallback=startStartupFallback(gen);
   const supply=fillQueue();
   try {
@@ -2112,6 +2216,18 @@ async function boot() {
     scheduleRefill();
   }
 }
+// Opening the page goes on with the unread articles the last visit had waiting: their
+// photos are usually on the device too, so nothing has to download first. Only
+// feeds the card library serves, whose draws are this device's own. Filtered
+// travel keeps its search order, and an older reserve gives way to fresh draws.
+function resumeUnread(gen) {
+  if(navigator.onLine===false||!libraryFamilies())return;
+  loadReadRecord();
+  const unread=restoreFeedReserve().filter(a=>canQueue(a)&&!wasRead(a));
+  if(!unread.length||!acceptSupply(unread,gen,false))return;
+  resumedFeed=gen;ensureFeedAhead();
+}
+
 function resetFeed() {
   window.dispatchEvent(new Event('feed-reset'));
   travelOffset=0;travelExhausted=false;travelInvalid=false;travelSuggestion='';travelContinuing=false;travelRetries=0;libraryExhausted=false;libraryTravel.key='';
@@ -5008,6 +5124,7 @@ function flushViews() {
   // per source, even when more than 50 cards were seen before settling.
   const views = [..._pendingViews.values()];
   for (const key of _pendingViews.keys()) _viewedIds.add(key);
+  rememberRead(_pendingViews.keys());
   _pendingViews.clear();
   const guides = views.filter(a => a.id.startsWith('v')).length;
   if (guides) bumpStat('how', guides);

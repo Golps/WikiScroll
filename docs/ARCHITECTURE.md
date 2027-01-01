@@ -98,13 +98,13 @@ Articles move through the system in one small shape:
   desc?, topic?, needs? }  // short description, requested topic, maintenance needs
 ```
 
-The browser stores data under stable keys: `ws_liked`, `ws_collections`, `ws_history`, `ws_settings`, `ws_topics`, `ws_travel_filters`, `ws_stats_*`, `ws_weekly_*` and `ws_feed_reserves`, plus the `wikiscroll` IndexedDB database. These keys are part of the app's compatibility contract: changing them would erase readers' libraries.
+The browser stores data under stable keys: `ws_liked`, `ws_collections`, `ws_history`, `ws_settings`, `ws_topics`, `ws_travel_filters`, `ws_stats_*`, `ws_weekly_*`, `ws_read` and `ws_feed_reserves`, plus the `wikiscroll` IndexedDB database. These keys are part of the app's compatibility contract: changing them would erase readers' libraries.
 
 ## Invariants
 
 These rules hold across the codebase, and many are enforced by tests. Changes should preserve them.
 
-- **No personalization from behavior.** Feed requests contain explicit choices (source, language, depth, topics, Help Wikipedia mode and travel filters), a batch slot, and an ephemeral opening draw when needed. Likes and previous cards never personalize live selection; history stays on-device and can order offline reserves.
+- **No personalization from behavior.** Feed requests contain explicit choices (source, language, depth, topics, Help Wikipedia mode and travel filters), a batch slot, and an ephemeral opening draw when needed. Likes and previous cards never personalize live selection; history stays on-device and can order offline reserves. The record of read articles (`ws_read`) also stays on-device and only puts unread articles before read ones.
 - **Depth means readership, not length.** Excerpt length is never used as a stand-in for depth. Pages with unknown readership never qualify as *Obscure*. The only exception is a reported Wikimedia outage, when an empty feed may show saved or starter cards from another depth under the "Waiting for Wikipedia" notice.
 - **One feed generation at a time.** Changing source, language or filters increments `fillGeneration`, aborts in-flight requests and cancels animations. Any reply or animation frame from an older generation is discarded.
 - **Open copies never overwrite each other.** Saves, collections and history are shared by every tab (and the installed app) on a device. Each change first takes up what another copy stored (`refreshSavedState`), and collections are found by name rather than by position, including in the collection chooser. Settings and topics are merged the same way when written: a copy writes over what is stored only the settings and topics it changed itself (`saveSettings`, `saveTopics`), while each copy keeps showing its own until it reloads.

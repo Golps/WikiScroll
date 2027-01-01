@@ -10,7 +10,7 @@ const renew=between('async function libraryRenewed(', 'async function fetchLibra
 const accept=between('function acceptSupply(', '// The starter pool');
 const fill=between('function fillQueue()', 'let refillTimer=');
 
-function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[],sets,respond}={}){
+function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[],sets,respond,stored={}}={}){
   const math=Object.create(Math);math.random=()=>0;
   const requests=[],rendered=[],workers=[],q=[],shards=new Map(),toasts=[];
   let nextId=1;
@@ -22,6 +22,7 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
     curMode:mode, curLang:lang, curTopics:new Set(topics), travelFilters:{}, depthLevel:3,
     fillGeneration:1, fillBudget:null, supplyTask:null, supplyControllers:new Set(), QUEUE_MIN:60, QUEUE_TARGET:100, CARDS_AHEAD:16,
     queue:q, articles:rendered, feedSeen:new Set(), refillAttempts:0,
+    history:[],atob,btoa,localStorage:{getItem:key=>stored[key]??null},lsSet:(key,value)=>{stored[key]=JSON.stringify(value);return true;},
     _viewedIds:new Set(),savedKey:a=>lang==='en'?a.id:lang+':'+a.id,
     workerCooldownUntil:0, apiCooldownUntil:0, pendingWorkerBatch:null,
     window:{}, voyageLang:()=>lang, helpOnly:()=>Boolean(types.length),activeHelpTypes:()=>types,
@@ -48,6 +49,7 @@ function harness({lang='es',topics=['arts','history','food'],mode='wiki',types=[
     globalThis.runFill=fillQueue;
     globalThis.draw=fetchLibraryBatch;
     globalThis.landed=announceSpentTopics;
+    Object.assign(globalThis,{rememberRead,wasRead});
   `,ctx);
   return {ctx,requests,rendered,workers,queue:q,toasts};
 }
@@ -524,4 +526,98 @@ test('an unreachable refresh leaves later groups of a wide selection available',
   await ctx.runFill();
   assert.ok(rendered.length>0);
   assert.ok(rendered.every(a=>a.topic==='tech'));
+});
+
+const shardOf=(key,url,count=100)=>{
+  const shard=Number(url.match(/(\d+)\.json$/)[1]),base=10000*Number(key.at(-1))+shard*1000;
+  return Array.from({length:count},(_,i)=>({id:'w'+(base+i+1),src:'wiki',topic:key.split('-')[2]}));
+};
+const numbered=({key,url})=>shardOf(key,url);
+
+test('articles read on an earlier visit wait behind the unread ones of a small set',async()=>{
+  const stored={},sets={'wiki-en-1':2,'wiki-en-2':2};
+  const visit=()=>{const h=harness({lang:'en',topics:[],sets,stored,respond:numbered});h.ctx.depthLevel=1;return h;};
+  const first=visit();
+  await first.ctx.runFill();
+  const read=[...first.rendered,...first.queue].slice(0,70).map(a=>a.id);
+  first.ctx.rememberRead(read);
+  const second=visit();
+  await second.ctx.runFill();
+  const offered=[...second.rendered,...second.queue].map(a=>a.id);
+  assert.equal(offered.length,130,'both files, without the 70 read articles');
+  assert.ok(!offered.some(id=>read.includes(id)));
+  // Once the rest is used up, this depth starts again before another is borrowed.
+  second.queue.length=0;
+  await second.ctx.runFill();
+  const later=second.queue.map(a=>a.id);
+  assert.deepEqual(new Set(later.slice(0,70)),new Set(read));
+  assert.ok(later.slice(70).every(id=>Number(id.slice(1))>=20000));
+});
+
+test('a set that has been read completely opens on its first file',async()=>{
+  const stored={},sets={'wiki-en-1':8,'wiki-en-2':2},h=harness({lang:'en',topics:[],sets,stored,respond:numbered});
+  h.ctx.depthLevel=1;
+  h.ctx.rememberRead(Array.from({length:8},(_,shard)=>Array.from({length:100},(_,i)=>'w'+(10000+shard*1000+i+1))).flat());
+  await h.ctx.runFill();
+  assert.equal(h.rendered.length,16);
+  assert.ok([...h.rendered,...h.queue].every(a=>Number(a.id.slice(1))<20000),'articles of the chosen depth');
+  assert.ok(shardRequests(h.requests).length<=2);
+});
+
+test('the last unread articles of a large set cost at most five files per refill',async()=>{
+  const sets={'wiki-en-2':82},h=harness({lang:'en',topics:[],sets,respond:numbered});
+  h.ctx.depthLevel=2;
+  const unread=new Set();
+  h.ctx.rememberRead(Array.from({length:82},(_,shard)=>Array.from({length:100},(_,i)=>{const id='w'+(20000+shard*1000+i+1);if(i<2){unread.add(id);return 'w1';}return id;})).flat());
+  await h.ctx.runFill();
+  const offered=[...h.rendered,...h.queue].map(a=>a.id);
+  assert.equal(shardRequests(h.requests).length,5);
+  assert.ok(offered.length>=60,'topped up with read articles');
+  assert.ok(offered.slice(0,8).every(id=>unread.has(id)),'unread ones first');
+});
+
+test('a mix of topics prefers unread articles and opens even when every topic has been read',async()=>{
+  const topics=['arts','history'],sets={'topic-en-arts-3':2,'topic-en-history-3':2};
+  const cards=({key,url})=>shardOf(key,url).map(a=>({...a,id:a.id+(a.topic==='arts'?'1':'2')}));
+  const all=topics.flatMap((_,t)=>[0,1].flatMap(shard=>Array.from({length:100},(_,i)=>'w'+(30000+shard*1000+i+1)+(t+1))));
+  const some=harness({lang:'en',topics,sets,respond:cards}),read=all.filter((_,i)=>i%4);
+  some.ctx.rememberRead(read);
+  await some.ctx.runFill();
+  const offered=[...some.rendered,...some.queue],unread=offered.filter(a=>!read.includes(a.id)).length;
+  assert.equal(unread,100,'every unread article of both topics');
+  assert.ok(offered.slice(0,unread).every(a=>!read.includes(a.id)));
+  assert.equal(new Set(topicsOf(offered.slice(0,4))).size,2);
+  const none=harness({lang:'en',topics,sets,respond:cards});
+  none.ctx.rememberRead(all);
+  await none.ctx.runFill();
+  assert.equal(none.rendered.length,16);
+  assert.equal(new Set(topicsOf(none.rendered)).size,2);
+});
+
+test('the record of read articles is shared by tabs, bounded, and survives damage',()=>{
+  const stored={},a=harness({lang:'en',stored}).ctx,b=harness({lang:'en',stored}).ctx;
+  const read=(h,key)=>h.wasRead({id:key});
+  assert.equal(read(a,'w1'),false);assert.equal(read(b,'w1'),false);
+  a.rememberRead(['w1']);b.rememberRead(['w2']);a.rememberRead(['w3']);
+  const fresh=harness({lang:'en',stored}).ctx;
+  for(const key of ['w1','w2','w3'])assert.ok(read(fresh,key),key+' from either tab');
+  // Ten thousand articles take the same space as one, and the newest 5,000 always stay.
+  const size=stored.ws_read.length;
+  for(let i=0;i<10000;i+=100)fresh.rememberRead(Array.from({length:100},(_,j)=>'w'+(1000+i+j)));
+  assert.ok(stored.ws_read.length<size+10&&size<23000);
+  assert.ok(Array.from({length:5000},(_,i)=>'w'+(6000+i)).every(key=>read(fresh,key)));
+  const wrong=Array.from({length:20000},(_,i)=>'w'+(50000000+i)).filter(key=>read(fresh,key)).length;
+  assert.ok(wrong<200,wrong+' of 20,000 unread articles count as read');
+  for(const raw of ['{','{"now":"AA","old":""}','null','7']){
+    stored.ws_read=raw;
+    const damaged=harness({lang:'en',stored}).ctx;
+    assert.equal(read(damaged,'w6000'),false);
+    damaged.rememberRead(['w5']);assert.ok(read(damaged,'w5'));
+  }
+});
+
+test('without a record, the articles in History count as read',()=>{
+  const {ctx}=harness({lang:'en'});
+  ctx.history.push({id:'w7'});
+  assert.equal(ctx.wasRead({id:'w7'}),true);assert.equal(ctx.wasRead({id:'w8'}),false);
 });

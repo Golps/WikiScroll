@@ -32,7 +32,7 @@ function harness({topics = ['arts', 'history', 'food'], empty = [], size = 40} =
     let articles = [], queue = [], refillAttempts = 0, supplyTask = null, fillBudget = null, libraryExhausted = false;
     const feedSeen = new Set(), supplyControllers = new Set(), lateSupplyTasks = new Set(), QUEUE_MIN = 60, QUEUE_TARGET = 100;
     const helpTypeQuery = () => '', helpOnly = () => false, feedContextKey = () => 'es|3', voyageLang = () => curLang;
-    const libraryFamilies = () => null, libraryFamilyGroups = () => null, libraryFor = () => ({failedUntil: 0});
+    const libraryFamilies = () => null, libraryFamilyGroups = () => null, libraryFor = () => ({failedUntil: 0}), readAside = new Map();
     const validReserveArticle = a => Boolean(a?.id), hiddenMature = () => false, hiddenImageless = () => false, matchesHelpTypes = () => true;
     const shuffled = xs => [...xs], preloadQueueImages = () => {}, persistFeedReserve = () => {}, scheduleRefill = () => {};
     const syncTravelEnd = () => {}, ensureFeedAhead = () => {}, startStartupFallback = () => {}, fetchWikiRandom = async () => [], fetchVoyage = async () => [];

@@ -43,7 +43,7 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
   const hint={style:{}}, spinner={remove(){}};
   const context = vm.createContext({
     console, Date, URLSearchParams, AbortController, shuffled:items=>[...items],
-    history:[],_viewedIds:new Set(),savedKey:a=>new URL(a.url).hostname+'|'+a.id,
+    history:[],atob,btoa,localStorage:{getItem:key=>storage.get(key)??null},_viewedIds:new Set(),savedKey:a=>new URL(a.url).hostname+'|'+a.id,
     Image:class {},
     navigator:{onLine:true},
     window:{addEventListener(name,listen){if(name==='online')this.reconnect=listen;}},
@@ -365,6 +365,32 @@ test('connected without internet, an opening shows this device’s cards instead
   // An answer of any kind means the connection works, so the opening waits for its own draw.
   assert.deepEqual(await open(async()=>Response.json({articles:[]}),true),{cards:0,starter:0,errors:1,waits:0});
   assert.deepEqual(await open(async()=>Response.json({code:'batch_pending'},{status:503,headers:{'Retry-After':'2'}}),true),{cards:0,starter:0,errors:1,waits:0});
+});
+
+test('a returning reader opens on the unread articles of the last visit, in their order',async()=>{
+  const sets={'wiki-en-3':4};
+  const open=async({prepare='',search='',read=[]}={})=>{
+    const h=harness({librarySets:sets});
+    h.add(batch(80,500));h.run('ensureFeedAhead()');h.select(2);h.persist();
+    h.context.seen=read.map(n=>article(n));h.run('rememberRead(seen.map(savedKey))');
+    Object.assign(h.context,{crypto,location:{search,pathname:'/'},showError(){}});
+    h.context.window.history={replaceState(){}};
+    h.change('fillGeneration=0;'+prepare);
+    h.run(source.slice(source.indexOf('async function boot()'),source.indexOf('function resetFeed()'))+'openSharedArticle=async()=>false;');
+    h.run('boot()');
+    const atOnce=shown(h);
+    await settle();await h.fire(0);await settle();
+    return {h,atOnce};
+  };
+  // Articles 500 and 501 were passed; 502 was on screen and has been read.
+  const back=await open({read:[502,505]});
+  assert.deepEqual(back.atOnce.slice(0,4),['w503','w504','w506','w507'],'before anything is downloaded');
+  assert.equal(back.atOnce.length,76);
+  assert.ok(back.h.shards.length>0,'the reserve is topped up with a fresh draw');
+  assert.ok(new Set(shown(back.h)).size===shown(back.h).length);
+  // Other settings, a shared link and filtered travel wait for their own cards.
+  for(const other of [{prepare:'depthLevel=5;'},{search:'?a=w9'},{prepare:"curMode='how';travelFilters={place:'Japan',style:''};"}])
+    assert.deepEqual((await open(other)).atOnce,[],JSON.stringify(other));
 });
 
 test('a pending Worker opening leaves the exact topic reserve available on the next offline visit',async()=>{

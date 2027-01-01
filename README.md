@@ -281,7 +281,7 @@ The card library removes most of the dependence on live APIs, but the fallback p
 
 - **Prebuilt first:** feeds in all 15 languages come from static shards, so a Wikimedia slowdown or rate limit doesn't touch normal reading. Builds are checked before upload and swapped in atomically by a manifest, so readers never see a half-uploaded library.
 - **Supply ahead of the reader:** a bounded queue (60 to 100 articles, 16 cards rendered ahead) with retries that back off exponentially.
-- **Fresh openings, no repeats within a visit:** online readers start from an independently sampled batch. Duplicate checks cover queued and displayed cards; later preloading uses randomized shared batch slots for efficiency. Offline openings use cached content.
+- **Instant return, few repeats:** a returning reader goes on with the unread articles already on the device; other online openings start from an independently sampled batch. Articles read before wait until nothing unread is left at the chosen depth. Duplicate checks cover queued and displayed cards; later preloading uses randomized shared batch slots for efficiency. Offline openings use cached content.
 - **Accurate depth:** Wikimedia returns pageviews for only 5 pages per request, so the rest are fetched in chunks. Missing data is never treated as "obscure". Depth ranges are adjusted per language.
 - **Bounded upstream work:** each invocation owns its request queue, abort controllers and a 24-second work deadline. Ready verified cards can return before slower filtered work finishes; unfinished candidates are retained for a retry instead of silently discarded.
 - **Rate-limit awareness:** `429` and `Retry-After` pause only the affected host, in both the Worker and the browser.

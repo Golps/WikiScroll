@@ -6,6 +6,11 @@
 export const changelog = [
   {
     date: "2026-12-31",
+    title: "Did you know?",
+    text: "Every so often, a surprising fact from Wikipedia joins your feed, with a photo and the story behind it. Prefer without? There's a switch in Settings. In English only for now.",
+  },
+  {
+    date: "2026-12-31",
     title: "Pick up where you left off",
     text: "Coming back opens on articles you haven't read yet, without waiting for a download. The ones you have already read wait until you've seen the rest.",
   },

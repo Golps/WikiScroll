@@ -71,7 +71,7 @@ function harness({librarySets=undefined,languages={},places=null}={}) {
     let helpTypes=['sources'];
     const liveFetchWorkerBatch=fetchWorkerBatch;
     fetchWorkerBatch=()=>workerRequest();
-    function withTodaySurprises(batch){return batch;}`, context);
+    function withTodaySurprises(batch){return batch;} function withFacts(batch){return batch;}`, context);
   const run = text => vm.runInContext(text, context);
   return {
     context, nodes, requests, storage, run,

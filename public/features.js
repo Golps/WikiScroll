@@ -158,7 +158,7 @@ function changeFeedThenClose(change){
 function showTripStyle(form){
  const style=form.elements.style.value,pick=form.querySelector('.travel-style-pick');
  pick.querySelector('.travel-style-name').textContent=TRAVEL_STYLE_LABELS[style]||'Any style';
- pick.querySelector('use').setAttribute('href','/images/ui-icons.svg?v=5#trip-'+(style||'any'));
+ pick.querySelector('use').setAttribute('href','/images/ui-icons.svg?v=6#trip-'+(style||'any'));
 }
 function openTripStyles(form){
  const dlg=cloneUiTemplate('tripStyleTemplate'),current=form.elements.style.value;

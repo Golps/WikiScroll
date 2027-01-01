@@ -127,7 +127,7 @@ test('ambient mode shows a readable prefix when the opening has no spaces', () =
 test('cards never end on a fragment cut off at the source length limit', () => {
   const code = source.slice(source.indexOf('function chooseExcerpt('), source.indexOf('// Ambient mode shows'));
   const span = {textContent: '', get scrollHeight() { return this.textContent.length; }};
-  const body = {firstElementChild: span, dataset: {fullExcerpt: 'One whole sentence here. Another whole sentence. And then the source stopped mid...'}};
+  const body = {firstElementChild: span, closest: () => null, dataset: {fullExcerpt: 'One whole sentence here. Another whole sentence. And then the source stopped mid...'}};
   vm.runInNewContext(code + ';chooseExcerpt(body, 10)', {body, getComputedStyle: () => ({lineHeight: '100'}), Intl, curLang: 'en'});
   assert.equal(span.textContent, 'One whole sentence here. Another whole sentence.');
 });

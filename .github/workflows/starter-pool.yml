@@ -2,6 +2,7 @@ name: Starter pool
 # Refreshes the bundled outage/offline cards in public/data/starter/ each week,
 # resampling each language whose card library was rebuilt since the last run.
 # A language whose library is thin or unreadable keeps its current pool.
+# The same commit refreshes the Did you know cards in public/data/facts/.
 # Old pools stay in Git history, so the job also opens an issue once the
 # repository passes REPO_WARN_MB (GitHub suggests staying under 1 GB).
 on:
@@ -35,17 +36,23 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build the pool
         run: node scripts/build-starter.mjs
+      # A problem with one collection never holds back the other: the current
+      # facts stay as they are, and the last step reports the failure.
+      - name: Build the Did you know cards
+        id: facts
+        continue-on-error: true
+        run: node scripts/build-facts.mjs
       - name: Test suite
         run: pnpm test
       - name: Commit the new pool
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git add public/data/starter
+          git add public/data/starter public/data/facts
           if git diff --cached --quiet; then echo "Pool unchanged."; exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Refresh starter pool'
+          git commit -m 'Refresh starter pool and Did you know cards'
           # The build takes about half an hour, so main often moves meanwhile.
           # Replay the pool on top of it and test again before each push.
           # Kept in an unexported variable, so the tests below never see it.
@@ -69,3 +76,8 @@ jobs:
           body="The repository is $mb MB. Weekly starter-pool commits keep old pools in Git history (about 90 MB a year). Consider building the pool at deploy time or trimming its history; see docs/STARTER-SOURCES.md."
           open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
           if [ -n "$open" ]; then gh issue comment --repo "$GITHUB_REPOSITORY" "$open" --body "$body"; else gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"; fi
+      - name: Report a failed Did you know build
+        if: always() && steps.facts.outcome == 'failure'
+        run: |
+          echo "::error::The Did you know cards could not be rebuilt; the current ones stay live."
+          exit 1

@@ -38,7 +38,7 @@ test('a swipe records the article once the card has landed, not while it is stil
   const card = {dataset: {id: 'w1'}, nextElementSibling: next};
   const context = vm.createContext({
     articles: [{id: 'w1'}, {id: 'w2'}], savedKey: a => a.id,
-    bumpStat() {}, rememberRead() {}, trackHistory: a => views.push(a.id), revealToday() {},
+    bumpStat() {}, rememberRead() {}, trackHistory: a => views.push(a.id), revealToday() {}, lightFact() {},
     getCurrentFeedCard: () => card, feedGliding: false, feedMotionLocked: false,
     document: {addEventListener() {}, hidden: false, body: {classList: {contains: () => false}}},
     requestAnimationFrame() {}, updateKbHints() {},

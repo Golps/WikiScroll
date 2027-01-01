@@ -40,8 +40,8 @@ export const changelog = [
     text: "The code behind WikiScroll is public on GitHub. Travel search can also look for several places at once.",
   },
   {
-    date: "2026-09-15",
-    title: "WikiScroll launches",
-    text: "Random articles from Wikipedia and Wikivoyage, one swipe at a time. No account needed.",
+    date: "2025-02-05",
+    title: "WikiScroll begins",
+    text: "The wikiscroll.com domain is registered, and work starts on a feed of random Wikipedia articles.",
   },
 ];

@@ -83,7 +83,7 @@ test('a slow opening and each new feed count the visible article once per editio
     uiIcon() {}, detectCategory() {}, esc: s => s, setupImageInspection() {},
     decorateToday() {}, revealToday() {}, lightFact() {}, trackHistory: a => views.push(a.url), bumpStat: mode => stats.push(mode), rememberRead() {},
     getCurrentFeedCard: () => cards[0], requestAnimationFrame: fn => frames.push(fn),
-    burgerLangGrid: feed,
+    burgerLangGrid: feed, foldList() {},
     document: {
       addEventListener() {}, body: {classList:{contains:c => classes.has(c),remove:c => classes.delete(c)}},
       getElementById: () => feed, querySelector: () => cards[0],

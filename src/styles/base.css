@@ -240,7 +240,6 @@ body.how .logo:after {
   gap: 7px;
   max-height: 0;
   padding: 0;
-  transition: max-height .25s, padding .25s;
   display: grid;
   overflow: hidden;
 }
@@ -262,7 +261,6 @@ body.how .logo:after {
 .burger-topics {
   max-height: 0;
   padding: 0;
-  transition: max-height .25s, padding .25s;
   overflow: hidden;
 }
 

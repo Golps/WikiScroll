@@ -15,11 +15,10 @@
 body.light .today-badge { --today-gold: #845812; }
 button.today-badge { cursor: pointer; }
 .today-pill {
-  display: inline-flex; align-items: center; gap: 4px; position: relative; overflow: hidden;
+  display: inline-flex; align-items: center; gap: 4px; position: relative;
   min-height: 26px; padding: 3px 8px; border-radius: 18px;
-  background: #1a2a40; border: 1px solid #354b68; transform-origin: right center;
+  background: #1a2a40; border: 1px solid #354b68;
 }
-.rtl-ui .today-pill { transform-origin: left center; }
 body.light .today-pill { background: #eff5ff; border-color: #bdcfea; }
 .today-badge .today-label { min-width: 0; text-wrap: balance; overflow-wrap: anywhere; text-align: center; }
 .today-ico { display: inline-flex; position: relative; flex: none; margin-inline-end: 2px; }
@@ -41,30 +40,33 @@ button.today-badge:focus-visible .today-pill { outline: 2px solid var(--accent);
 #todayTitle { margin: 14px 0; font-size: clamp(24px, 5vw, 32px); }
 #todayExplanation { color: var(--ink); font: 400 calc(17px * var(--reading-scale, 1))/1.55 var(--serif); margin: 0; }
 .today-source { display: inline-block; margin-top: 16px; padding: 6px 0; color: var(--accent); font: 600 14px/1.5 var(--sans); }
-/* One glint per revealed card. Leave the label readable throughout. */
+/* One gleam per revealed card, over a label that stays readable. It starts as
+   the card lands. Every part is a small layer that only fades or moves, so the
+   card is never repainted for it (Safari): the gold edge is a second border over
+   the first, and the gleam is clipped by its own box. */
+.today-pill::after, .today-shine { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; }
+.today-pill::after { border: 1px solid var(--today-gold); box-shadow: 0 0 12px #e2ad524d; opacity: 0; will-change: opacity; }
+.today-shine { overflow: hidden; }
+.today-shine::after {
+  content: ""; position: absolute; inset: 0; transform: translateX(-100%); will-change: transform;
+  background: linear-gradient(104deg, transparent 25%, #ffdc902b 42%, #fff5c976 50%, transparent 68%);
+}
+.today-ico { will-change: transform; }
+.today-badge::before { will-change: transform, opacity; }
 @media (prefers-reduced-motion: no-preference) {
-  .today-revealed .today-pill { animation: today-glow 1050ms ease-in-out 180ms; }
-  .today-revealed .today-badge::before { animation: today-glint 480ms ease-in-out 630ms; }
-  .today-revealed .today-ico { animation: today-ico 720ms ease-in-out 220ms; }
-  .today-revealed .today-pill::after {
-    content: ""; position: absolute; inset: 0; pointer-events: none;
-    background: linear-gradient(104deg, transparent 25%, #ffdc902b 42%, #fff5c976 50%, transparent 68%);
-    opacity: 0; animation: today-sheen 920ms ease-in-out 230ms;
-  }
+  .today-revealed .today-pill::after { animation: today-glow 900ms ease-out; }
+  .today-revealed .today-shine::after { animation: today-sheen 750ms cubic-bezier(.35, .1, .4, 1); }
+  .today-revealed .today-ico { animation: today-ico 600ms ease-in-out; }
+  .today-revealed .today-badge::before { animation: today-glint 480ms ease-in-out 300ms; }
 }
-@keyframes today-glow {
-  45% { transform: translateY(-1px) scale(1.02); border-color: var(--today-gold); box-shadow: 0 0 12px #e2ad524d; }
-}
-@keyframes today-sheen {
-  from { transform: translateX(-100%); }
-  30%, 70% { opacity: 1; }
-  to { transform: translateX(100%); }
-}
+@keyframes today-glow { from { opacity: 0; } 35% { opacity: 1; } to { opacity: 0; } }
+@keyframes today-sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 @keyframes today-glint {
+  from { opacity: 0; transform: none; }
   50% { opacity: 1; transform: translateY(-2px) rotate(45deg) scale(1.4); }
-  to { transform: translateY(-4px) rotate(90deg); }
+  to { opacity: 0; transform: translateY(-4px) rotate(90deg); }
 }
-@keyframes today-ico { 40% { transform: rotate(-9deg) scale(1.14); } 70% { transform: rotate(4deg); } }
+@keyframes today-ico { from { transform: none; } 40% { transform: rotate(-9deg) scale(1.14); } 70% { transform: rotate(4deg); } to { transform: none; } }
 
 /* Language lists: languages without a Wikivoyage edition are hidden in
    Wikivoyage mode (syncLangOptions); the option styles set display, which

@@ -2861,16 +2861,28 @@ document.getElementById('langBtn').addEventListener('click', ev => { ev.stopProp
 desktopLangDd.addEventListener('click', ev => { const o=ev.target.closest('.lopt'); if(o){setLang(o.dataset.c);desktopLangDd.classList.remove('open');} });
 document.addEventListener('click', ev => { if (!ev.target.closest('.lang-wrap')) desktopLangDd.classList.remove('open'); });
 
+// Open or close a list in the phone menu. It moves between its real heights: a
+// max-height transition also runs through the unused part, so closing hung first.
+function foldList(list, open) {
+  if (list.classList.contains('open') === open) return;
+  const shape = () => { const {height, padding} = getComputedStyle(list); return {height, padding, maxHeight: 'none'}; };
+  const from = shape();
+  list.getAnimations?.().forEach(move => move.cancel());
+  list.classList.toggle('open', open);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  list.animate?.([from, shape()], {duration: 260, easing: 'cubic-bezier(.22, .8, .26, 1)'});
+}
 burgerLangGrid.addEventListener('click', ev => {
   const o = ev.target.closest('.blopt');
   if (!o) return;
   setLang(o.dataset.c);
-  burgerLangGrid.classList.remove('open');
+  foldList(burgerLangGrid, false);
   document.getElementById('burgerLangBtn').textContent = 'Change ›';
 });
 document.getElementById('burgerLangBtn').addEventListener('click', ev => {
   ev.stopPropagation();
-  const isOpen = burgerLangGrid.classList.toggle('open');
+  const isOpen = !burgerLangGrid.classList.contains('open');
+  foldList(burgerLangGrid, isOpen);
   ev.currentTarget.textContent = isOpen ? 'Close ✕' : 'Change ›';
 });
 
@@ -2916,9 +2928,9 @@ function closeBurger() {
   document.body.classList.remove('settings-open');
   document.getElementById('burgerMenu').classList.remove('open');
   document.getElementById('burgerBackdrop').classList.remove('open');
-  burgerLangGrid.classList.remove('open');
+  foldList(burgerLangGrid, false);
   document.getElementById('burgerLangBtn').textContent = 'Change ›';
-  document.getElementById('burgerTopics').classList.remove('open');
+  foldList(document.getElementById('burgerTopics'), false);
   document.getElementById('burgerTopicsBtn').textContent = 'Filter ›';
 }
 function openBurger() {
@@ -2943,7 +2955,8 @@ document.getElementById('burgerBackdrop').addEventListener('click', closeBurger)
 document.getElementById('burgerDone').addEventListener('click', closeBurger);
 document.getElementById('burgerTopicsBtn').addEventListener('click', ev => {
   ev.stopPropagation();
-  const isOpen = document.getElementById('burgerTopics').classList.toggle('open');
+  const list = document.getElementById('burgerTopics'), isOpen = !list.classList.contains('open');
+  foldList(list, isOpen);
   ev.currentTarget.textContent = isOpen ? 'Close ✕' : 'Filter ›';
 });
 function openSavedPanel() {
@@ -3831,9 +3844,9 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   }
   function startChores() { if (chores.length && !choring) { choring = true; whenIdle(runChores, 300); } }
   function afterLanding() {
-    // The lamp's fade runs on the compositor, so it can start at once; behind
-    // the chores it would come on late and unevenly.
-    if (typeof lightFact === 'function') lightFact(getCurrentFeedCard());
+    // The lamp and the badge's gleam run on the compositor, so they can start at
+    // once; behind the chores they would come late and unevenly.
+    if (typeof lightFact === 'function') { const card = getCurrentFeedCard(); lightFact(card); revealToday(card); }
     chores = [
       () => prime(getCurrentFeedCard('.card')),
       () => ensureFeedAhead(),
@@ -5178,7 +5191,7 @@ function decorateToday(card) {
       if (todayData()?.matches?.[id] === match) openTodayExplanation(article, match);
     });
   }
-  badge.innerHTML = '<span class="today-pill"><span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span></span>';
+  badge.innerHTML = '<span class="today-pill"><span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span><span class="today-shine"></span></span>';
   badge.querySelector('.today-label').textContent = TODAY_LABELS[match.k];
   if (Number.isInteger(match.y) && match.y > 0) {
     const year = document.createElement('span'); year.className = 'today-year'; year.textContent = String(match.y);

@@ -23,10 +23,12 @@
 /* /about/ waits for its dictionary like the reader does (lang.js). */
 html.i18n-pending body.about-page{visibility:hidden}
 
-/* Changelog: each entry's date above its title. */
+/* Changelog: each entry reads like a small article card. The title takes the
+   article headline's serif at a size well above the quieter text under it. */
 .about-copy .changelog{list-style:none;margin:0;padding:0}
 .about-copy .changelog li{margin:0;padding:0 0 26px}
+.about-copy .changelog li+li{padding-top:24px;border-top:1px solid var(--rule)}
 .about-copy .changelog li:last-child{padding-bottom:4px}
-.changelog time{display:block;font-size:13px;line-height:1.5;color:var(--muted,#9aa3b2)}
-.about-copy .changelog h2{margin:2px 0 4px;font-size:17px}
-.about-copy .changelog p{margin:0;font-size:15px;line-height:1.6}
+.changelog time{display:block;font-size:12.5px;line-height:1.5;color:var(--accent,#94b8ff)}
+.about-copy .changelog h2{margin:4px 0 8px;font:400 22px/1.25 var(--serif,Georgia,serif);letter-spacing:-.2px;text-wrap:balance}
+.about-copy .changelog p{margin:0;font-size:14.5px;line-height:1.6;color:var(--muted,#9aa3b2)}

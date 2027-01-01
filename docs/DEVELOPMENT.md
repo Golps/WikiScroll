@@ -202,6 +202,7 @@ Please use your own name and logo for a public deployment, so readers can tell y
 - **Preserve storage keys.** The `ws_*` `localStorage` keys and the `wikiscroll` IndexedDB database hold readers' libraries. Add migrations; never rename keys.
 - **Translate new labels.** Add every new interface string to all 14 files in `public/translations/`. A message that includes a collection name or a number needs a template entry (`"Added to \"{name}\""`) and a matching pattern in `public/i18n.js`. `test/i18n.test.js` fails when a toast message has no translation.
 - **About content.** Edit `src/components/about/AboutContent.astro`; the public page and in-app dialog render that same component. `pnpm build` updates both.
+- **Changelog in Settings.** Add an entry at the top of `src/data/changelog.js` when a change that readers will notice goes live, with its launch date, and its title and text to the 14 dictionaries in `public/translations/`. Small fixes belong only in `CHANGELOG.md`.
 - **Branding.** Edit the icon sources or replace the approved `branding/social-preview.svg`, then run `node scripts/build-branding.mjs` (after `pnpm install`) to regenerate icons and render the social artwork. Use a new public image filename when replacing the preview so messaging clients can request fresh artwork.
 - **Wording.** Keep product copy calm and factual. Describe only what the app does today.
 

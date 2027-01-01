@@ -1,0 +1,16 @@
+---
+import CloseIcon from "./CloseIcon.astro";
+import { changelog } from "../data/changelog.js";
+// about.js writes the dates in the reader's language when the dialog opens.
+const day = new Intl.DateTimeFormat("en", { dateStyle: "long", timeZone: "UTC" });
+---
+<!-- CHANGELOG (opened from Settings) -->
+<dialog class="privacy-dialog" id="changelogDialog" aria-labelledby="changelogTitle" data-nosnippet>
+  <button class="modal-close" id="changelogClose" aria-label="Close changelog"><CloseIcon /></button>
+  <div class="about-copy">
+    <h1 id="changelogTitle">Changelog</h1>
+    <ol class="changelog" role="list">
+      {changelog.map(({ date, title, text }) => <li><time datetime={date}>{day.format(new Date(date))}</time><h2>{title}</h2><p>{text}</p></li>)}
+    </ol>
+  </div>
+</dialog>

@@ -35,7 +35,7 @@ function copyOfApp(store, idb = new Map()) {
   });
   vm.runInContext(`
     let liked = new Map(), collections = [], history = [], activeCollection = null, articles = [];
-    let readingTextSize = 'standard', dimImages = false, showMature = false, showImageless = false, ambientEnabled = true,
+    let readingTextSize = 'standard', dimImages = false, showMature = false, showImageless = false, mixFacts = true, ambientEnabled = true,
       swipeEnabled = true, kbBarEnabled = true, helpMode = 'off', helpTypes = ['sources'], lightMode = false, depthLevel = 3,
       curLang = 'en', curTopics = new Set();
     const TOPIC_MAP = {science: {}, history: {}, food: {}, arts: {}};

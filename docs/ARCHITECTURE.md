@@ -55,6 +55,7 @@ The browser asks the Worker for batches and keeps a reserve queued ahead of the 
 | `lang.js`, `i18n.js` + `translations/<lang>.js` | Interface localization. `lang.js` loads the reader's dictionary (one small file per language) as early as possible; `i18n.js` applies it through a `MutationObserver`. Article text is excluded. |
 | `sw.js` | Service worker: offline app shell (one complete release, checked against digests from the build), network-first page loads with a 2.5-second fallback to cache, and a cache of up to 80 Wikimedia images. Of the 14 dictionaries it keeps only those of the languages the reader uses: the page names the current one, and an update carries over the ones used before. |
 | `data/starter/` | The bundled card pool for offline openings and Wikimedia outages in all 15 library languages, grouped by language, depth and travel and split into shards of 60. Each reader loads one random shard; the service worker keeps one per set of the reader's language. Sampled from the card library by `scripts/build-starter.mjs` each Monday, for each language whose library was rebuilt. Online openings still wait for an independent live draw. See [STARTER-SOURCES.md](STARTER-SOURCES.md). |
+| `data/facts/` | The Did you know cards (English), filed by page ID into 64 small files. The reader loads one at random and mixes its cards into the unfiltered feed (`withFacts` in `app.js`). Refreshed from the list in `scripts/fact-picks.json` by `scripts/build-facts.mjs` in the same weekly job. See [ENGINEERING.md](ENGINEERING.md). |
 
 ### `worker/`: the Cloudflare Worker
 
@@ -80,7 +81,7 @@ The browser asks the Worker for batches and keeps a reserve queued ahead of the 
 | Path | Purpose |
 |---|---|
 | `test/` | `node --test` suites for the Worker modules, plus browser logic extracted from `public/*.js` and run in `node:vm` sandboxes. |
-| `scripts/` | `deploy.sh` (token-scoped deployment), `build.mjs` + `astro-offline.mjs` (static build and offline stylesheet integration), `build-branding.mjs` (regenerates icons and renders the outlined share image), `build-starter.mjs` (the bundled starter pool), `build-library.mjs` (the prebuilt card libraries for all 15 languages in R2; see [CARD-LIBRARY.md](CARD-LIBRARY.md)), `article-text.mjs` (where each library card's text starts). |
+| `scripts/` | `deploy.sh` (token-scoped deployment), `build.mjs` + `astro-offline.mjs` (static build and offline stylesheet integration), `build-branding.mjs` (regenerates icons and renders the outlined share image), `build-starter.mjs` (the bundled starter pool), `fact-picks.json` + `build-facts.mjs` + `fact-text.mjs` (the Did you know cards), `build-library.mjs` (the prebuilt card libraries for all 15 languages in R2; see [CARD-LIBRARY.md](CARD-LIBRARY.md)), `article-text.mjs` (where each library card's text starts). |
 | `branding/` | Logo sources and the approved raster social artwork. |
 | `wrangler.jsonc` | Worker configuration: static assets, rate-limit bindings and observability. |
 | `docs/` | This documentation and the images used in the README. |

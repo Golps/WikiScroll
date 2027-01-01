@@ -141,8 +141,19 @@ fitExcerpts();
 
 function chooseExcerpt(body, lines) {
   const span=body.firstElementChild, full=body.dataset.fullExcerpt || '';
-  if (!span || !full || !lines) return;
+  if (!span || !full) return;
   const clean=full.replace(/\s+/g,' ').trim();
+  // A fact's explanation is never cut. Without room the headline steps down a
+  // size first (the observer then measures again); the last resort is no text.
+  const fact=body.closest('.is-fact');
+  if(fact){
+    span.textContent=clean;
+    if(span.scrollHeight<=lines*parseFloat(getComputedStyle(body).lineHeight)+1)return;
+    if(fact.classList.contains('fact-tight'))span.textContent='';
+    else fact.classList.add('fact-tight');
+    return;
+  }
+  if (!lines) return;
   const segments=typeof Intl.Segmenter==='function' ? Array.from(new Intl.Segmenter(curLang,{granularity:'sentence'}).segment(clean),x=>x.segment.trim()) : clean.match(/[^.!?。！？]+[.!?。！？]+(?:\s|$)/g)||[clean];
   // Introductions longer than the source limit end in a cut-off fragment ("…").
   if(segments.length>1&&/(\.\.\.|…)$/.test(segments.at(-1)))segments.pop();

@@ -2,7 +2,7 @@ const atlasIcon = {"bookmark": "<svg class=\"atlas-icon\" viewBox=\"0 0 24 24\" 
 // Icons reference one same-origin SVG sheet, cached with the offline shell.
 function uiIcon(name) {
   const key = /^[a-z-]+$/.test(name) ? name : 'discovery';
-  return `<svg class="ws-icon" data-ui-icon="${key}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/images/ui-icons.svg?v=5#${key}"></use></svg>`;
+  return `<svg class="ws-icon" data-ui-icon="${key}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/images/ui-icons.svg?v=6#${key}"></use></svg>`;
 }
 'use strict';
 
@@ -78,7 +78,7 @@ let travelOffset=0, travelExhausted=false, travelInvalid=false, travelSuggestion
 let ambientEnabled = true;
 let readingTextSize = 'standard', dimImages = false;
 const READING_TEXT_SIZES = ['standard', 'large', 'larger'];
-let swipeEnabled = true, kbBarEnabled = true, helpMode = 'off', showMature = false, showImageless = false;
+let swipeEnabled = true, kbBarEnabled = true, helpMode = 'off', showMature = false, showImageless = false, mixFacts = true;
 let helpTypes = [...HELP_TYPE_IDS];
 let lightMode = false, depthLevel = 3;
 let history = [];
@@ -204,6 +204,7 @@ function loadPersistedState() {
   dimImages = settings.dimImages === true;
   showMature = settings.mature === true;
   showImageless = settings.imageless === true;
+  mixFacts = settings.facts !== false;
   kbBarEnabled = settings.kbBar !== false;
   helpMode = helpTopic ? 'only' : HELP_MODES.includes(settings.helpMode) ? settings.helpMode : settings.help === true ? 'tags' : 'off';
   const savedHelpTypes = Array.isArray(settings.helpTypes) ? HELP_TYPE_IDS.filter(id => settings.helpTypes.includes(id)) : [];
@@ -315,7 +316,7 @@ function saveSettings(selectedKey) {
   if (lsSet('ws_settings', next)) settingsBase = mine;
 }
 function settingsSnapshot() {
-  return { readingTextSize, dimImages, mature: showMature, imageless: showImageless, ambient: ambientEnabled, swipe: swipeEnabled, kbBar: kbBarEnabled, helpMode: helpMode, helpTypes, lightMode: lightMode, depth: depthLevel, lang: curLang };
+  return { readingTextSize, dimImages, mature: showMature, imageless: showImageless, facts: mixFacts, ambient: ambientEnabled, swipe: swipeEnabled, kbBar: kbBarEnabled, helpMode: helpMode, helpTypes, lightMode: lightMode, depth: depthLevel, lang: curLang };
 }
 // What this copy last read or wrote, as above. Set when the page opens.
 let topicsBase = null, settingsBase = null;
@@ -938,9 +939,10 @@ function persistFeedReserve() {
     const start=Math.max(0,nodes.indexOf(current));
     const ids=new Set(nodes.slice(start).map(c=>c.dataset.id));
     // Shared openings and outage stand-ins may belong to another filter.
+    // Facts stay out too, because a reserve is shuffled and could pair them up.
     // Keep the last usable reserve until this feed has cards to replace it,
     // including while the Worker is asking us to retry a pending batch.
-    const remaining=[...articles.filter(a=>ids.has(a.id)),...queue].filter(a=>!a.outage&&!a.sharedOpening).slice(0,160);
+    const remaining=[...articles.filter(a=>ids.has(a.id)),...queue].filter(a=>!a.outage&&!a.sharedOpening&&!a.fact).slice(0,160);
     if(!remaining.length)return;
     const stored=lsGet('ws_feed_reserves')||{};
     stored[key]={at:Date.now(),items:remaining};
@@ -1914,7 +1916,7 @@ function scheduleRefill() {
 window.addEventListener('online',()=>{refillAttempts=0;retryInterruptedLibrary();restoreWorkerCooldown();preloadQueueImages();fillQueue();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){ensureFeedAhead();preloadQueueImages();fillQueue();}});
 function flushQueue(n=8) {
-  const batch=withTodaySurprises(queue.splice(0,n));
+  const batch=withFacts(withTodaySurprises(queue.splice(0,n)));
   if(batch.length){
     globalThis.WSFeedStatus?.recovered();
     document.getElementById('spinner')?.remove();
@@ -2364,7 +2366,7 @@ function renderCard(a) {
   }
 
   document.getElementById('feed').appendChild(card);
-  decorateToday(card);
+  if (a.fact) decorateFact(card, a); else decorateToday(card);
   // An opening can be slow, or arrive after a filter change without a scroll.
   // Ignore an opening that a newer feed replaced before the next frame.
   if (lead) requestAnimationFrame(() => { if (card.isConnected) trackScrollView(); });
@@ -2979,6 +2981,8 @@ function syncAllToggles() {
   setSw('dkMatureToggle', showMature);
   setSw('imagelessToggle', showImageless);
   setSw('dkImagelessToggle', showImageless);
+  setSw('factsToggle', mixFacts);
+  setSw('dkFactsToggle', mixFacts);
   setSw('dkDimImagesToggle', dimImages);
   // Only the buttons: the body carries data-reading-size for the stylesheet.
   document.querySelectorAll('button[data-reading-size]').forEach(button => {
@@ -3033,6 +3037,7 @@ function filterUpcoming(hidden) {
 }
 function setMature(value) { showMature = value === true; if (!showMature) filterUpcoming(hiddenMature); saveSettings(); syncAllToggles(); }
 function setImageless(value) { showImageless = value === true; if (!showImageless) filterUpcoming(hiddenImageless); saveSettings(); syncAllToggles(); }
+function setFacts(value) { mixFacts = value === true; if (!mixFacts) filterUpcoming(a => a.fact); saveSettings(); syncAllToggles(); }
 function setAmbient(val) { ambientEnabled=val; if(!val)closeAmbient(); window.dispatchEvent(new Event('ambient-preference-change')); saveSettings(); syncAllToggles(); }
 function setSwipe(val) { swipeEnabled=val; saveSettings(); syncAllToggles(); }
 
@@ -3071,6 +3076,7 @@ document.querySelectorAll('button[data-reading-size]').forEach(button => {
 });
 ['dimImagesToggle','dkDimImagesToggle'].forEach(id => document.getElementById(id).addEventListener('click', () => setDimImages(!dimImages)));
 
+['factsToggle','dkFactsToggle'].forEach(id=>document.getElementById(id).addEventListener('click',()=>setFacts(!mixFacts)));
 ['matureToggle','dkMatureToggle'].forEach(id=>document.getElementById(id).addEventListener('click',()=>setMature(!showMature)));
 ['imagelessToggle','dkImagelessToggle'].forEach(id=>document.getElementById(id).addEventListener('click',()=>setImageless(!showImageless)));
 ['ambientToggle','dkAmbientToggle'].forEach(id=>document.getElementById(id).addEventListener('click',()=>setAmbient(!ambientEnabled)));
@@ -4983,6 +4989,82 @@ function updateKbHints() {
   if (mEl) mEl.style.display = (a?.src === 'how') ? '' : 'none';
 }
 
+// ── DID YOU KNOW ────────────────────────────────────────────────────────────
+// Wikipedia's most opened "Did you know" hooks, each with whole sentences from
+// its article that explain it (scripts/build-facts.mjs). One joins the
+// unfiltered English feed every FACT_GAP cards or so, never sooner than the
+// smallest gap, and only once its photo is here. Settings has the switch.
+const FACT_FILES = 64, FACT_GAP = [8, 16], FACT_FIRST = [3, 8];
+const between = ([least, most]) => least + Math.floor(Math.random() * (most - least + 1));
+let facts = [], factsLoading = false, readyFact = null, cardsToFact = between(FACT_FIRST), factRetryAt = 0;
+const factsWanted = () => mixFacts && curLang === 'en' && curMode === 'wiki' && !curTopics.size && !helpOnly();
+const factFits = a => !feedSeen.has(a.id) && !wasRead(a) && !liked.has(savedKey(a));
+// One small file lasts for about 80 cards, so most openings read one.
+async function prepareFact() {
+  if (factsLoading || readyFact || Date.now() < factRetryAt) return;
+  factsLoading = true;
+  try {
+    let fact;
+    while (!(fact = facts.pop())) {
+      const response = await fetch('/data/facts/' + String(Math.floor(Math.random() * FACT_FILES)).padStart(2, '0') + '.json');
+      if (!response.ok) throw Error('facts ' + response.status);
+      facts = shuffled((await response.json()).filter(a => a?.id && a.img && a.fact && factFits(a)));
+      // A reader who has seen this whole file gets another one later.
+      if (!facts.length) throw Error('no unread facts');
+    }
+    const photo = new Image();
+    photo.src = fact.img;
+    await photo.decode();
+    readyFact = fact;
+  } catch { factRetryAt = Date.now() + 5000; }
+  factsLoading = false;
+}
+function withFacts(batch) {
+  if (!factsWanted()) return batch;
+  const out = [];
+  for (const a of batch) {
+    // "On this day" cards get their own moment: a fact waits for the next card.
+    if (--cardsToFact <= 0 && readyFact && !todayInfo?.matches?.[a.id]) {
+      if (factFits(readyFact)) { feedSeen.add(readyFact.id); out.push(readyFact); cardsToFact = between(FACT_GAP); }
+      readyFact = null;
+    }
+    out.push(a);
+  }
+  prepareFact();
+  return out;
+}
+// The light on the card comes from wherever the headline's lamp is.
+function placeLamp(card) {
+  const bulb = card.querySelector('.fact-bulb').getBoundingClientRect(), box = card.getBoundingClientRect();
+  card.style.setProperty('--lamp-x', bulb.left + bulb.width / 2 - box.left + 'px');
+  card.style.setProperty('--lamp-y', bulb.top + bulb.height / 2 - box.top + 'px');
+}
+function lightFact(card) {
+  if (!card.classList.contains('is-fact') || card.classList.contains('fact-lit')) return;
+  placeLamp(card);
+  card.classList.add('fact-lit');
+}
+// A turned or folded device may have room for the larger headline again.
+window.addEventListener('resize', () => {
+  document.querySelectorAll('#feed .card.fact-tight').forEach(card => card.classList.remove('fact-tight'));
+  setTimeout(() => document.querySelectorAll('#feed .card.fact-lit').forEach(placeLamp), 120);
+});
+function decorateFact(card, a) {
+  card.classList.add('is-fact');
+  const hook = card.querySelector('.art-title'), lead = document.createElement('span');
+  lead.className = 'fact-lead';
+  lead.innerHTML = '<svg class="fact-bulb" viewBox="0 0 24 24" aria-hidden="true"><path class="fact-glass" d="M8.6 16.6c-.2-1.5-.9-2.3-1.7-3.3A6.6 6.6 0 1 1 17.1 13.3c-.8 1-1.5 1.8-1.7 3.3Z"/><path class="fact-wire" d="m9.7 10.2 1.3 1.5 1-1.7 1 1.7 1.3-1.5M12 11.7v4.9"/><path class="fact-cap" d="M9 19.2h6M10.4 21.6h3.2"/></svg>Did you know';
+  hook.textContent = ' that ' + a.fact + '?';
+  hook.prepend(lead);
+  const from = document.createElement('p');
+  from.className = 'fact-from'; from.dir = 'auto'; from.textContent = a.title;
+  card.querySelector('.meta-row').remove();
+  hook.after(from);
+}
+
+// "New" beside a setting, for its first two months.
+if (Date.now() > Date.UTC(2027, 2, 1)) document.querySelectorAll('.new-tag').forEach(tag => tag.remove());
+
 // ── ON THIS DAY (Easter egg) ────────────────────────────────────────────────
 // Wikipedia's daily "On this day" list, matched by exact page ID (worker/today.js).
 // A card whose subject was born, died, happened or is celebrated today gets a
@@ -5170,7 +5252,7 @@ function markViewed(card, defer = false) {
 function trackScrollView(defer = false) {
   if (document.body.classList.contains('settings-open') || document.hidden) return;
   const card = getCurrentFeedCard();
-  if (card) { markViewed(card, defer); revealToday(card); }
+  if (card) { markViewed(card, defer); revealToday(card); lightFact(card); }
 }
 
 document.addEventListener('visibilitychange', () => {

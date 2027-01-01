@@ -14,6 +14,10 @@ const depths = ['Popular','Known','Balanced','Niche','Obscure'];
     <div class="depth-steps" id={desktop ? 'dkDepthSteps' : 'depthSteps'}>{depths.map((name,i)=><div class={`depth-step${i===2?' active':''}`} data-d={i+1}><div class="ds-dot"></div><span>{name}</span></div>)}</div>
   </div>
 </div>
+<div class={`${row} facts-row`}>
+  <div class={label}><span class="ico"><Icon name="fact" /></span><div><div>Did you know<span class="new-tag">New</span></div><div class={sub}>Mixes surprising facts into your feed.</div></div></div>
+  <button type="button" class="toggle-sw on" id={desktop ? 'dkFactsToggle' : 'factsToggle'} role="switch" aria-label="Did you know" aria-checked="true"></button>
+</div>
 <div class={`${row} help-only help-row`}>
   <div class={label}><span class="ico"><Icon name="sources" /></span><div><div id={helpLabel}>Help Wikipedia</div><div class={`${sub} help-sub`}><span data-for="off">Discover articles you can help improve.</span><span data-for="tags">Labels articles that need improvement.</span><span data-for="only">Shows only articles that need improvement.</span></div></div></div>
   <div class="help-seg" role="radiogroup" aria-labelledby={helpLabel}><button type="button" role="radio" data-help-choice="off" aria-checked="true" class="on">Off</button><button type="button" role="radio" data-help-choice="tags" aria-checked="false" tabindex="-1">Show tags</button><button type="button" role="radio" data-help-choice="only" aria-checked="false" tabindex="-1">Only these articles</button></div>

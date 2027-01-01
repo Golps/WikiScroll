@@ -164,6 +164,7 @@ Group saved articles into named collections, and share one as a link. The link o
 | | |
 |---|---|
 | **Reading** | Full-height cards with introductions trimmed to whole sentences that fit the screen. Ambient mode. An occasional "On this day" badge marks people and events tied to today's date. When Wikimedia provides an explanation, tap the badge to read it. |
+| **Did you know** | Surprising facts from Wikipedia's front page, mixed into the English feed now and then, each with a photo and the sentences that explain it. *Settings → Did you know* turns them off. |
 | **Mature topics** | Articles on adult and sensitive subjects are hidden by default. *Settings → Mature topics* shows them. Library cards are flagged from their categories; live and starter cards from their title and description. |
 | **Your library** | Saved articles (also kept in IndexedDB for offline reading), reading history for the last 50 articles, and named collections, with undo when one is deleted. |
 | **Sharing** | Article links get a preview in messaging apps. Offline, a link can open your saved copy of that exact page and language. If there’s no copy, choose whether to retry or continue browsing. Collections are shared as a snapshot of up to 30 articles, verified again when the link is opened. |
@@ -269,6 +270,7 @@ Astro handles the parts that benefit from reusable templates without adding a cl
 | **Reader** | Card navigation, preloading from the card library, image inspection, maps, languages and on-device libraries | `public/` |
 | **Card library** | Weekly build from Wikimedia dumps into sharded sets in R2, with storage and write guards | `scripts/build-library.mjs`, `scripts/r2-guards.mjs`, `.github/workflows/card-library.yml` |
 | **Backup pool** | Weekly resample of the bundled offline and outage cards from the library | `scripts/build-starter.mjs`, `public/data/starter/` |
+| **Did you know** | Weekly refresh of fact cards, each picked by hand from Wikipedia's front-page hooks | `scripts/fact-picks.json`, `scripts/build-facts.mjs`, `scripts/fact-text.mjs`, `public/data/facts/` |
 | **Worker** | Live fallback batches, topic/depth/help filtering, travel search, On this day and share previews | `worker/` |
 | **Offline shell** | Generated HTML/CSS cache identity, saved reading and cached assets | `scripts/astro-offline.mjs`, `public/sw.js` |
 | **Checks** | Regression tests and serialized production builds | `test/`, `scripts/build.mjs` |

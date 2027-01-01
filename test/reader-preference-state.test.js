@@ -81,7 +81,7 @@ test('a slow opening and each new feed count the visible article once per editio
   const context = vm.createContext({
     URL, articles: [], liked: new Map(), atlasIcon: {}, TOPIC_MAP: {}, NEED_LABELS: {},
     uiIcon() {}, detectCategory() {}, esc: s => s, setupImageInspection() {},
-    decorateToday() {}, revealToday() {}, trackHistory: a => views.push(a.url), bumpStat: mode => stats.push(mode), rememberRead() {},
+    decorateToday() {}, revealToday() {}, lightFact() {}, trackHistory: a => views.push(a.url), bumpStat: mode => stats.push(mode), rememberRead() {},
     getCurrentFeedCard: () => cards[0], requestAnimationFrame: fn => frames.push(fn),
     burgerLangGrid: feed,
     document: {

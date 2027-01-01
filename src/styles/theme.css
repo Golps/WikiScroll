@@ -343,17 +343,9 @@ body .sp-about-logo, body.how .sp-about-logo, body.light .sp-about-logo {
 }
 
 @media (width <= 1100px) and (width >= 768px) {
-  .hdr, body.light .hdr {
-    column-gap: 18px;
-  }
 
   .pill, body.light .pill {
     padding-inline: 7px;
-    font-size: 13px;
-  }
-
-  .panel, body.light .panel {
-    column-gap: 24px;
   }
 
   .act.cta {
@@ -362,19 +354,6 @@ body .sp-about-logo, body.how .sp-about-logo, body.light .sp-about-logo {
 }
 
 @media (width <= 767px) {
-
-  .hdr-right > .pill, .hdr-right > .lang-wrap {
-    display: none;
-  }
-
-  .burger-btn {
-    width: 44px;
-    height: 44px;
-    color: var(--ink);
-    background: none;
-    border: 0;
-    display: flex;
-  }
 
   .hdr-right > #headerTheme {
     justify-content: center;
@@ -386,49 +365,20 @@ body .sp-about-logo, body.how .sp-about-logo, body.light .sp-about-logo {
     left: 16px;
   }
 
-  .hdr-mid {
-    position: static;
-  }
-
   .toggle, body.light .toggle {
     justify-content: center;
   }
 
   .panel, body.light .panel {
-    flex-direction: column;
     display: flex;
-    overflow: clip;
-  }
-
-  .panel > .chip {
-    flex-shrink: 0;
-    margin: 0 0 7px;
-  }
-
-  .panel > .art-title {
-    flex-shrink: 0;
-    margin: 0 0 12px;
-    padding-bottom: 9px;
   }
 
   .panel > .art-img {
     flex-shrink: 0;
   }
 
-  .panel > .meta-row {
-    flex-shrink: 0;
-    margin: 0 0 8px;
-  }
-
-  .panel > .art-body {
-    flex: 1;
-    min-height: 0;
-    margin: 0 0 12px;
-  }
-
   .panel > .acts {
     flex-wrap: nowrap;
-    flex-shrink: 0;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr);
     display: grid;
   }
@@ -458,23 +408,6 @@ body .sp-about-logo, body.how .sp-about-logo, body.light .sp-about-logo {
 @media (height <= 550px) {
   .panel > .art-img {
     display: none;
-  }
-
-  .panel, body.light .panel {
-    grid-template-columns: 1fr;
-  }
-
-  .panel > .art-title {
-    font-size: 24px;
-  }
-
-  .card, body.light .card {
-    padding-top: 122px;
-    padding-bottom: 36px;
-  }
-
-  .panel, body.light .panel {
-    height: calc(var(--vh) - 158px);
   }
 }
 
@@ -932,10 +865,6 @@ body.light, body.light.how {
   .act.cta {
     flex-basis: 100%;
   }
-
-  .panel > .art-body {
-    font-size: 17px;
-  }
 }
 
 @media (width <= 767px) {
@@ -949,10 +878,6 @@ body.light, body.light.how {
     padding: 0 18px;
   }
 
-  .hdr-left {
-    grid-area: 1 / 2;
-  }
-
   .logo, body.light .logo, body.how .logo {
     font-size: 29px;
   }
@@ -961,33 +886,18 @@ body.light, body.light.how {
     font-size: 10px;
   }
 
-  .hdr-right {
-    grid-area: 1 / 3;
-  }
-
-  .hdr-tools-left {
-    grid-area: 1 / 1;
-  }
-
   .hdr-tools-left > .lang-wrap, .hdr-tools-left > #likesBtn {
     display: none;
   }
 
-  .hdr-mid {
-    grid-area: 2 / 1 / auto / -1;
-  }
-
   .toggle, body.light .toggle {
-    gap: 4px;
     height: 40px;
-    padding: 4px;
   }
 
   .tbtn, body.light .tbtn {
     flex: 1;
     min-height: 30px;
     padding: 6px 12px;
-    font-size: 13px;
   }
 
   /* Reserve the fixed header once, outside the scrolling cards. */
@@ -1005,8 +915,6 @@ body.light, body.light.how {
   }
 
   .panel, body.light .panel {
-    height: calc(var(--vh) - 172px);
-    max-height: calc(var(--vh) - 172px);
     gap: 0;
     width: 100%;
   }
@@ -1027,7 +935,6 @@ body.light, body.light.how {
   .panel > .chip {
     order: 1;
     margin-bottom: 7px;
-    font-size: 10px;
   }
 
   .panel > .art-title {
@@ -1035,7 +942,6 @@ body.light, body.light.how {
     -webkit-line-clamp: 2;
     order: 2;
     margin-bottom: 12px;
-    padding: 0;
     font-size: clamp(25px, 6.5vw, 32px);
     line-height: 1.13;
   }
@@ -1047,7 +953,6 @@ body.light, body.light.how {
   .panel > .art-body {
     order: 4;
     margin-bottom: 14px;
-    font-size: 17px;
     line-height: 1.55;
   }
 
@@ -1064,12 +969,6 @@ body.light, body.light.how {
     font-size: 12px;
   }
 
-  .burger-menu {
-    border-radius: 18px;
-    max-height: calc(100dvh - 80px);
-    top: 68px;
-  }
-
 }
 
 @media (width <= 767px) and (height <= 700px) {
@@ -1084,7 +983,6 @@ body.light, body.light.how {
   }
 
   .panel > .art-body {
-    font-size: 16px;
     line-height: 1.5;
   }
 }
@@ -1180,17 +1078,13 @@ body.light, body.light.how {
     aspect-ratio: 16 / 10;
     border-radius: 14px;
     flex: none;
-    order: 0;
-    width: 100%;
     height: 30dvh;
     max-height: 34%;
     margin: 0 0 14px;
   }
 
   .panel > .meta-row {
-    flex: none;
     margin-bottom: 8px;
-    display: flex !important;
   }
 
   .meta-row > .map-btn {
@@ -1258,9 +1152,6 @@ body.light, body.light.how {
 }
 
 @media (width <= 767px) {
-  .burger-row, .travel-filters {
-    margin-inline: 0;
-  }
 
   .map-container, body.light .map-container {
     inset: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
@@ -1337,14 +1228,6 @@ body.light, body.light.how {
   .burger-menu {
     overscroll-behavior-y: none;
     scroll-padding-top: 0;
-  }
-
-  .burger-inner {
-    padding-top: 0 !important;
-  }
-
-  .mobile-settings-heading {
-    margin-top: 0;
   }
 }
 
@@ -1560,11 +1443,6 @@ body, .hdr, .burger-menu, .mobile-settings-heading, .act, .pill, .sp-about, .tbt
   .hdr-tools-left {
     place-self: center start;
   }
-
-  .hdr-tools-left > #headerTheme {
-    position: static !important;
-    inset: auto !important;
-  }
 }
 
 #settingsPanel, body.light #settingsPanel {
@@ -1613,23 +1491,16 @@ body, .hdr, .burger-menu, .mobile-settings-heading, .act, .pill, .sp-about, .tbt
 @media (width <= 767px) {
   .hdr-tools-left, .hdr-right {
     align-self: center;
-    align-items: center;
     height: 44px;
     min-height: 44px;
-    margin: 0;
-    padding: 0;
   }
 
   .hdr-tools-left > #headerTheme, .hdr-right > #burgerBtn {
-    box-sizing: border-box;
     border: 0;
     flex: 0 0 44px;
-    justify-content: center;
-    align-items: center;
     width: 44px;
     height: 44px;
     min-height: 44px;
-    margin: 0;
     padding: 12px;
     line-height: 1;
     transform: none;
@@ -1640,9 +1511,6 @@ body, .hdr, .burger-menu, .mobile-settings-heading, .act, .pill, .sp-about, .tbt
     flex: 0 0 20px;
     width: 20px;
     height: 20px;
-    margin: 0;
-    padding: 0;
-    display: block;
   }
 }
 

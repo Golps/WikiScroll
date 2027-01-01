@@ -932,12 +932,6 @@ body.light .ptr-indicator {
   }
 }
 
-@media (width <= 600px) {
-  .kb-bar {
-    display: none !important;
-  }
-}
-
 .streak-num {
   font-weight: 700;
 }
@@ -1617,207 +1611,34 @@ body.light .week-day-cell.lvl-3 {
 }
 
 @media (width >= 601px) and (width <= 1024px) {
-  .hdr {
-    padding: 12px 20px;
-  }
-
-  .card {
-    border-radius: 0;
-  }
 
   .panel {
     margin: 0 auto;
   }
 
-  .art-title {
-    font-size: 23px;
-  }
-
-  .art-body {
-    -webkit-line-clamp: 10;
-    font-size: 14.5px;
-  }
-
-  .art-img {
-    border-radius: 14px;
-    max-height: 220px;
-  }
-
-  .lp, .sp, .hp {
-    width: 380px;
-  }
-
-  .ambient-excerpt {
-    font-size: 15.5px;
-  }
-
-  .map-container {
-    inset: 40px;
-  }
-
   .map-badge {
     bottom: 28px;
-  }
-
-  .depth-step span {
-    font-size: 10px;
-  }
-}
-
-@media (width >= 768px) and (width <= 1024px) {
-  .hdr-right > .lang-wrap, .hdr-right > #likesBtn, .hdr-right > #topicsBtn, .hdr-right > #settingsBtn {
-    display: inline-flex !important;
-  }
-
-  .burger-btn {
-    display: none !important;
-  }
-
-  .art-title {
-    font-size: 25px;
-  }
-
-  .art-body {
-    -webkit-line-clamp: 11;
-    font-size: 15px;
-  }
-
-  .art-img {
-    max-height: 250px;
-  }
-
-  .lp, .sp, .hp {
-    width: 400px;
-  }
-
-}
-
-@media (width >= 1025px) and (width <= 1366px) {
-
-  .art-body {
-    -webkit-line-clamp: 11;
-  }
-
-  .map-container {
-    inset: 60px 80px;
   }
 }
 
 @media (width >= 768px) and (width <= 1024px) and (orientation: portrait) {
 
-  .art-title {
-    font-size: 26px;
-  }
-
-  .art-body {
-    -webkit-line-clamp: 12;
-    font-size: 15px;
-  }
-
-  .art-img {
-    max-height: 260px;
-  }
-
   .acts {
-    flex-wrap: wrap;
     justify-content: center;
-  }
-
-  .map-container {
-    inset: 50px 32px 32px;
-  }
-}
-
-@media (width >= 1025px) and (width <= 1366px) and (orientation: landscape) {
-
-  .art-title {
-    font-size: 26px;
-  }
-
-  .art-body {
-    -webkit-line-clamp: 13;
-    font-size: 15px;
-  }
-
-  .art-img {
-    border-radius: 16px;
-    max-height: 280px;
   }
 }
 
 @media (width >= 1367px) {
-  .hdr {
-    padding: 16px 28px;
-  }
-
-  .chip {
-    margin-bottom: 16px;
-  }
-
-  .art-img {
-    border-radius: 18px;
-    max-height: 310px;
-    margin-bottom: 16px;
-  }
-
-  .art-title {
-    margin-bottom: 12px;
-    font-size: 30px;
-  }
-
-  .art-body {
-    -webkit-line-clamp: 6;
-    margin-bottom: 22px;
-    font-size: 16px;
-    line-height: 1.7;
-  }
-
-  .meta-row {
-    gap: 14px;
-    margin-bottom: 14px;
-  }
 
   dialog.privacy-dialog {
     width: min(560px, 60vw);
   }
 }
 
-@media (width >= 1920px) {
-
-  .art-title {
-    font-size: 33px;
-  }
-
-  .art-body {
-    -webkit-line-clamp: 7;
-    font-size: 17px;
-  }
-
-  .art-img {
-    max-height: 360px;
-  }
-}
-
 @media (width <= 600px) {
-
-  .art-title {
-    font-size: 19px;
-  }
-
-  .hdr-right > .lang-wrap, .hdr-right > #likesBtn, .hdr-right > #topicsBtn, .hdr-right > #settingsBtn {
-    display: none;
-  }
-
-  .burger-btn {
-    display: flex;
-  }
 
   .card img {
     pointer-events: none;
-  }
-
-  .map-container {
-    inset: 12px 8px 8px;
   }
 
   .map-badge {

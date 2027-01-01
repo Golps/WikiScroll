@@ -28,6 +28,7 @@ function reader(search, {stored = {}, database = [], fetch} = {}) {
   });
   vm.runInContext([slice('const HELP_MODES', '\n'), slice('function articleLang(', '// ── INDEXEDDB'),
     slice('function stripHtml(', '\n'), slice('const LEAD_HEADING', 'function resetFeed()'),
+    slice('const workerMix=', '\n'), slice('function dropWaiting(', 'function workerMixLevel('),
     slice('const savedReady = loadPersistedState();', '\n')].join('\n'), c);
   return c;
 }

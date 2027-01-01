@@ -61,14 +61,6 @@ The same checks run on GitHub for every push to `main` and every pull request (`
 
 [ENGINEERING.md](ENGINEERING.md#testing) explains what the suite covers and what it doesn't. Please also check changes by hand in a real browser, on a phone-sized viewport and on desktop. Test with reduced motion enabled and in a right-to-left language (Hebrew or Arabic) when your change affects layout.
 
-### Benchmarking the card library
-
-Run `node scripts/benchmark-library.mjs 1000000 3` to compare three ways to pack a synthetic English topic. The arguments are the number of candidate cards and the number of trials. Try `30000 3` for a topic below the 40,000-card cap.
-
-The reference writes each line and keeps every temporary bucket. The second mode batches gzip writes. The third also skips buckets the packer can no longer reach. Each trial uses one seed across all three modes and fails if any compressed output shard differs. Each mode runs in a fresh Node process. The table reports median elapsed and CPU time, peak process memory and temporary bucket size.
-
-The benchmark uses local temporary files only. It covers bucketing and packing, excluding download, article extraction, classification and publication. A full English dry run is still needed to measure overall build time and memory across all sets.
-
 ## Deploying
 
 WikiScroll is deployed **directly to Cloudflare Workers** with Wrangler. Cloudflare Workers Builds connects this repository to the existing Worker and deploys main-branch changes after its build checks pass. GitHub Actions runs tests independently. There is no GitHub Pages deployment.

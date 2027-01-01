@@ -38,7 +38,6 @@
   .panel, body.light .panel {
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
     column-gap: 16px;
   }
   .panel > .art-media {

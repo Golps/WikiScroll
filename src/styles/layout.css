@@ -929,28 +929,9 @@ dialog.privacy-dialog::backdrop {
   stroke: var(--accent);
 }
 
-@media (width >= 1920px) {
-
-  .panel > .art-title {
-    font-size: 80px;
-  }
-
-  .act {
-    font-size: 14px;
-  }
-}
-
 @media (width >= 768px) and (width <= 1100px) {
   .hdr, body.light .hdr {
     padding: 16px 24px;
-  }
-
-  .panel > .art-title {
-    font-size: 38px;
-  }
-
-  .act.cta {
-    flex-basis: 100%;
   }
 
   .kb-bar {
@@ -960,25 +941,6 @@ dialog.privacy-dialog::backdrop {
 }
 
 @media (width >= 601px) and (width <= 767px) {
-  .hdr, body.light .hdr {
-    padding: 14px 24px;
-  }
-
-  .hdr-right > .lang-wrap, .hdr-right > #likesBtn, .hdr-right > #topicsBtn, .hdr-right > #settingsBtn {
-    display: none;
-  }
-
-  .burger-btn {
-    display: flex;
-  }
-
-  .panel > .art-title {
-    font-size: 34px;
-  }
-
-  .act.cta {
-    flex-basis: 100%;
-  }
 
   .kb-bar {
     gap: 10px;
@@ -995,58 +957,12 @@ dialog.privacy-dialog::backdrop {
 
 @media (width <= 600px) {
 
-  .burger-btn {
-    border: 0;
-    width: 38px;
-    height: 42px;
-  }
-
-  .burger-btn svg {
-    width: 20px;
-    height: 20px;
-  }
-
-  .card, body.light .card {
-    align-items: center;
-  }
-
-  .panel, body.light .panel {
-    width: 100%;
-    flex-direction: column;
-    gap: 0;
-  }
-
-  .panel > .chip {
-    order: 0;
-  }
-
   .panel > .art-img {
     order: 1;
   }
 
-  .panel > .meta-row {
-    order: 2;
-  }
-
-  .panel > .art-title {
-    order: 3;
-  }
-
-  .panel > .art-body {
-    order: 4;
-  }
-
   .panel > .acts {
-    order: 5;
     width: 100%;
-  }
-
-  .act {
-    font-size: 10px;
-  }
-
-  .act.cta {
-    min-width: 0;
   }
 
   .map-btn, body.light .map-btn {
@@ -1058,44 +974,13 @@ dialog.privacy-dialog::backdrop {
     right: 10px;
   }
 
-  .swipe-ind {
-    letter-spacing: 3px;
-    font-size: 30px;
-    top: 21%;
-  }
-
-  .like-ind {
-    left: 30px;
-  }
-
-  .skip-ind {
-    right: 30px;
-  }
-
   .lp, .sp, .hp, body.light .lp, body.light .sp, body.light .hp {
     width: 100%;
     padding: max(25px,env(safe-area-inset-top)) 24px max(25px,env(safe-area-inset-bottom));
-    right: -100%;
-  }
-
-  .lp.open, .sp.open, .hp.open {
-    right: 0;
-  }
-
-  .burger-inner {
-    padding-top: calc(91px + env(safe-area-inset-top));
-  }
-
-  .burger-lang-grid.open {
-    max-height: 390px;
   }
 
   .burger-topics.open {
     max-height: 320px;
-  }
-
-  .topic-grid {
-    gap: 8px;
   }
 
   .ambient-content {
@@ -1107,10 +992,6 @@ dialog.privacy-dialog::backdrop {
     font-size: 40px;
   }
 
-  .ambient-excerpt {
-    font-size: 19px;
-  }
-
   .ambient-label {
     margin-bottom: 22px;
   }
@@ -1118,10 +999,6 @@ dialog.privacy-dialog::backdrop {
   .ambient-close {
     top: max(16px,env(safe-area-inset-top));
     right: 16px;
-  }
-
-  .map-container, body.light .map-container {
-    inset: max(10px,env(safe-area-inset-top)) 10px max(10px,env(safe-area-inset-bottom));
   }
 
   .map-title {
@@ -1151,25 +1028,9 @@ dialog.privacy-dialog::backdrop {
   }
 }
 
-@media (height <= 680px) and (width >= 601px) {
-
-  .card {
-    padding-top: 108px;
-    padding-bottom: 60px;
-  }
-
-  .panel > .art-title {
-    font-size: 36px;
-  }
-}
-
 @media (width <= 600px) and (height <= 700px) {
   .panel > .art-img {
     margin-bottom: 12px;
-  }
-
-  .panel > .art-title {
-    font-size: 28px;
   }
 }
 
@@ -1334,10 +1195,6 @@ dialog.privacy-dialog::backdrop {
     font-size: 8px;
   }
 
-  .act, body.light .act {
-    font-size: 10px;
-  }
-
   .act.cta, body.light .act.cta {
     padding-inline: 12px;
   }
@@ -1400,23 +1257,6 @@ dialog.privacy-dialog::backdrop {
   padding-left: 14px;
 }
 
-@media (width <= 767px) {
-
-  .act:not(.cta):not(.deeper) > .atlas-icon {
-    border: 0;
-    width: 15px;
-    height: 15px;
-    padding: 0;
-  }
-
-  .act.cta > .atlas-icon {
-    width: 15px;
-    height: 15px;
-    margin-left: 1px;
-    padding-left: 7px;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .act:hover, .act:active {
     transform: none;
@@ -1442,22 +1282,8 @@ body .lp.open, body .sp.open, body .hp.open, body.light .lp.open, body.light .sp
     display: none !important;
   }
 
-  .hdr-right > .burger-btn {
-    width: 44px;
-    height: 44px;
-    display: flex !important;
-  }
-
   .hdr-mid {
     gap: 8px;
-  }
-
-  .tbtn, body.light .tbtn {
-    display: flex;
-  }
-
-  .card {
-    padding-top: 132px;
   }
 }
 
@@ -1482,14 +1308,6 @@ body .lp.open, body .sp.open, body .hp.open, body.light .lp.open, body.light .sp
 @media (width <= 600px) {
   .panel > .art-img {
     flex-shrink: 0;
-  }
-
-  .panel > .chip, .panel > .meta-row, .panel > .acts {
-    flex-shrink: 0;
-  }
-
-  .panel > .acts {
-    margin-bottom: 8px;
   }
 }
 
@@ -1519,31 +1337,8 @@ body .lp.open, body .sp.open, body .hp.open, body.light .lp.open, body.light .sp
 
 @media (width <= 767px) {
 
-  .hdr-left {
-    grid-column: 2;
-  }
-
-  .hdr-right {
-    grid-column: 3;
-  }
-
-  .hdr-mid {
-    grid-column: 1 / -1;
-  }
-
   .panel > .art-img {
     margin-bottom: 12px;
-  }
-
-  .act.cta {
-    flex-basis: auto;
-  }
-}
-
-@media (height <= 550px) {
-
-  .panel > :is(.chip, .meta-row, .art-title, .art-body, .acts) {
-    grid-column: 1;
   }
 }
 
@@ -1727,17 +1522,9 @@ body .lp.open, body .sp.open, body .hp.open, body.light .lp.open, body.light .sp
   #collectionShare {
     grid-template-columns: 1fr;
   }
-
-  #lp {
-    padding-inline: 18px;
-  }
 }
 
 @media (width >= 768px) {
-
-  #settingsPanel {
-    width: min(480px, 100vw);
-  }
 
   .travel-filters label {
     margin: 20px 0;
@@ -1749,7 +1536,6 @@ body .lp.open, body .sp.open, body .hp.open, body.light .lp.open, body.light .sp
   }
 
   .travel-filters .feature-buttons {
-    flex-wrap: wrap;
     gap: 16px;
   }
 }
@@ -1849,13 +1635,7 @@ body .sp-about-logo, body.how .sp-about-logo, body.light .sp-about-logo {
   }
 
   .panel > .acts .act {
-    white-space: normal;
-    min-width: 0;
     line-height: 1.25;
-  }
-
-  .panel > .acts .act span {
-    overflow-wrap: anywhere;
   }
 }
 
@@ -1905,17 +1685,11 @@ html:not([lang="en"]) .panel > .acts > .act > span {
 @media (width <= 430px) {
   html:not([lang="en"]) .panel > .acts {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr);
-    align-items: stretch;
-    display: grid;
   }
 
   html:not([lang="en"]) .panel > .acts > .act {
-    box-sizing: border-box;
-    justify-content: center;
     gap: 4px;
     width: 100%;
-    min-width: 0;
-    height: auto;
     min-height: 54px;
     padding: 8px 7px;
   }
@@ -1925,14 +1699,8 @@ html:not([lang="en"]) .panel > .acts > .act > span {
   }
 
   html:not([lang="en"]) .panel > .acts > .act > span {
-    white-space: normal;
     overflow-wrap: break-word;
-    hyphens: auto;
     max-width: 100%;
-  }
-
-  html:not([lang="en"]) .panel > .acts > .act.cta > .atlas-icon {
-    display: none;
   }
 }
 

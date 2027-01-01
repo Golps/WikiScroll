@@ -999,6 +999,12 @@ function workerMixPools(gen=fillGeneration){
   for(const topic of curTopics)if(!workerMix.pools.has(topic))workerMix.pools.set(topic,{cards:[],dealt:0,dryUntil:0});
   return workerMix.pools;
 }
+// Cards not shown yet are in the queue, or in a faster topic's pool until the
+// other topics catch up.
+function dropWaiting(unwanted){
+  queue=queue.filter(a=>!unwanted(a));
+  for(const pool of workerMix.pools.values())pool.cards=pool.cards.filter(a=>!unwanted(a));
+}
 function workerMixLevel(pool){return pool.dealt+pool.cards.length;}
 // The topic the next Worker batch asks for: the one with the fewest cards so
 // far, after any that just came back empty, in rotation from the batch slot.
@@ -1209,11 +1215,8 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
   // A build without this feed's sets (an older library) leaves it to the Worker.
   if(!families.every(f=>Object.hasOwn(manifest.sets,f(depthLevel))))return null;
   const newFeed=libraryDraw.gen!==gen;
-  if(newFeed){
-    Object.assign(libraryDraw,{gen,offered:false,topicCursor:0,topicVisits:0,failedGroups:0,manifest:null});
-    libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
-  }
-  if(libraryDraw.manifest!==manifest.build){
+  if(newFeed)Object.assign(libraryDraw,{gen,offered:false,topicCursor:0,topicVisits:0});
+  if(newFeed||libraryDraw.manifest!==manifest.build){
     libraryDraw.manifest=manifest.build;libraryDraw.failedGroups=0;
     libraryDraw.topicPools.clear();libraryDraw.spentTopics.clear();libraryDraw.spentWaiting.clear();
   }
@@ -1223,8 +1226,7 @@ async function fetchLibraryBatch(gen,retried=false,onOpening){
     if(!drawn)return null;
     for(const entry of recentWikiShards){
       if(entry.drawn!==drawn||entry.gen===gen)continue;
-      const cards=entry.cards.filter(a=>a?.src==='wiki'&&validReserveArticle(a)&&!feedSeen.has(a.id)
-        &&!hiddenMature(a)&&!hiddenImageless(a)&&(!helpOnly()||matchesHelpTypes(a))&&!_viewedIds.has(savedKey(a)));
+      const cards=entry.cards.filter(a=>a?.src==='wiki'&&canQueue(a)&&!_viewedIds.has(savedKey(a)));
       if(cards.length)return [set,entry.shard,cards];
     }
     return null;
@@ -1728,9 +1730,7 @@ function collectLateSupply(pending,gen) {
     lateSupplyTasks.delete(token);
     if(!active())return;
     // A background reply can be the last request before a long cooldown.
-    if(Date.now()<workerCooldownUntil&&gen!==pausedFeedGeneration&&shouldDrainWorkerMix()){
-      if(dealWorkerTopics(gen,true))ensureFeedAhead();
-    }
+    if(Date.now()<workerCooldownUntil&&gen!==pausedFeedGeneration&&shouldDrainWorkerMix()&&dealWorkerTopics(gen,true))ensureFeedAhead();
     if(queue.length<QUEUE_MIN)scheduleRefill();
   });
 }
@@ -1762,8 +1762,7 @@ function fillQueue() {
           const cached=mixingWorkerTopics()&&articles.length&&Date.now()<workerCooldownUntil&&pendingWorkerBatch?.cacheRecovery?pendingWorkerBatch:null;
           const batch=await fetchWorkerBatch(gen);
           if(!active())return;
-          const drain=Date.now()<workerCooldownUntil&&shouldDrainWorkerMix()||
-            cached&&(!cached.cacheRecovery||cached.cachedScan>=8||cached.cachedScan%curTopics.size===0);
+          const drain=Date.now()<workerCooldownUntil&&shouldDrainWorkerMix()||cached?.cachedScan%curTopics.size===0;
           added=acceptWorkerSupply(batch,gen,lastWorkerTopic,drain);
           // Mixed topics: cards can wait for a topic not asked yet, so ask it next.
           if(!added&&mixingWorkerTopics()&&(lastWorkerTopic||cached?.cacheRecovery&&cached.cachedScan<8))continue;
@@ -2046,13 +2045,7 @@ async function openSharedArticle(params, gen, card) {
   card?.remove();
   const {article} = result;
   Object.defineProperty(article, 'sharedOpening', {value:true});
-  // A prefetched match can still be waiting for another topic to catch up.
-  if (feedSeen.has(article.id)) {
-    queue = queue.filter(a => a.id !== article.id);
-    if (workerMix.gen === gen) {
-      for (const pool of workerMix.pools.values()) pool.cards = pool.cards.filter(a => a.id !== article.id);
-    }
-  }
+  dropWaiting(a => a.id === article.id);
   feedSeen.add(article.id);
   articles.unshift(article);
   renderCard(article);
@@ -2904,9 +2897,7 @@ function setDimImages(value) {
 // Leave the visible card and earlier scroll positions in place.
 function filterUpcoming(hidden) {
   const queued = queue.length;
-  queue = queue.filter(a => !hidden(a));
-  // A faster topic may still have cards waiting for the others to catch up.
-  for (const pool of workerMix.pools.values()) pool.cards = pool.cards.filter(a => !hidden(a));
+  dropWaiting(hidden);
   const current = getCurrentFeedCard();
   const removed = new Set();
   for (let card = current?.nextElementSibling; card; ) {
@@ -5009,9 +5000,8 @@ const _viewedIds = new Set();
 // has been still for a moment and the browser is idle, so they never land
 // under a moving finger or article.
 const _pendingViews = new Map();
-let _viewFlushTimer = 0, _viewFlushVersion = 0;
+let _viewFlushTimer = 0;
 function flushViews() {
-  _viewFlushVersion++;
   if (_viewFlushTimer) { clearTimeout(_viewFlushTimer); _viewFlushTimer = 0; }
   if (!_pendingViews.size) return;
   // A run of quick swipes needs one history write and one activity update
@@ -5037,14 +5027,13 @@ function warmNextCard() {
   }
 }
 function scheduleViewFlush() {
-  const version = ++_viewFlushVersion;
   clearTimeout(_viewFlushTimer);
   _viewFlushTimer = setTimeout(() => {
     _viewFlushTimer = 0;
     if (feedGliding || feedMotionLocked) return scheduleViewFlush();
     const settled = () => {
-      // Another gesture or a page exit can intervene during the idle wait.
-      if (version !== _viewFlushVersion) return;
+      // Another gesture can start, or finish and start a new wait, meanwhile.
+      if (_viewFlushTimer) return;
       if (feedGliding || feedMotionLocked) return scheduleViewFlush();
       flushViews(); warmNextCard();
     };

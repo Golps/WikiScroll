@@ -2861,16 +2861,28 @@ document.getElementById('langBtn').addEventListener('click', ev => { ev.stopProp
 desktopLangDd.addEventListener('click', ev => { const o=ev.target.closest('.lopt'); if(o){setLang(o.dataset.c);desktopLangDd.classList.remove('open');} });
 document.addEventListener('click', ev => { if (!ev.target.closest('.lang-wrap')) desktopLangDd.classList.remove('open'); });
 
+// Open or close a list in the phone menu. It moves between its real heights: a
+// max-height transition also runs through the unused part, so closing hung first.
+function foldList(list, open) {
+  if (list.classList.contains('open') === open) return;
+  const shape = () => { const {height, padding} = getComputedStyle(list); return {height, padding, maxHeight: 'none'}; };
+  const from = shape();
+  list.getAnimations?.().forEach(move => move.cancel());
+  list.classList.toggle('open', open);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  list.animate?.([from, shape()], {duration: 260, easing: 'cubic-bezier(.22, .8, .26, 1)'});
+}
 burgerLangGrid.addEventListener('click', ev => {
   const o = ev.target.closest('.blopt');
   if (!o) return;
   setLang(o.dataset.c);
-  burgerLangGrid.classList.remove('open');
+  foldList(burgerLangGrid, false);
   document.getElementById('burgerLangBtn').textContent = 'Change ›';
 });
 document.getElementById('burgerLangBtn').addEventListener('click', ev => {
   ev.stopPropagation();
-  const isOpen = burgerLangGrid.classList.toggle('open');
+  const isOpen = !burgerLangGrid.classList.contains('open');
+  foldList(burgerLangGrid, isOpen);
   ev.currentTarget.textContent = isOpen ? 'Close ✕' : 'Change ›';
 });
 
@@ -2916,9 +2928,9 @@ function closeBurger() {
   document.body.classList.remove('settings-open');
   document.getElementById('burgerMenu').classList.remove('open');
   document.getElementById('burgerBackdrop').classList.remove('open');
-  burgerLangGrid.classList.remove('open');
+  foldList(burgerLangGrid, false);
   document.getElementById('burgerLangBtn').textContent = 'Change ›';
-  document.getElementById('burgerTopics').classList.remove('open');
+  foldList(document.getElementById('burgerTopics'), false);
   document.getElementById('burgerTopicsBtn').textContent = 'Filter ›';
 }
 function openBurger() {
@@ -2943,7 +2955,8 @@ document.getElementById('burgerBackdrop').addEventListener('click', closeBurger)
 document.getElementById('burgerDone').addEventListener('click', closeBurger);
 document.getElementById('burgerTopicsBtn').addEventListener('click', ev => {
   ev.stopPropagation();
-  const isOpen = document.getElementById('burgerTopics').classList.toggle('open');
+  const list = document.getElementById('burgerTopics'), isOpen = !list.classList.contains('open');
+  foldList(list, isOpen);
   ev.currentTarget.textContent = isOpen ? 'Close ✕' : 'Filter ›';
 });
 function openSavedPanel() {
@@ -3831,6 +3844,9 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   }
   function startChores() { if (chores.length && !choring) { choring = true; whenIdle(runChores, 300); } }
   function afterLanding() {
+    // The lamp and the badge's gleam run on the compositor, so they can start at
+    // once; behind the chores they would come late and unevenly.
+    if (typeof lightFact === 'function') { const card = getCurrentFeedCard(); lightFact(card); revealToday(card); }
     chores = [
       () => prime(getCurrentFeedCard('.card')),
       () => ensureFeedAhead(),
@@ -5033,27 +5049,28 @@ function withFacts(batch) {
   prepareFact();
   return out;
 }
-// The light on the card comes from wherever the headline's lamp is.
+// The light on the card comes from wherever the headline's lamp is. fitExcerptBody
+// calls this whenever the card's layout changes, so nothing is measured or
+// painted as the card is reached.
 function placeLamp(card) {
   const bulb = card.querySelector('.fact-bulb').getBoundingClientRect(), box = card.getBoundingClientRect();
   card.style.setProperty('--lamp-x', bulb.left + bulb.width / 2 - box.left + 'px');
   card.style.setProperty('--lamp-y', bulb.top + bulb.height / 2 - box.top + 'px');
 }
 function lightFact(card) {
-  if (!card.classList.contains('is-fact') || card.classList.contains('fact-lit')) return;
-  placeLamp(card);
-  card.classList.add('fact-lit');
+  if (card?.classList.contains('is-fact')) card.classList.add('fact-lit');
 }
 // A turned or folded device may have room for the larger headline again.
 window.addEventListener('resize', () => {
   document.querySelectorAll('#feed .card.fact-tight').forEach(card => card.classList.remove('fact-tight'));
-  setTimeout(() => document.querySelectorAll('#feed .card.fact-lit').forEach(placeLamp), 120);
 });
 function decorateFact(card, a) {
   card.classList.add('is-fact');
   const hook = card.querySelector('.art-title'), lead = document.createElement('span');
   lead.className = 'fact-lead';
-  lead.innerHTML = '<svg class="fact-bulb" viewBox="0 0 24 24" aria-hidden="true"><path class="fact-glass" d="M8.6 16.6c-.2-1.5-.9-2.3-1.7-3.3A6.6 6.6 0 1 1 17.1 13.3c-.8 1-1.5 1.8-1.7 3.3Z"/><path class="fact-wire" d="m9.7 10.2 1.3 1.5 1-1.7 1 1.7 1.3-1.5M12 11.7v4.9"/><path class="fact-cap" d="M9 19.2h6M10.4 21.6h3.2"/></svg>Did you know';
+  const glass = 'M8.6 16.6c-.2-1.5-.9-2.3-1.7-3.3A6.6 6.6 0 1 1 17.1 13.3c-.8 1-1.5 1.8-1.7 3.3Z', cap = '<path d="M9 19.2h6M10.4 21.6h3.2"/>';
+  // The unlit bulb, and the lit one over it as a layer that only has to fade in.
+  lead.innerHTML = `<span class="fact-bulb" aria-hidden="true"><svg class="fact-off" viewBox="0 0 24 24"><path d="${glass}"/>${cap}</svg><span class="fact-on"><svg viewBox="0 0 24 24"><path class="fact-glass" d="${glass}"/><path class="fact-wire" d="m9.7 10.2 1.3 1.5 1-1.7 1 1.7 1.3-1.5M12 11.7v4.9"/>${cap}</svg></span></span>Did you know`;
   hook.textContent = ' that ' + a.fact + '?';
   hook.prepend(lead);
   const from = document.createElement('p');
@@ -5174,7 +5191,7 @@ function decorateToday(card) {
       if (todayData()?.matches?.[id] === match) openTodayExplanation(article, match);
     });
   }
-  badge.innerHTML = '<span class="today-pill"><span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span></span>';
+  badge.innerHTML = '<span class="today-pill"><span class="today-ico" aria-hidden="true">'+uiIcon('calendar')+'</span><span class="today-label"></span><span class="today-shine"></span></span>';
   badge.querySelector('.today-label').textContent = TODAY_LABELS[match.k];
   if (Number.isInteger(match.y) && match.y > 0) {
     const year = document.createElement('span'); year.className = 'today-year'; year.textContent = String(match.y);

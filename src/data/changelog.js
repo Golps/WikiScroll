@@ -36,12 +36,7 @@ export const changelog = [
   },
   {
     date: "2026-09-24",
-    title: "Open source",
-    text: "The code behind WikiScroll is public on GitHub. Travel search can also look for several places at once.",
-  },
-  {
-    date: "2025-02-05",
-    title: "WikiScroll begins",
-    text: "The wikiscroll.com domain is registered, and work starts on a feed of random Wikipedia articles.",
+    title: "WikiScroll 1.0",
+    text: "Work on WikiScroll began in February 2025. After many early versions, this is the first public release, with its code open to everyone on GitHub.",
   },
 ];

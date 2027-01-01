@@ -37,6 +37,6 @@ export const changelog = [
   {
     date: "2026-09-24",
     title: "WikiScroll 1.0",
-    text: "Work on WikiScroll began in February 2025. After many early versions, this is the first public release, with its code open to everyone on GitHub.",
+    text: "WikiScroll started in February 2025 and went through many early versions online. This changelog picks up the story at version 1.0.",
   },
 ];

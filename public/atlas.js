@@ -103,6 +103,8 @@ function fitExcerptBody(target) {
   target.style.setProperty('--excerpt-lines', Math.max(1, lines));
   if (target.firstElementChild) target.firstElementChild.style.visibility = lines ? 'visible' : 'hidden';
   chooseExcerpt(target, lines);
+  const fact = target.closest('.card.is-fact');
+  if (fact) placeLamp(fact);
 }
 const excerptObserver = new ResizeObserver(entries => {
   for (const {target} of entries) fitExcerptBody(target);

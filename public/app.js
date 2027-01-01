@@ -3831,6 +3831,9 @@ document.addEventListener('pointerdown', ev => { if (ev.isPrimary) endAmbientPre
   }
   function startChores() { if (chores.length && !choring) { choring = true; whenIdle(runChores, 300); } }
   function afterLanding() {
+    // The lamp's fade runs on the compositor, so it can start at once; behind
+    // the chores it would come on late and unevenly.
+    if (typeof lightFact === 'function') lightFact(getCurrentFeedCard());
     chores = [
       () => prime(getCurrentFeedCard('.card')),
       () => ensureFeedAhead(),
@@ -5033,27 +5036,28 @@ function withFacts(batch) {
   prepareFact();
   return out;
 }
-// The light on the card comes from wherever the headline's lamp is.
+// The light on the card comes from wherever the headline's lamp is. fitExcerptBody
+// calls this whenever the card's layout changes, so nothing is measured or
+// painted as the card is reached.
 function placeLamp(card) {
   const bulb = card.querySelector('.fact-bulb').getBoundingClientRect(), box = card.getBoundingClientRect();
   card.style.setProperty('--lamp-x', bulb.left + bulb.width / 2 - box.left + 'px');
   card.style.setProperty('--lamp-y', bulb.top + bulb.height / 2 - box.top + 'px');
 }
 function lightFact(card) {
-  if (!card.classList.contains('is-fact') || card.classList.contains('fact-lit')) return;
-  placeLamp(card);
-  card.classList.add('fact-lit');
+  if (card?.classList.contains('is-fact')) card.classList.add('fact-lit');
 }
 // A turned or folded device may have room for the larger headline again.
 window.addEventListener('resize', () => {
   document.querySelectorAll('#feed .card.fact-tight').forEach(card => card.classList.remove('fact-tight'));
-  setTimeout(() => document.querySelectorAll('#feed .card.fact-lit').forEach(placeLamp), 120);
 });
 function decorateFact(card, a) {
   card.classList.add('is-fact');
   const hook = card.querySelector('.art-title'), lead = document.createElement('span');
   lead.className = 'fact-lead';
-  lead.innerHTML = '<svg class="fact-bulb" viewBox="0 0 24 24" aria-hidden="true"><path class="fact-glass" d="M8.6 16.6c-.2-1.5-.9-2.3-1.7-3.3A6.6 6.6 0 1 1 17.1 13.3c-.8 1-1.5 1.8-1.7 3.3Z"/><path class="fact-wire" d="m9.7 10.2 1.3 1.5 1-1.7 1 1.7 1.3-1.5M12 11.7v4.9"/><path class="fact-cap" d="M9 19.2h6M10.4 21.6h3.2"/></svg>Did you know';
+  const glass = 'M8.6 16.6c-.2-1.5-.9-2.3-1.7-3.3A6.6 6.6 0 1 1 17.1 13.3c-.8 1-1.5 1.8-1.7 3.3Z', cap = '<path d="M9 19.2h6M10.4 21.6h3.2"/>';
+  // The unlit bulb, and the lit one over it as a layer that only has to fade in.
+  lead.innerHTML = `<span class="fact-bulb" aria-hidden="true"><svg class="fact-off" viewBox="0 0 24 24"><path d="${glass}"/>${cap}</svg><span class="fact-on"><svg viewBox="0 0 24 24"><path class="fact-glass" d="${glass}"/><path class="fact-wire" d="m9.7 10.2 1.3 1.5 1-1.7 1 1.7 1.3-1.5M12 11.7v4.9"/>${cap}</svg></span></span>Did you know`;
   hook.textContent = ' that ' + a.fact + '?';
   hook.prepend(lead);
   const from = document.createElement('p');

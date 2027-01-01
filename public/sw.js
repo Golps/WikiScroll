@@ -1,5 +1,5 @@
-const CACHE='wikiscroll-atlas-v226';
-const SHELL=['/images/ui-icons.svg?v=6','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=54','/about.js?v=51','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=29','/i18n.js?v=61','/features.js?v=85','/webmcp.js?v=5','/','/app.js?v=198','/atlas.js?v=65','/manifest.json',/* ASTRO_STYLES */];
+const CACHE='wikiscroll-atlas-v227';
+const SHELL=['/images/ui-icons.svg?v=6','/discovery.js?v=56','/about/','/about-page.js?v=2','/about.css?v=54','/about.js?v=51','/images/wordmark-dark.svg','/images/wordmark-light.svg','/images/favicon.ico?v=42','/images/apple-touch-icon.png?v=42','/images/icon-192.png?v=42','/images/icon-512.png?v=42','/lang.js?v=29','/i18n.js?v=61','/features.js?v=85','/webmcp.js?v=5','/','/app.js?v=199','/atlas.js?v=66','/manifest.json',/* ASTRO_STYLES */];
 const DICTIONARIES=['/translations/es.js?v=27','/translations/fr.js?v=27','/translations/de.js?v=27','/translations/it.js?v=27','/translations/pt.js?v=27','/translations/ru.js?v=27','/translations/ja.js?v=27','/translations/zh.js?v=27','/translations/ar.js?v=27','/translations/hi.js?v=27','/translations/ko.js?v=27','/translations/nl.js?v=27','/translations/pl.js?v=27','/translations/he.js?v=27'];
 const DIGESTS={/* SHELL_DIGESTS */};
 // Wikimedia serves article images from both hosts (thumb.wikimedia.org since 2026).

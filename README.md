@@ -67,7 +67,7 @@ Community-written travel guides to destinations around the world.
 
 - **Browse:** guides are drawn at random from the prebuilt library, like Wikipedia cards. Guides without a photo are hidden unless you turn on *Guides without photos* in Settings or search for a place.
 - **Travel filters:** one or more places separated by commas ("Japan, Tuscany"), and a trip style: big cities, small towns, islands, beaches, mountains, national parks, hiking, diving or World Heritage, picked from a sheet that opens from one row. Styles are tagged each week from what each place is (Wikidata facts such as its type, population, coast and World Heritage status, plus Wikivoyage's own article types and section headings), so a state or a country never shows up as a city break or a beach. Destination matching checks the guide’s location hierarchy, with conservative text matching when hierarchy data is unavailable. Selected places take turns in the feed. For names such as Georgia, enter the full guide title, such as “Georgia (country)” or “Georgia (U.S. state)”. When the index lists several possible guides, you can pick one. When every match has been shown, the feed says so and offers the next step: the same place in any style, all destinations, or new filters. Trip styles use the prebuilt library. If only some of your places are indexed, the reader keeps their guides and looks up the others individually. Place-only searches run live first, with the index as a fallback.
-- **Map:** open any guide on a map. WikiScroll uses the guide's own coordinates and falls back to a place-name search.
+- **Map:** open any guide on a map. WikiScroll uses the guide's own coordinates and falls back to a place-name search. Zooming follows a trackpad pinch or scroll smoothly and keeps the place under the pointer still.
 - **12 editions:** in languages without a large Wikivoyage (Arabic, Korean, Hindi), guides are shown in English with a note.
 
 </td>
@@ -77,6 +77,17 @@ Community-written travel guides to destinations around the world.
 <p align="center">
   <img src="docs/images/voyage-desktop.jpg" alt="The Wikivoyage reader on desktop with the Positano travel guide and a photograph of the town above the sea." width="860">
 </p>
+
+## Did you know
+
+Every so often, a surprising fact joins the English Wikipedia feed: a headline, a photo, and the sentences from the article that explain it. The facts are hooks that Wikipedia's editors wrote for its front page. About 420 were picked by hand from some 42,000, and they are refreshed from their articles every week. One appears every 8 to 16 cards, and never while topics or *Only these articles* narrow the feed. Turn them off in **Settings → Discovery → Did you know**.
+
+<table>
+<tr>
+<td align="center" width="75%"><img src="docs/images/fact-desktop.jpg" alt="A Did you know card on desktop: a lit lamp and a headline about the giant panda's coloration, beside a photograph of a panda." width="720"></td>
+<td align="center" width="25%"><img src="docs/images/fact-mobile.jpg" alt="The same Did you know card on a phone" width="220"></td>
+</tr>
+</table>
 
 ## Help Wikipedia
 
@@ -164,13 +175,13 @@ Group saved articles into named collections, and share one as a link. The link o
 | | |
 |---|---|
 | **Reading** | Full-height cards with introductions trimmed to whole sentences that fit the screen. Ambient mode. An occasional "On this day" badge marks people and events tied to today's date. When Wikimedia provides an explanation, tap the badge to read it. |
-| **Did you know** | Surprising facts from Wikipedia's front page, mixed into the English feed now and then, each with a photo and the sentences that explain it. *Settings → Did you know* turns them off. |
 | **Mature topics** | Articles on adult and sensitive subjects are hidden by default. *Settings → Mature topics* shows them. Library cards are flagged from their categories; live and starter cards from their title and description. |
 | **Your library** | Saved articles (also kept in IndexedDB for offline reading), reading history for the last 50 articles, and named collections, with undo when one is deleted. |
 | **Sharing** | Article links get a preview in messaging apps. Offline, a link can open your saved copy of that exact page and language. If there’s no copy, choose whether to retry or continue browsing. Collections are shared as a snapshot of up to 30 articles, verified again when the link is opened. |
 | **Languages** | 15 content languages, and the interface translated into all of them. Each reader downloads only their own language. Arabic and Hebrew get a right-to-left layout. |
 | **Input** | Touch swipes, double-tap to save or unsave, pull to refresh, two-finger trackpad swipes, and keyboard shortcuts. Desktop text selection and image dragging retain their native behavior. |
 | **Install and offline** | Installable as a Progressive Web App. The app shell and recently viewed images are cached, so saved articles and cached content work offline. A bundled backup pool in every language covers openings with no connection. New discoveries and maps need a connection. |
+| **What's new** | *Settings → Changelog* lists the larger changes and the day each went live, in all 15 interface languages. |
 | **Appearance** | Dark theme by default, with a light theme. Responsive layouts for phones, tablets and wide desktops. |
 
 <details>
@@ -333,7 +344,7 @@ This repository contains the source used to deploy wikiscroll.com. It isn't fini
 - **Coverage varies by language.** Help Wikipedia is available in 4 languages. Category labels on cards are English-only. Wikivoyage covers 12 editions.
 - **Built for wikiscroll.com.** Share links, preview URLs and cache keys use that domain. See [Make it your own](docs/DEVELOPMENT.md#make-it-your-own) before deploying elsewhere.
 - **Library freshness.** Library cards are rebuilt from weekly dumps: up to about a week old in English and a few weeks old in the other languages. A just-edited article shows its older introduction until the next build.
-- **Automated checks.** The project includes more than 400 regression tests; see [what the tests cover](docs/ENGINEERING.md#testing).
+- **Automated checks.** The project includes more than 800 regression tests; see [what the tests cover](docs/ENGINEERING.md#testing).
 
 ## Forking and contributing
 

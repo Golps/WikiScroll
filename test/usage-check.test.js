@@ -9,7 +9,7 @@ test('R2 operations are split into uncounted, Class A and Class B',()=>{
  assert.deepEqual(classify([{action:'PutObject',requests:10},{action:'ListObjects',requests:2},{action:'GetObject',requests:50},{action:'HeadObject',requests:5},{action:'DeleteObject',requests:99}]),{a:12,b:55});
 });
 
-test('only measures at half a ceiling or more warn',()=>{
+test('requests and reads warn from half of their ceiling',()=>{
  const quiet=evaluate({workerRequests:20_000,r2Bytes:1.8e9,classA:70_000,classB:400_000});
  assert.equal(quiet.warnings.length,0);assert.equal(quiet.rows.length,4);
  const busy=evaluate({workerRequests:LIMITS.workerRequestsPerDay/2,r2Bytes:1.8e9,classA:70_000,classB:9e6});
@@ -20,6 +20,12 @@ test('storage warns only near its ceiling: a full set of libraries and a rebuild
  const base={workerRequests:5_000,classA:290_000,classB:1_000};
  for(const r2Bytes of [7.39e9,9.16e9])assert.equal(evaluate({...base,r2Bytes}).warnings.length,0,String(r2Bytes));
  assert.deepEqual(evaluate({...base,r2Bytes:9.6e9}).warnings.map(w=>w.name),['R2 storage']);
+});
+
+test('writes warn only above what the weekly rebuilds use in an ordinary month',()=>{
+ const base={workerRequests:5_000,r2Bytes:7.4e9,classB:1_000};
+ for(const classA of [635_000,768_000])assert.equal(evaluate({...base,classA}).warnings.length,0,String(classA));
+ assert.deepEqual(evaluate({...base,classA:800_000}).warnings.map(w=>w.name),['R2 Class A operations this month']);
 });
 
 test('the analytics answer is summed per measure, with storage per bucket',()=>{

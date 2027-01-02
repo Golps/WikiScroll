@@ -1,7 +1,8 @@
 // Daily early warning for the usage ceilings: Worker requests per day, and
 // R2 storage and operations per month. Reads Cloudflare's GraphQL analytics
-// with a read-only token and fails (so GitHub opens an issue) when requests or
-// operations pass half of their ceiling, or storage nears its own. It never changes anything. It prints
+// with a read-only token and fails (so GitHub opens an issue) when Worker
+// requests or reads pass half of their ceiling, or when storage or writes pass
+// the higher levels below. It never changes anything. It prints
 // shares of each allowance only, since the run's log is public.
 // Exit 0: measured below the warning level; 1: measured warning; 2: not checked.
 //
@@ -13,6 +14,10 @@ export const WARN_AT = 0.5;
 // storage, and briefly two builds of one language while a rebuild is swapped
 // in. Only growth beyond both is worth a warning.
 export const STORAGE_WARN_AT = 0.95;
+// The weekly rebuilds alone write 60 to 77% of a month's Class A allowance, so
+// half of it is an ordinary month. Uploads stop on their own at the write
+// limit in R2_GUARDS, whatever this level says.
+export const CLASS_A_WARN_AT = 0.8;
 // Deletes and aborted uploads are free; reads are Class B; other writes and listings are Class A.
 const FREE = new Set(['DeleteObject', 'DeleteObjects', 'DeleteBucket', 'AbortMultipartUpload']);
 const CLASS_B = new Set(['GetObject', 'HeadObject', 'HeadBucket', 'UsageSummary', 'GetBucketEncryption', 'GetBucketLocation', 'GetBucketCors', 'GetBucketLifecycleConfiguration']);
@@ -31,7 +36,7 @@ export function evaluate({workerRequests, r2Bytes, classA, classB}) {
   const rows = [
     ['Worker requests yesterday', workerRequests, LIMITS.workerRequestsPerDay],
     ['R2 storage', r2Bytes, LIMITS.r2Bytes, STORAGE_WARN_AT],
-    ['R2 Class A operations this month', classA, LIMITS.r2ClassAPerMonth],
+    ['R2 Class A operations this month', classA, LIMITS.r2ClassAPerMonth, CLASS_A_WARN_AT],
     ['R2 Class B operations this month', classB, LIMITS.r2ClassBPerMonth],
   ].map(([name, value, limit, warnAt = WARN_AT]) => ({name, value, limit, warnAt, share: value / limit}));
   return {rows, warnings: rows.filter(row => row.share >= row.warnAt)};

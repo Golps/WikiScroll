@@ -66,6 +66,7 @@ The README’s interface screenshots and swipe demonstrations show these real Wi
 | [Lightning over Port-la-Nouvelle](https://commons.wikimedia.org/wiki/File:Port_and_lighthouse_overnight_storm_with_lightning_in_Port-la-Nouvelle.jpg) | Maxime Raynal | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
 | [Emu, Tidbinbilla](https://commons.wikimedia.org/wiki/File:Emu_1_-_Tidbinbilla.jpg) | JJ Harrison | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | [Latte and dark coffee](https://commons.wikimedia.org/wiki/File:Latte_and_dark_coffee.jpg) | Bex Walton | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+| [Giant panda, Ocean Park Hong Kong](https://commons.wikimedia.org/wiki/File:Grosser_Panda.JPG) | J. Patrick Fischer | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 | [Positano](https://commons.wikimedia.org/wiki/File:Positano.jpg) | Mac9 | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 | [Storm at Polignano a Mare](https://commons.wikimedia.org/wiki/File:Mareggiata_Polignano.png) | Abbrey82 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | [Piazza della Cisterna, San Gimignano](https://commons.wikimedia.org/wiki/File:San_Gimignano-204-Piazza_Cisterna-1986-gje.jpg) | Gerd Eichmann | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
